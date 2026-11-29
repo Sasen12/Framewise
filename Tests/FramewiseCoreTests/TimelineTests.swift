@@ -1,0 +1,972 @@
+import Foundation
+import CoreMedia
+import FramewiseCore
+import Testing
+
+@Suite("Timeline timing and project data")
+struct TimelineTests {
+    @Test
+    func timelineRulerUsesAdaptiveIntervalsWithoutCrowdingLabels() {
+        let closeView = TimelineRulerScale(pixelsPerSecond: 72, durationSeconds: 60)
+        let mediumView = TimelineRulerScale(pixelsPerSecond: 18, durationSeconds: 600)
+        let overview = TimelineRulerScale(pixelsPerSecond: 3, durationSeconds: 600)
+
+        #expect(closeView.majorIntervalSeconds == 1)
+        #expect(mediumView.majorIntervalSeconds == 5)
+        #expect(overview.majorIntervalSeconds == 20)
+        #expect(mediumView.majorTickSeconds(through: 27) == [0, 5, 10, 15, 20, 25])
+        #expect(mediumView.minorTickSeconds(through: 11) == [1, 2, 3, 4, 6, 7, 8, 9, 11])
+        #expect(overview.minorTickSeconds(through: 20) == [4, 8, 12, 16])
+    }
+
+    @Test
+    func fitTimelineCalculatesVisibleScaleAndCapsLargeSequences() {
+        let scale = TimelineRulerScale.fittedPixelsPerSecond(availableWidth: 1_440, durationSeconds: 600)
+        #expect(abs(scale * 610 - 1_440) < 0.000_001)
+        #expect(TimelineRulerScale.fittedPixelsPerSecond(
+            availableWidth: 100,
+            durationSeconds: 1,
+            trailingBufferSeconds: 0
+        ) == 72)
+        #expect(TimelineRulerScale.fittedPixelsPerSecond(availableWidth: 0, durationSeconds: 20) == 1)
+
+        let longSequence = TimelineRulerScale(pixelsPerSecond: 72, durationSeconds: 86_400)
+        #expect(longSequence.majorTickSeconds(through: 86_400).count <= 601)
+    }
+
+    @Test(arguments: [
+        (FrameRate.fps24, Int64(24), 1.0),
+        (FrameRate.fps25, Int64(25), 1.0),
+        (FrameRate.fps30, Int64(30), 1.0),
+        (FrameRate.fps2997, Int64(30_000), 1_001.0)
+    ])
+    func frameConversion(rate: FrameRate, frame: Int64, expectedSeconds: Double) {
+        let time = rate.time(forFrame: frame)
+        #expect(abs(time.seconds - expectedSeconds) < 0.000_001)
+        #expect(rate.frame(for: time) == frame)
+    }
+
+    @Test
+    func splitPreservesTimelineAndSourceContinuity() throws {
+        let assetID = UUID()
+        let trackID = UUID()
+        let clip = TimelineClip(
+            assetID: assetID,
+            trackID: trackID,
+            timelineStartFrame: 100,
+            durationFrames: 250,
+            sourceIn: RationalTime(value: 3, timescale: 2)
+        )
+
+        let (left, right) = try EditEngine.split(clip, at: 225, frameRate: .fps25)
+
+        #expect(left.timelineStartFrame == 100)
+        #expect(left.durationFrames == 125)
+        #expect(right.timelineStartFrame == 225)
+        #expect(right.durationFrames == 125)
+        #expect(left.timelineEndFrame == right.timelineStartFrame)
+        #expect(abs(right.sourceIn.seconds - 6.5) < 0.000_001)
+    }
+
+    @Test
+    func srtParsesAndRoundTripsAtProjectFrameRate() throws {
+        let trackID = UUID()
+        let source = """
+        1
+        00:00:01,200 --> 00:00:02,800
+        First caption
+
+        2
+        00:00:03,000 --> 00:00:04,000
+        Second caption
+        """
+
+        let captions = try SRTParser.parse(source, frameRate: .fps25, trackID: trackID)
+        #expect(captions.count == 2)
+        #expect(captions[0].startFrame == 30)
+        #expect(captions[0].endFrame == 70)
+        #expect(captions[1].text == "Second caption")
+
+        let encoded = SRTParser.encode(captions, frameRate: .fps25)
+        let reparsed = try SRTParser.parse(encoded, frameRate: .fps25, trackID: trackID)
+        #expect(reparsed.map(\.startFrame) == captions.map(\.startFrame))
+        #expect(reparsed.map(\.endFrame) == captions.map(\.endFrame))
+    }
+
+    @Test
+    func projectPersistsWithSchemaAndRationalMediaTime() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "Sample.frameproj")
+        var project = ProjectDocument(name: "Persistence", frameRate: .fps2997)
+        let asset = MediaAsset(
+            name: "interview.mov",
+            path: "/tmp/interview.mov",
+            duration: RationalTime(value: 1_100, timescale: 1)
+        )
+        project.mediaAssets.append(asset)
+        project.clips.append(TimelineClip(
+            assetID: asset.id,
+            trackID: project.videoTrack!.id,
+            timelineStartFrame: 0,
+            durationFrames: 30_000,
+            sourceIn: RationalTime(value: 1, timescale: 3),
+            colorAdjustment: ColorAdjustment(exposureEV: 0.5, contrast: 1.1, saturation: 0.8),
+            audioNormalizationGainDB: -4.5,
+            integratedLoudnessLUFS: -18.2,
+            normalizationTargetLUFS: -16
+        ))
+        let importantCue = Caption(
+            trackID: project.captionTrack!.id,
+            startFrame: 40,
+            endFrame: 70,
+            text: "Key customer statement",
+            isImportant: true
+        )
+        project.captions = [importantCue]
+
+        try ProjectRepository.save(project, to: file)
+        let loaded = try ProjectRepository.load(from: file)
+
+        #expect(loaded.schemaVersion == ProjectDocument.currentSchemaVersion)
+        #expect(loaded.frameRate == .fps2997)
+        #expect(loaded.clips.first?.sourceIn == RationalTime(value: 1, timescale: 3))
+        #expect(loaded.clips.first?.colorAdjustment == ColorAdjustment(exposureEV: 0.5, contrast: 1.1, saturation: 0.8))
+        #expect(loaded.clips.first?.audioNormalizationGainDB == -4.5)
+        #expect(loaded.clips.first?.integratedLoudnessLUFS == -18.2)
+        #expect(loaded.clips.first?.normalizationTargetLUFS == -16)
+        #expect(loaded.captions == [importantCue])
+        #expect(loaded.durationFrames == 30_000)
+    }
+
+    @Test
+    func titleAndCaptionStylesRoundTripAndExtendProjectDuration() throws {
+        var project = ProjectDocument(name: "Title test")
+        let title = TitleOverlay(
+            trackID: project.titleTrack!.id,
+            startFrame: 12,
+            endFrame: 112,
+            text: "Opening title",
+            fontName: "Avenir Next",
+            foreground: RGBAColor(red: 1, green: 0.82, blue: 0.3),
+            background: RGBAColor(red: 0.05, green: 0.12, blue: 0.25, alpha: 0.72),
+            verticalPositionFraction: 0.7
+        )
+        project.titles = [title]
+        project.captionStyle = CaptionStyle(
+            fontName: "Georgia",
+            fontScale: 0.055,
+            foreground: RGBAColor(red: 0.55, green: 0.82, blue: 1),
+            background: RGBAColor(red: 0.16, green: 0.18, blue: 0.21, alpha: 0.72)
+        )
+
+        let data = try JSONEncoder().encode(project)
+        let loaded = try JSONDecoder().decode(ProjectDocument.self, from: data)
+        try EditEngine.validate(loaded)
+
+        #expect(loaded.titles?.first == title)
+        #expect(loaded.captionStyle == project.captionStyle)
+        #expect(loaded.durationFrames == 112)
+    }
+
+    @Test
+    func olderProjectWithoutTitleCollectionStillDecodes() throws {
+        let data = try JSONEncoder().encode(ProjectDocument(name: "Older project"))
+        var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        object.removeValue(forKey: "titles")
+        let olderData = try JSONSerialization.data(withJSONObject: object)
+
+        let loaded = try JSONDecoder().decode(ProjectDocument.self, from: olderData)
+        #expect(loaded.name == "Older project")
+        #expect(loaded.titles == nil)
+        try EditEngine.validate(loaded)
+    }
+
+    @Test
+    func titleOverlayMustHaveValidTrackAndTimeRange() throws {
+        var project = ProjectDocument()
+        let titleTrack = project.titleTrack!
+        project.titles = [TitleOverlay(trackID: titleTrack.id, startFrame: 20, endFrame: 10)]
+
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+    }
+
+    @Test
+    func insertingTitleCreatesAndUsesMissingTitleTrack() throws {
+        var project = ProjectDocument(name: "Project without a title lane")
+        project.tracks.removeAll(where: { $0.kind == .titles })
+        project.titles = nil
+
+        let title = project.insertTitle(startFrame: 0, endFrame: 100)
+
+        #expect(project.titleTrack?.name == "T1")
+        #expect(project.titleTrack?.id == title.trackID)
+        #expect(project.titles == [title])
+        try EditEngine.validate(project)
+    }
+
+    @Test
+    func colorAdjustmentRejectsValuesOutsideEditorRanges() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "color.mp4", path: "/tmp/color.mp4", duration: RationalTime(value: 5, timescale: 1))
+        project.mediaAssets.append(asset)
+        project.clips.append(TimelineClip(
+            assetID: asset.id,
+            trackID: project.videoTrack!.id,
+            timelineStartFrame: 0,
+            durationFrames: 125,
+            colorAdjustment: ColorAdjustment(exposureEV: 3)
+        ))
+
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+    }
+
+    @Test
+    func waveformRepositoryFindsToneAndKeepsSilentRangeQuiet() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "tone-and-silence.wav")
+        try Self.writeToneAndSilenceWaveFile(to: file)
+
+        let media = try await MediaImporter.inspect(file)
+        let peaks = try await WaveformRepository.shared.peaks(for: file, duration: media.duration, binCount: 256)
+
+        #expect(peaks.count == 256)
+        #expect(peaks[10] > 0.4)
+        #expect(peaks[200] < 0.01)
+    }
+
+    @Test
+    func loudnessAnalyzerMeasuresGatedToneAndCalculatesTargetGain() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "tone-and-silence.wav")
+        try Self.writeToneAndSilenceWaveFile(to: file)
+
+        let measurement = try await LoudnessAnalyzer.measure(
+            url: file,
+            sourceRange: CMTimeRange(start: .zero, duration: CMTime(value: 2, timescale: 1))
+        )
+
+        #expect(measurement.channelCount == 1)
+        #expect((-11 ... -7).contains(measurement.integratedLUFS))
+        #expect(abs(measurement.samplePeakDBFS - 20 * log10(0.55)) < 0.1)
+        #expect(measurement.gainToTargetLUFS(-16) < 0)
+        #expect(abs((measurement.integratedLUFS + measurement.gainToTargetLUFS(-16)) + 16) < 0.05)
+    }
+
+    @Test
+    func silenceDetectorFindsConservativePaddedQuietRegions() throws {
+        var windows = Array(repeating: Float(0.25), count: 100)
+        windows.append(contentsOf: repeatElement(0, count: 100))
+        windows.append(contentsOf: repeatElement(0.25, count: 100))
+
+        let regions = SilenceDetector.regions(
+            from: windows,
+            windowDurationSeconds: 0.01,
+            settings: SilenceDetectionSettings(
+                thresholdDBFS: -42,
+                minimumDurationSeconds: 0.6,
+                edgePaddingSeconds: 0.08
+            )
+        )
+
+        #expect(regions.count == 1)
+        let region = try #require(regions.first)
+        #expect(abs(region.start.seconds - 1.08) < 0.001)
+        #expect(abs(region.end.seconds - 1.92) < 0.001)
+        #expect(region.averageLevelDBFS <= -119)
+        #expect(region.timelineFrameRange(startingAt: 500, frameRate: .fps25) == 527..<548)
+    }
+
+    @Test
+    func silenceDetectorRejectsShortAndAboveThresholdRuns() {
+        var windows = Array(repeating: Float(0.25), count: 30)
+        windows.append(contentsOf: repeatElement(0, count: 40))
+        windows.append(contentsOf: repeatElement(0.25, count: 5))
+        windows.append(contentsOf: repeatElement(0, count: 80))
+        windows.append(contentsOf: repeatElement(0.02, count: 10))
+        windows.append(contentsOf: repeatElement(0.25, count: 20))
+
+        let regions = SilenceDetector.regions(
+            from: windows,
+            windowDurationSeconds: 0.01,
+            settings: SilenceDetectionSettings(
+                thresholdDBFS: -42,
+                minimumDurationSeconds: 0.5,
+                edgePaddingSeconds: 0.05
+            )
+        )
+
+        #expect(regions.count == 1)
+        #expect(abs((regions[0].end.seconds - regions[0].start.seconds) - 0.7) < 0.001)
+        #expect(abs(regions[0].start.seconds - 0.8) < 0.001)
+    }
+
+    @Test
+    func silenceDetectorStreamsOnlyTheRequestedAudioRange() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "tone-and-silence.wav")
+        try Self.writeToneAndSilenceWaveFile(to: file)
+
+        let regions = try await SilenceDetector.detect(
+            url: file,
+            sourceRange: CMTimeRange(start: CMTime(value: 1, timescale: 1), duration: CMTime(value: 1, timescale: 1)),
+            settings: SilenceDetectionSettings(thresholdDBFS: -42, minimumDurationSeconds: 0.6, edgePaddingSeconds: 0.08)
+        )
+
+        #expect(regions.count == 1)
+        let region = try #require(regions.first)
+        #expect(abs(region.start.seconds - 0.08) < 0.02)
+        #expect(abs(region.end.seconds - 0.92) < 0.02)
+        #expect(region.averageLevelDBFS <= -100)
+    }
+
+    private static func writeToneAndSilenceWaveFile(to url: URL) throws {
+        let sampleRate: UInt32 = 48_000
+        let sampleCount = Int(sampleRate) * 2
+        let dataSize = UInt32(sampleCount * MemoryLayout<Int16>.size)
+        var data = Data()
+        data.append(contentsOf: "RIFF".utf8)
+        appendLittleEndian(36 + dataSize, to: &data)
+        data.append(contentsOf: "WAVEfmt ".utf8)
+        appendLittleEndian(UInt32(16), to: &data)
+        appendLittleEndian(UInt16(1), to: &data)
+        appendLittleEndian(UInt16(1), to: &data)
+        appendLittleEndian(sampleRate, to: &data)
+        appendLittleEndian(sampleRate * 2, to: &data)
+        appendLittleEndian(UInt16(2), to: &data)
+        appendLittleEndian(UInt16(16), to: &data)
+        data.append(contentsOf: "data".utf8)
+        appendLittleEndian(dataSize, to: &data)
+        for sampleIndex in 0..<sampleCount {
+            let amplitude = sampleIndex < Int(sampleRate) ? 0.55 : 0
+            let sample = Int16((sin(2 * Double.pi * 440 * Double(sampleIndex) / Double(sampleRate)) * amplitude * Double(Int16.max)).rounded())
+            appendLittleEndian(sample, to: &data)
+        }
+        try data.write(to: url)
+    }
+
+    private static func appendLittleEndian<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+        var littleEndian = value.littleEndian
+        withUnsafeBytes(of: &littleEndian) { data.append(contentsOf: $0) }
+    }
+
+    @Test
+    func recoveryCheckpointCanBeLoadedAndDiscarded() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let checkpoint = directory.appending(path: "Recovery.frameproj")
+        var project = ProjectDocument(name: "Recovered session")
+        project.mediaAssets.append(MediaAsset(
+            name: "interview.mov",
+            path: "/tmp/interview.mov",
+            duration: RationalTime(value: 10, timescale: 1)
+        ))
+
+        try ProjectRecoveryRepository.save(project, to: checkpoint)
+
+        #expect(try ProjectRecoveryRepository.load(from: checkpoint)?.name == "Recovered session")
+        try ProjectRecoveryRepository.discard(from: checkpoint)
+        #expect(try ProjectRecoveryRepository.load(from: checkpoint) == nil)
+    }
+
+    @Test
+    func validationRejectsClipWithoutAsset() {
+        var project = ProjectDocument()
+        project.clips.append(TimelineClip(
+            assetID: UUID(),
+            trackID: project.videoTrack!.id,
+            timelineStartFrame: 0,
+            durationFrames: 20
+        ))
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+    }
+
+    @Test
+    func validationRejectsSourceRangePastMediaEnd() {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "short.mov", path: "/tmp/short.mov", duration: RationalTime(value: 1, timescale: 1))
+        project.mediaAssets.append(asset)
+        project.clips.append(TimelineClip(
+            assetID: asset.id,
+            trackID: project.videoTrack!.id,
+            timelineStartFrame: 0,
+            durationFrames: 50
+        ))
+        #expect(throws: TimelineError.sourceRangeExceedsAsset(project.clips[0].id)) {
+            try EditEngine.validate(project)
+        }
+    }
+
+    @Test
+    func projectDurationTracksTheFurthestClipEnd() {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 10, timescale: 1))
+        project.mediaAssets.append(asset)
+        project.clips.append(TimelineClip(
+            assetID: asset.id,
+            trackID: project.videoTrack!.id,
+            timelineStartFrame: 50,
+            durationFrames: 125
+        ))
+        #expect(project.durationFrames == 175)
+    }
+
+    @Test
+    func moveSnapsToNeighboringClipAndTrimStartAdvancesSource() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 20, timescale: 1))
+        project.mediaAssets.append(asset)
+        let track = project.videoTrack!
+        let first = TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 0, durationFrames: 50)
+        let second = TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 100, durationFrames: 50)
+        project.clips = [first, second]
+
+        let moved = try EditEngine.move(second, to: 53, on: track.id, in: project, snapToleranceFrames: 5)
+        #expect(moved.timelineStartFrame == first.timelineEndFrame)
+
+        let trimmed = try EditEngine.trimStart(moved, to: 60, frameRate: project.frameRate)
+        #expect(trimmed.timelineStartFrame == 60)
+        #expect(trimmed.durationFrames == 40)
+        #expect(trimmed.sourceIn == project.frameRate.time(forFrame: 10))
+    }
+
+    @Test
+    func moveCanSnapToPlayhead() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 20, timescale: 1))
+        project.mediaAssets.append(asset)
+        let clip = TimelineClip(assetID: asset.id, trackID: project.videoTrack!.id, timelineStartFrame: 100, durationFrames: 50)
+        project.clips = [clip]
+
+        let moved = try EditEngine.move(clip, to: 53, on: clip.trackID, in: project, snapToleranceFrames: 5, playheadFrame: 54)
+
+        #expect(moved.timelineStartFrame == 54)
+    }
+
+    @Test
+    func moveCanSnapTrailingEdgeToPlayhead() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 20, timescale: 1))
+        project.mediaAssets.append(asset)
+        let clip = TimelineClip(assetID: asset.id, trackID: project.videoTrack!.id, timelineStartFrame: 100, durationFrames: 50)
+        project.clips = [clip]
+
+        let moved = try EditEngine.move(clip, to: 52, on: clip.trackID, in: project, snapToleranceFrames: 5, playheadFrame: 104)
+
+        #expect(moved.timelineEndFrame == 104)
+    }
+
+    @Test
+    func moveCanSnapTrailingEdgeToNeighborWithoutOverlapping() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 20, timescale: 1))
+        project.mediaAssets.append(asset)
+        let track = project.videoTrack!
+        let left = TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 100, durationFrames: 50)
+        let moving = TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 200, durationFrames: 50)
+        project.clips = [left, moving]
+
+        let moved = try EditEngine.move(moving, to: 52, on: track.id, in: project, snapToleranceFrames: 3)
+
+        #expect(moved.timelineEndFrame == left.timelineStartFrame)
+    }
+
+    @Test
+    func dropStartPreservesGrabPointAndClampsAtTimelineZero() {
+        #expect(EditEngine.dropStartFrame(at: 125, grabOffsetFrames: 30) == 95)
+        #expect(EditEngine.dropStartFrame(at: 12, grabOffsetFrames: 30) == 0)
+    }
+
+    @Test
+    func differentVideoTracksMayOverlapForBroll() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 20, timescale: 1))
+        project.mediaAssets.append(asset)
+        let primary = project.videoTrack!
+        let overlay = TimelineTrack(name: "V2", kind: .video)
+        project.tracks.insert(overlay, at: 1)
+        project.clips = [
+            TimelineClip(assetID: asset.id, trackID: primary.id, timelineStartFrame: 0, durationFrames: 250),
+            TimelineClip(assetID: asset.id, trackID: overlay.id, timelineStartFrame: 75, durationFrames: 50)
+        ]
+
+        try EditEngine.validate(project)
+        #expect(project.durationFrames == 250)
+    }
+
+    @Test
+    func timelineClipCannotBePlacedOnCaptionTrack() {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 10, timescale: 1))
+        project.mediaAssets.append(asset)
+        let captionTrack = project.captionTrack!
+        project.clips.append(TimelineClip(assetID: asset.id, trackID: captionTrack.id, timelineStartFrame: 0, durationFrames: 25))
+
+        #expect(throws: TimelineError.clipTrackKindMismatch(project.clips[0].id)) {
+            try EditEngine.validate(project)
+        }
+    }
+
+    @Test
+    func validationAcceptsTransformCropOpacityAndFades() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 10, timescale: 1))
+        project.mediaAssets.append(asset)
+        project.clips.append(TimelineClip(
+            assetID: asset.id,
+            trackID: project.videoTrack!.id,
+            timelineStartFrame: 0,
+            durationFrames: 100,
+            videoAdjustment: VideoAdjustment(scale: 1.2, offsetX: 0.1, opacity: 0.75, cropLeft: 0.05, cropRight: 0.05),
+            videoFadeInFrames: 12,
+            audioFadeOutFrames: 10
+        ))
+
+        try EditEngine.validate(project)
+    }
+
+    @Test
+    func validationRejectsInvalidAdjustmentValues() {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 10, timescale: 1))
+        project.mediaAssets.append(asset)
+        project.clips.append(TimelineClip(
+            assetID: asset.id,
+            trackID: project.videoTrack!.id,
+            timelineStartFrame: 0,
+            durationFrames: 100,
+            videoAdjustment: VideoAdjustment(scale: 1, opacity: 1.5)
+        ))
+
+        #expect(throws: TimelineError.invalidClipEffect(project.clips[0].id)) {
+            try EditEngine.validate(project)
+        }
+    }
+
+    @Test
+    func crossDissolveOverlapsLinkedPictureAndAudioWithoutChangingSequenceEnd() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 5, timescale: 1))
+        project.mediaAssets.append(asset)
+        let video = project.videoTrack!
+        let audio = project.audioTrack!
+        let outgoingGroup = UUID()
+        let incomingGroup = UUID()
+        let outgoingVideo = TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 0, durationFrames: 50, linkedGroupID: outgoingGroup)
+        let incomingVideo = TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 50, durationFrames: 50, sourceIn: RationalTime(value: 2, timescale: 1), linkedGroupID: incomingGroup)
+        let outgoingAudio = TimelineClip(assetID: asset.id, trackID: audio.id, timelineStartFrame: 0, durationFrames: 50, linkedGroupID: outgoingGroup)
+        let incomingAudio = TimelineClip(assetID: asset.id, trackID: audio.id, timelineStartFrame: 50, durationFrames: 50, sourceIn: RationalTime(value: 2, timescale: 1), linkedGroupID: incomingGroup)
+        project.clips = [outgoingVideo, incomingVideo, outgoingAudio, incomingAudio]
+
+        let edited = try EditEngine.crossDissolveBefore(clipID: incomingVideo.id, durationFrames: 12, in: project)
+        let outgoingPicture = try #require(edited.clips.first(where: { $0.id == outgoingVideo.id }))
+        let incomingPicture = try #require(edited.clips.first(where: { $0.id == incomingVideo.id }))
+        let outgoingSound = try #require(edited.clips.first(where: { $0.id == outgoingAudio.id }))
+        let incomingSound = try #require(edited.clips.first(where: { $0.id == incomingAudio.id }))
+
+        #expect(outgoingPicture.timelineEndFrame == 56)
+        #expect(incomingPicture.timelineStartFrame == 44)
+        #expect(incomingPicture.timelineEndFrame == 100)
+        #expect(incomingPicture.trackID != video.id)
+        #expect(incomingPicture.sourceIn == RationalTime(value: 44, timescale: 25))
+        #expect(incomingPicture.videoFadeInFrames == 12)
+        #expect(outgoingSound.timelineEndFrame == 56)
+        #expect(incomingSound.timelineStartFrame == 44)
+        #expect(incomingSound.sourceIn == RationalTime(value: 44, timescale: 25))
+        #expect(outgoingSound.audioFadeOutFrames == 12)
+        #expect(incomingSound.audioFadeInFrames == 12)
+        #expect(edited.durationFrames == project.durationFrames)
+        try EditEngine.validate(edited)
+    }
+
+    @Test
+    func crossDissolveRequiresIncomingSourceHandle() throws {
+        var project = ProjectDocument()
+        let asset = MediaAsset(name: "fixture.mov", path: "/tmp/fixture.mov", duration: RationalTime(value: 5, timescale: 1))
+        project.mediaAssets.append(asset)
+        let track = project.videoTrack!
+        let outgoing = TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 0, durationFrames: 50)
+        let incoming = TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 50, durationFrames: 50)
+        project.clips = [outgoing, incoming]
+
+        #expect(throws: TimelineError.self) {
+            try EditEngine.crossDissolveBefore(clipID: incoming.id, durationFrames: 12, in: project)
+        }
+    }
+
+    @Test
+    func rationalFrameConversionRoundsToNearestProjectFrame() {
+        #expect(FrameRate.fps2997.frame(for: RationalTime(value: 1_001, timescale: 1_000)) == 30)
+        #expect(FrameRate.fps25.frame(for: RationalTime(value: 62, timescale: 25)) == 62)
+    }
+
+    @Test
+    func captionsAreClippedToTheExportedTimeline() {
+        let trackID = UUID()
+        let captions = [
+            Caption(trackID: trackID, startFrame: 0, endFrame: 25, text: "inside"),
+            Caption(trackID: trackID, startFrame: 20, endFrame: 40, text: "crossing"),
+            Caption(trackID: trackID, startFrame: 30, endFrame: 50, text: "outside")
+        ]
+
+        let clipped = SRTParser.clipped(captions, to: 30)
+
+        #expect(clipped.map(\.text) == ["inside", "crossing"])
+        #expect(clipped[1].startFrame == 20)
+        #expect(clipped[1].endFrame == 30)
+    }
+
+    @Test
+    func rippleDeleteRemovesPhraseAcrossTracksAndRemapsLaterCaptions() throws {
+        var project = ProjectDocument(name: "Transcript ripple")
+        let asset = MediaAsset(name: "Interview.mov", path: "/tmp/Interview.mov", duration: RationalTime(value: 30, timescale: 1))
+        project.mediaAssets = [asset]
+        let video = project.videoTrack!
+        let audio = project.audioTrack!
+        let title = project.titleTrack!
+        let captions = project.captionTrack!
+        let brollTrack = TimelineTrack(name: "V2", kind: .video)
+        project.tracks.insert(brollTrack, at: 1)
+        let linkedGroup = UUID()
+        let videoClip = TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 0, durationFrames: 500, linkedGroupID: linkedGroup)
+        let audioClip = TimelineClip(assetID: asset.id, trackID: audio.id, timelineStartFrame: 0, durationFrames: 500, linkedGroupID: linkedGroup)
+        let broll = TimelineClip(assetID: asset.id, trackID: brollTrack.id, timelineStartFrame: 50, durationFrames: 200)
+        project.clips = [videoClip, audioClip, broll]
+        project.captions = [
+            Caption(trackID: captions.id, startFrame: 0, endFrame: 50, text: "Before"),
+            Caption(trackID: captions.id, startFrame: 100, endFrame: 150, text: "Removed phrase"),
+            Caption(trackID: captions.id, startFrame: 90, endFrame: 160, text: "Overlapping phrase"),
+            Caption(trackID: captions.id, startFrame: 150, endFrame: 200, text: "After")
+        ]
+        project.titles = [
+            TitleOverlay(trackID: title.id, startFrame: 0, endFrame: 500, text: "Interview title"),
+            TitleOverlay(trackID: title.id, startFrame: 200, endFrame: 250, text: "After edit")
+        ]
+
+        let edited = try EditEngine.rippleDelete(project, from: 100, to: 150)
+
+        #expect(project.clips.count == 3)
+        let videoParts = edited.clips.filter { $0.trackID == video.id }.sorted { $0.timelineStartFrame < $1.timelineStartFrame }
+        let audioParts = edited.clips.filter { $0.trackID == audio.id }.sorted { $0.timelineStartFrame < $1.timelineStartFrame }
+        #expect(videoParts.count == 2)
+        #expect(audioParts.count == 2)
+        #expect(videoParts.map(\.timelineStartFrame) == [0, 100])
+        #expect(audioParts.map(\.timelineStartFrame) == [0, 100])
+        #expect(videoParts.map(\.durationFrames) == [100, 350])
+        #expect(audioParts.map(\.durationFrames) == [100, 350])
+        #expect(videoParts[1].sourceIn.seconds == 6)
+        #expect(audioParts[1].sourceIn.seconds == 6)
+        #expect(videoParts[0].linkedGroupID == audioParts[0].linkedGroupID)
+        #expect(videoParts[1].linkedGroupID == audioParts[1].linkedGroupID)
+        #expect(videoParts[0].linkedGroupID != videoParts[1].linkedGroupID)
+
+        let brollParts = edited.clips.filter { $0.trackID == brollTrack.id }.sorted { $0.timelineStartFrame < $1.timelineStartFrame }
+        #expect(brollParts.count == 2)
+        #expect(brollParts.map(\.timelineStartFrame) == [50, 100])
+        #expect(brollParts.map(\.durationFrames) == [50, 100])
+        #expect(brollParts[1].sourceIn.seconds == 4)
+
+        #expect(edited.captions.map(\.text) == ["Before", "After"])
+        #expect(edited.captions.map(\.startFrame) == [0, 100])
+        #expect(edited.titles?.map(\.endFrame) == [450, 200])
+        try EditEngine.validate(edited)
+    }
+
+    @Test
+    func rippleDeleteKeepsCaptionTimeOutsideAWordSizedCut() throws {
+        var project = ProjectDocument(name: "Timed filler word")
+        let asset = MediaAsset(name: "Interview.mov", path: "/tmp/Interview.mov", duration: RationalTime(value: 10, timescale: 1))
+        project.mediaAssets = [asset]
+        let video = try #require(project.videoTrack)
+        let captions = try #require(project.captionTrack)
+        project.clips = [TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 0, durationFrames: 250)]
+        project.captions = [
+            Caption(trackID: captions.id, startFrame: 25, endFrame: 200, text: "I, um, think so.")
+        ]
+
+        let edited = try EditEngine.rippleDelete(project, from: 50, to: 55)
+
+        #expect(edited.captions.count == 1)
+        #expect(edited.captions[0].startFrame == 25)
+        #expect(edited.captions[0].endFrame == 195)
+        #expect(edited.captions[0].text == "I, um, think so.")
+    }
+
+    @Test
+    func rippleDeleteRefusesInvalidRangesAndRangesThatCrossDissolves() throws {
+        let asset = MediaAsset(name: "Edit.mov", path: "/tmp/Edit.mov", duration: RationalTime(value: 20, timescale: 1))
+        var project = ProjectDocument(name: "Dissolve")
+        project.mediaAssets = [asset]
+        let track = project.videoTrack!
+        let first = TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 0, durationFrames: 250)
+        let second = TimelineClip(
+            assetID: asset.id,
+            trackID: track.id,
+            timelineStartFrame: 250,
+            durationFrames: 250,
+            sourceIn: RationalTime(value: 10, timescale: 1)
+        )
+        project.clips = [first, second]
+        project = try EditEngine.crossDissolveBefore(clipID: second.id, durationFrames: 25, in: project)
+
+        #expect(throws: TimelineError.invalidRippleDelete) {
+            try EditEngine.rippleDelete(project, from: 200, to: 200)
+        }
+        #expect(!EditEngine.canRippleDelete(project, from: 200, to: 200))
+        #expect(throws: TimelineError.rippleCutCrossesTransition) {
+            try EditEngine.rippleDelete(project, from: 245, to: 250)
+        }
+        #expect(!EditEngine.canRippleDelete(project, from: 245, to: 250))
+        #expect(EditEngine.canRippleDelete(project, from: 50, to: 75))
+    }
+
+    @Test
+    func transcriptAssemblyMakesSeparateGaplessProjectAndKeepsLinkedSourceRanges() throws {
+        var project = ProjectDocument(name: "Interview review")
+        let asset = MediaAsset(name: "Interview.mov", path: "/tmp/Interview.mov", duration: RationalTime(value: 30, timescale: 1))
+        project.mediaAssets = [asset]
+        let video = project.videoTrack!
+        let audio = project.audioTrack!
+        let titleTrack = project.titleTrack!
+        let captionTrack = project.captionTrack!
+        let brollTrack = TimelineTrack(name: "V2", kind: .video)
+        project.tracks.insert(brollTrack, at: 1)
+
+        let sourceGroup = UUID()
+        let sourceIn = RationalTime(value: 1, timescale: 1)
+        let interviewVideo = TimelineClip(
+            assetID: asset.id, trackID: video.id, timelineStartFrame: 0, durationFrames: 500,
+            sourceIn: sourceIn, linkedGroupID: sourceGroup, videoFadeInFrames: 10, videoFadeOutFrames: 10
+        )
+        let interviewAudio = TimelineClip(
+            assetID: asset.id, trackID: audio.id, timelineStartFrame: 0, durationFrames: 500,
+            sourceIn: sourceIn, linkedGroupID: sourceGroup, audioFadeInFrames: 10, audioFadeOutFrames: 10
+        )
+        let broll = TimelineClip(assetID: asset.id, trackID: brollTrack.id, timelineStartFrame: 40, durationFrames: 190)
+        let title = TitleOverlay(trackID: titleTrack.id, startFrame: 45, endFrame: 225, text: "Interview")
+        let first = Caption(trackID: captionTrack.id, startFrame: 50, endFrame: 75, text: "First selected cue", isImportant: true)
+        let adjacent = Caption(trackID: captionTrack.id, startFrame: 75, endFrame: 100, text: "Adjacent selected cue")
+        let unselected = Caption(trackID: captionTrack.id, startFrame: 150, endFrame: 175, text: "Leave this behind")
+        let last = Caption(trackID: captionTrack.id, startFrame: 200, endFrame: 225, text: "Last selected cue")
+        project.clips = [interviewVideo, interviewAudio, broll]
+        project.titles = [title]
+        project.captions = [first, adjacent, unselected, last]
+
+        let assembled = try EditEngine.assembleTranscriptSelection(project, captionIDs: [first.id, adjacent.id, last.id])
+
+        #expect(assembled.id != project.id)
+        #expect(assembled.name == "Interview review Transcript Assembly")
+        #expect(project.clips == [interviewVideo, interviewAudio, broll])
+        #expect(project.captions.contains(unselected))
+        #expect(assembled.captions.map(\.text) == [first.text, adjacent.text, last.text])
+        #expect(assembled.captions.first?.isImportant == true)
+        #expect(assembled.captions.dropFirst().allSatisfy { !$0.isImportant })
+        #expect(assembled.captions.map(\.startFrame) == [0, 25, 50])
+        #expect(assembled.captions.map(\.endFrame) == [25, 50, 75])
+        #expect(assembled.durationFrames == 75)
+
+        let videoParts = assembled.clips.filter { $0.trackID == video.id }.sorted { $0.timelineStartFrame < $1.timelineStartFrame }
+        let audioParts = assembled.clips.filter { $0.trackID == audio.id }.sorted { $0.timelineStartFrame < $1.timelineStartFrame }
+        #expect(videoParts.map(\.timelineStartFrame) == [0, 50])
+        #expect(audioParts.map(\.timelineStartFrame) == [0, 50])
+        #expect(videoParts.map(\.durationFrames) == [50, 25])
+        #expect(audioParts.map(\.durationFrames) == [50, 25])
+        #expect(videoParts.map(\.sourceIn) == [RationalTime(value: 3, timescale: 1), RationalTime(value: 9, timescale: 1)])
+        #expect(audioParts.map(\.sourceIn) == videoParts.map(\.sourceIn))
+        #expect(videoParts.map(\.linkedGroupID) == audioParts.map(\.linkedGroupID))
+        #expect(videoParts[0].linkedGroupID != videoParts[1].linkedGroupID)
+        #expect(videoParts[0].videoFadeInFrames == nil)
+        #expect(audioParts[0].audioFadeInFrames == nil)
+        #expect(assembled.titles?.map(\.text) == ["Interview", "Interview"])
+        try EditEngine.validate(assembled)
+    }
+
+    @Test
+    func transcriptAssemblyRejectsCueRangesWithPictureGaps() throws {
+        var project = ProjectDocument(name: "Interview with a gap")
+        let asset = MediaAsset(name: "Interview.mov", path: "/tmp/Interview.mov", duration: RationalTime(value: 20, timescale: 1))
+        project.mediaAssets = [asset]
+        let video = project.videoTrack!
+        let captionTrack = project.captionTrack!
+        project.clips = [
+            TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 0, durationFrames: 100),
+            TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 150, durationFrames: 100)
+        ]
+        let cue = Caption(trackID: captionTrack.id, startFrame: 90, endFrame: 160, text: "Crosses missing picture")
+        project.captions = [cue]
+
+        #expect(throws: TimelineError.invalidTranscriptSelection) {
+            try EditEngine.assembleTranscriptSelection(project, captionIDs: [cue.id])
+        }
+        #expect(throws: TimelineError.invalidTranscriptSelection) {
+            try EditEngine.assembleTranscriptSelection(project, captionIDs: [UUID()])
+        }
+    }
+
+    @Test
+    func transcriptAssemblyCanReorderWholePassagesAndKeepsLinkedAudio() throws {
+        var project = ProjectDocument(name: "Interview order")
+        let asset = MediaAsset(name: "Interview.mov", path: "/tmp/Interview.mov", duration: RationalTime(value: 30, timescale: 1))
+        project.mediaAssets = [asset]
+        let videoTrack = project.videoTrack!
+        let audioTrack = project.audioTrack!
+        let captionTrack = project.captionTrack!
+        let linkedID = UUID()
+        project.clips = [
+            TimelineClip(assetID: asset.id, trackID: videoTrack.id, timelineStartFrame: 0, durationFrames: 500, linkedGroupID: linkedID),
+            TimelineClip(assetID: asset.id, trackID: audioTrack.id, timelineStartFrame: 0, durationFrames: 500, linkedGroupID: linkedID)
+        ]
+        let opening = Caption(trackID: captionTrack.id, startFrame: 10, endFrame: 20, text: "Opening")
+        let middle = Caption(trackID: captionTrack.id, startFrame: 100, endFrame: 120, text: "Middle")
+        let closing = Caption(trackID: captionTrack.id, startFrame: 200, endFrame: 230, text: "Closing")
+        project.captions = [opening, middle, closing]
+
+        let assembled = try EditEngine.assembleTranscriptSelection(
+            project,
+            orderedCaptionIDs: [closing.id, opening.id, middle.id]
+        )
+
+        #expect(assembled.captions.map(\.text) == ["Closing", "Opening", "Middle"])
+        #expect(assembled.captions.map(\.startFrame) == [0, 30, 40])
+        let assembledVideo = assembled.clips.filter { $0.trackID == videoTrack.id }
+        let assembledAudio = assembled.clips.filter { $0.trackID == audioTrack.id }
+        #expect(assembledVideo.map { project.frameRate.frame(for: $0.sourceIn) } == [200, 10, 100])
+        #expect(assembledVideo.map(\.timelineStartFrame) == assembledAudio.map(\.timelineStartFrame))
+        #expect(assembledVideo.map(\.durationFrames) == assembledAudio.map(\.durationFrames))
+        #expect(zip(assembledVideo, assembledAudio).allSatisfy { $0.linkedGroupID == $1.linkedGroupID })
+        #expect(project.captions.map(\.text) == ["Opening", "Middle", "Closing"])
+    }
+
+    @Test
+    func transcriptAssemblyRejectsReorderingInsideATouchingPassage() throws {
+        var project = ProjectDocument(name: "Interview order")
+        let asset = MediaAsset(name: "Interview.mov", path: "/tmp/Interview.mov", duration: RationalTime(value: 10, timescale: 1))
+        project.mediaAssets = [asset]
+        let video = project.videoTrack!
+        let captionTrack = project.captionTrack!
+        project.clips = [TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 0, durationFrames: 250)]
+        let first = Caption(trackID: captionTrack.id, startFrame: 10, endFrame: 20, text: "First half")
+        let second = Caption(trackID: captionTrack.id, startFrame: 20, endFrame: 30, text: "Second half")
+        let later = Caption(trackID: captionTrack.id, startFrame: 100, endFrame: 120, text: "Later")
+        project.captions = [first, second, later]
+
+        #expect(try EditEngine.transcriptAssemblyPassageIDs(in: project, captionIDs: [first.id, second.id, later.id]) == [
+            [first.id, second.id], [later.id]
+        ])
+        #expect(throws: TimelineError.invalidTranscriptSelection) {
+            try EditEngine.assembleTranscriptSelection(project, orderedCaptionIDs: [first.id, later.id, second.id])
+        }
+    }
+
+    @Test
+    func captionImportanceDefaultsFalseAndRoundTripsWhileLegacyJSONStillLoads() throws {
+        let caption = Caption(
+            trackID: UUID(uuidString: "22222222-2222-2222-2222-222222222222")!,
+            startFrame: 12,
+            endFrame: 30,
+            text: "A significant customer quote",
+            isImportant: true
+        )
+        let encoded = try JSONEncoder().encode(caption)
+        let decoded = try JSONDecoder().decode(Caption.self, from: encoded)
+        #expect(decoded == caption)
+
+        let legacyJSON = Data(#"{"id":"11111111-1111-1111-1111-111111111111","trackID":"22222222-2222-2222-2222-222222222222","startFrame":12,"endFrame":30,"text":"A significant customer quote"}"#.utf8)
+        let legacy = try JSONDecoder().decode(Caption.self, from: legacyJSON)
+        #expect(!legacy.isImportant)
+    }
+
+    @Test
+    func timelineMarkersRoundTripAndProjectsWithoutMarkersStillDecode() throws {
+        var project = ProjectDocument(name: "Marker compatibility")
+        let marker = TimelineMarker(frame: 0, name: "Opening")
+        project.markers = [marker]
+
+        let encoded = try JSONEncoder().encode(project)
+        let decoded = try JSONDecoder().decode(ProjectDocument.self, from: encoded)
+        #expect(decoded.markers == [marker])
+
+        var legacyObject = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        legacyObject.removeValue(forKey: "markers")
+        let legacyData = try JSONSerialization.data(withJSONObject: legacyObject)
+        let legacyProject = try JSONDecoder().decode(ProjectDocument.self, from: legacyData)
+        #expect(legacyProject.markers == nil)
+    }
+
+    @Test
+    func timelineMarkerValidationRejectsBadFramesNamesAndDuplicateIDs() throws {
+        let id = UUID()
+        var project = ProjectDocument()
+        project.markers = [TimelineMarker(id: id, frame: -1, name: "Negative")]
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+
+        project.markers = [TimelineMarker(id: id, frame: 1, name: "Past End")]
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+
+        project.markers = [TimelineMarker(id: id, frame: 0, name: "  ")]
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+
+        project.markers = [TimelineMarker(id: id, frame: 0, name: String(repeating: "x", count: 101))]
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+
+        project.markers = [TimelineMarker(id: id, frame: 0), TimelineMarker(id: id, frame: 0)]
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+    }
+
+    @Test
+    func rippleDeleteDropsMarkersInCutAndShiftsMarkersAtAndAfterCutEnd() throws {
+        var project = ProjectDocument(name: "Marker ripple")
+        let asset = MediaAsset(name: "Edit.mov", path: "/tmp/Edit.mov", duration: RationalTime(value: 10, timescale: 1))
+        project.mediaAssets = [asset]
+        let video = try #require(project.videoTrack)
+        project.clips = [TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 0, durationFrames: 250)]
+        project.markers = [
+            TimelineMarker(frame: 25, name: "Before"),
+            TimelineMarker(frame: 100, name: "Cut Start"),
+            TimelineMarker(frame: 149, name: "Inside"),
+            TimelineMarker(frame: 150, name: "Cut End"),
+            TimelineMarker(frame: 225, name: "After"),
+            TimelineMarker(frame: 250, name: "Sequence End")
+        ]
+
+        let edited = try EditEngine.rippleDelete(project, from: 100, to: 150)
+
+        #expect(edited.markers?.map(\.name) == ["Before", "Cut End", "After", "Sequence End"])
+        #expect(edited.markers?.map(\.frame) == [25, 100, 175, 200])
+        try EditEngine.validate(edited)
+    }
+
+    @Test
+    func transcriptAssemblyCarriesMarkersWithTheirSelectedPassages() throws {
+        var project = ProjectDocument(name: "Marker passages")
+        let asset = MediaAsset(name: "Interview.mov", path: "/tmp/Interview.mov", duration: RationalTime(value: 20, timescale: 1))
+        project.mediaAssets = [asset]
+        let video = try #require(project.videoTrack)
+        let captions = try #require(project.captionTrack)
+        project.clips = [TimelineClip(assetID: asset.id, trackID: video.id, timelineStartFrame: 0, durationFrames: 500)]
+        let early = Caption(trackID: captions.id, startFrame: 10, endFrame: 20, text: "Early")
+        let later = Caption(trackID: captions.id, startFrame: 100, endFrame: 120, text: "Later")
+        project.captions = [early, later]
+        project.markers = [
+            TimelineMarker(frame: 10, name: "Early In"),
+            TimelineMarker(frame: 15, name: "Early Note"),
+            TimelineMarker(frame: 20, name: "Early Out"),
+            TimelineMarker(frame: 100, name: "Later In"),
+            TimelineMarker(frame: 110, name: "Later Note"),
+            TimelineMarker(frame: 120, name: "Later Out")
+        ]
+
+        let assembled = try EditEngine.assembleTranscriptSelection(project, orderedCaptionIDs: [later.id, early.id])
+
+        #expect(assembled.markers?.map(\.name) == ["Later In", "Later Note", "Early In", "Early Note"])
+        #expect(assembled.markers?.map(\.frame) == [0, 10, 20, 25])
+        #expect(assembled.markers?.allSatisfy { marker in !(project.markers ?? []).contains(where: { $0.id == marker.id }) } == true)
+        try EditEngine.validate(assembled)
+    }
+}

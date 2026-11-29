@@ -1,0 +1,167 @@
+{
+  "Sources/FramewiseApp/EditorStore.swift": {
+    "mtime": 1795957754.8088064,
+    "ast_hash": "bbd0c250acff3d97ec5fdc5d6b922e22",
+    "semantic_hash": "bbd0c250acff3d97ec5fdc5d6b922e22"
+  },
+  "Sources/FramewiseApp/EditorWorkspace.swift": {
+    "mtime": 1795962919.8998868,
+    "ast_hash": "3563bb1972ab506099a9c58a85845552",
+    "semantic_hash": "3563bb1972ab506099a9c58a85845552"
+  },
+  "Sources/FramewiseApp/FramewiseApp.swift": {
+    "mtime": 1795962919.899212,
+    "ast_hash": "4bc5d4ec1938f698b377c0fa9ae0002e",
+    "semantic_hash": "4bc5d4ec1938f698b377c0fa9ae0002e"
+  },
+  "Sources/FramewiseCore/AudioMeter.swift": {
+    "mtime": 1795920582.177245,
+    "ast_hash": "aa6cf1ccb69c2e66711c74484f36972e",
+    "semantic_hash": "aa6cf1ccb69c2e66711c74484f36972e"
+  },
+  "Sources/FramewiseCore/ColorCompositor.swift": {
+    "mtime": 1795942106.903691,
+    "ast_hash": "3c710e68c0ceab1232f639d471c97a40",
+    "semantic_hash": "3c710e68c0ceab1232f639d471c97a40"
+  },
+  "Sources/FramewiseCore/CreativePlanning.swift": {
+    "mtime": 1795942387.5989215,
+    "ast_hash": "ba0a6cbd6a600a1382f799afb46d48d4",
+    "semantic_hash": "ba0a6cbd6a600a1382f799afb46d48d4"
+  },
+  "Sources/FramewiseCore/FCPXMLExporter.swift": {
+    "mtime": 1795945259.099823,
+    "ast_hash": "2d589e50f84019331527fb54f1067c0c",
+    "semantic_hash": "2d589e50f84019331527fb54f1067c0c"
+  },
+  "Sources/FramewiseCore/LoudnessService.swift": {
+    "mtime": 1795920116.2567637,
+    "ast_hash": "d6693fadb48202e41a2db667f0944dda",
+    "semantic_hash": "d6693fadb48202e41a2db667f0944dda"
+  },
+  "Sources/FramewiseCore/MediaServices.swift": {
+    "mtime": 1795921245.9834614,
+    "ast_hash": "d346c1c1aeb9335e8564d9b857d60d7a",
+    "semantic_hash": "d346c1c1aeb9335e8564d9b857d60d7a"
+  },
+  "Sources/FramewiseCore/OnDeviceSpeechTranscription.swift": {
+    "mtime": 1795944077.5461793,
+    "ast_hash": "8c15b8dbf17690d15b6032423d29c64e",
+    "semantic_hash": "8c15b8dbf17690d15b6032423d29c64e"
+  },
+  "Sources/FramewiseCore/ProjectRecoveryRepository.swift": {
+    "mtime": 1795923178.6578627,
+    "ast_hash": "615fd469ecab3fecc3b1203459943d5b",
+    "semantic_hash": "615fd469ecab3fecc3b1203459943d5b"
+  },
+  "Sources/FramewiseCore/ProjectRepository.swift": {
+    "mtime": 1795915620.3989978,
+    "ast_hash": "bfd4f9794f57f11b4a1564471e04c06b",
+    "semantic_hash": "bfd4f9794f57f11b4a1564471e04c06b"
+  },
+  "Sources/FramewiseCore/SRTParser.swift": {
+    "mtime": 1795915339.7548544,
+    "ast_hash": "3e1fcd411511fc7780354c7961b31f9a",
+    "semantic_hash": "3e1fcd411511fc7780354c7961b31f9a"
+  },
+  "Sources/FramewiseCore/SilenceDetection.swift": {
+    "mtime": 1795943948.2552383,
+    "ast_hash": "a01debbaded87d97c3f0b55b4fecdac6",
+    "semantic_hash": "a01debbaded87d97c3f0b55b4fecdac6"
+  },
+  "Sources/FramewiseCore/TimelineModels.swift": {
+    "mtime": 1795944865.5318255,
+    "ast_hash": "c75dccafe13d40b1ce452105f3985b9a",
+    "semantic_hash": "c75dccafe13d40b1ce452105f3985b9a"
+  },
+  "Sources/FramewiseCore/TranscriptionWorkflow.swift": {
+    "mtime": 1795944346.1448014,
+    "ast_hash": "21b941f776d65c19e55635bf005d11d9",
+    "semantic_hash": "21b941f776d65c19e55635bf005d11d9"
+  },
+  "Sources/FramewiseCore/WaveformService.swift": {
+    "mtime": 1795919950.8162782,
+    "ast_hash": "0740112cbf29bddc7e95ed2bf111f5ac",
+    "semantic_hash": "0740112cbf29bddc7e95ed2bf111f5ac"
+  },
+  "Tests/FramewiseCoreTests/CreativePlanningTests.swift": {
+    "mtime": 1795942387.5997107,
+    "ast_hash": "b99187aef3941092e1fe37a860e566af",
+    "semantic_hash": "b99187aef3941092e1fe37a860e566af"
+  },
+  "Tests/FramewiseCoreTests/FCPXMLExportTests.swift": {
+    "mtime": 1795945318.8880255,
+    "ast_hash": "7145573128cbfdc17ac720f8ef4f4770",
+    "semantic_hash": "7145573128cbfdc17ac720f8ef4f4770"
+  },
+  "Tests/FramewiseCoreTests/TimelineTests.swift": {
+    "mtime": 1795957150.693594,
+    "ast_hash": "88d763aa53862131b405788f159de309",
+    "semantic_hash": "88d763aa53862131b405788f159de309"
+  },
+  "Tests/FramewiseCoreTests/TranscriptionWorkflowTests.swift": {
+    "mtime": 1795944375.6735265,
+    "ast_hash": "d7084549d6acdd92b814e93cac3c6c95",
+    "semantic_hash": "d7084549d6acdd92b814e93cac3c6c95"
+  },
+  "Documentation/ARCHITECTURE.md": {
+    "mtime": 1795959324.336094,
+    "ast_hash": "cb5f11dd0664ae75f109431eaa916f8c",
+    "semantic_hash": "cb5f11dd0664ae75f109431eaa916f8c"
+  },
+  "README.md": {
+    "mtime": 1795945397.309446,
+    "ast_hash": "40254cb51902d90b7e5725ec5e1de5ec",
+    "semantic_hash": "40254cb51902d90b7e5725ec5e1de5ec"
+  },
+  "guide.md": {
+    "mtime": 1795964772.6330576,
+    "ast_hash": "9941d172d00b6e6992d0d71327c1c34e",
+    "semantic_hash": "9941d172d00b6e6992d0d71327c1c34e"
+  },
+  "project.yml": {
+    "mtime": 1795959122.7439382,
+    "ast_hash": "5070961e6e313e1a18ce6dabd8f2c588",
+    "semantic_hash": "5070961e6e313e1a18ce6dabd8f2c588"
+  },
+  "Sources/FramewiseApp/FramewiseProjectType.swift": {
+    "mtime": 1795959099.574558,
+    "ast_hash": "d2bf9584dc33586fb4dad66278fda309",
+    "semantic_hash": "d2bf9584dc33586fb4dad66278fda309"
+  },
+  "Sources/FramewiseApp/InspectorPanel.swift": {
+    "mtime": 1795962974.7796147,
+    "ast_hash": "e1a645b72ebb7722580299e372dc94fb",
+    "semantic_hash": "e1a645b72ebb7722580299e372dc94fb"
+  },
+  "Sources/FramewiseApp/TimelineThumbnailRepository.swift": {
+    "mtime": 1795951631.0036051,
+    "ast_hash": "55074f685920379c131f3112955b4e37",
+    "semantic_hash": "55074f685920379c131f3112955b4e37"
+  },
+  "Sources/FramewiseApp/WorkspacePanelSelection.swift": {
+    "mtime": 1795959959.0626173,
+    "ast_hash": "f41e001ebd0810a9a7984cad0d953487",
+    "semantic_hash": "f41e001ebd0810a9a7984cad0d953487"
+  },
+  "Sources/FramewiseApp/WorkspaceRightDock.swift": {
+    "mtime": 1795959959.0629666,
+    "ast_hash": "162ab2b8b507dad1de4f039bb30df0ae",
+    "semantic_hash": "162ab2b8b507dad1de4f039bb30df0ae"
+  },
+  "Sources/FramewiseCore/TimelineRulerScale.swift": {
+    "mtime": 1795956766.708438,
+    "ast_hash": "6b8692ea6b978465c1835d8e889dc947",
+    "semantic_hash": "6b8692ea6b978465c1835d8e889dc947"
+  },
+  "AGENTS.md": {
+    "mtime": 1795963662.5036802,
+    "ast_hash": "32d177cd87ff6c6ef18c204b4f89e37e",
+    "semantic_hash": "32d177cd87ff6c6ef18c204b4f89e37e"
+  },
+  "UI_RESEARCH.md": {
+    "mtime": 1795963708.7716193,
+    "ast_hash": "7f12b84f3c3e7ae1484e60fa4e076d58",
+    "semantic_hash": "7f12b84f3c3e7ae1484e60fa4e076d58"
+  }
+}

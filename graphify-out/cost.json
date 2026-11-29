@@ -1,0 +1,20 @@
+{
+  "runs": [
+    {
+      "date": "2026-11-29T15:00:37.707688+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "mode": "incremental",
+      "path": "."
+    },
+    {
+      "date": "2026-11-29T15:07:59.090792+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "mode": "incremental",
+      "path": "."
+    }
+  ],
+  "total_input_tokens": 0,
+  "total_output_tokens": 0
+}

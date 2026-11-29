@@ -1,0 +1,75 @@
+name: Framewise
+options:
+  bundleIdPrefix: com.framewise
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    GENERATE_INFOPLIST_FILE: YES
+targets:
+  FramewiseCore:
+    type: framework
+    platform: macOS
+    sources:
+      - path: Sources/FramewiseCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.framewise.core
+        DEFINES_MODULE: YES
+  Framewise:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/FramewiseApp
+    info:
+      path: Sources/FramewiseApp/Info.plist
+      properties:
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Framewise Project
+            CFBundleTypeRole: Editor
+            LSHandlerRank: Owner
+            LSItemContentTypes:
+              - com.framewise.project
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: com.framewise.project
+            UTTypeDescription: Framewise Project
+            UTTypeConformsTo:
+              - public.json
+            UTTypeTagSpecification:
+              "public.filename-extension":
+                - frameproj
+    dependencies:
+      - target: FramewiseCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.framewise.editor
+        PRODUCT_NAME: Framewise
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: Framewise
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.video
+        INFOPLIST_KEY_NSHighResolutionCapable: YES
+        ENABLE_APP_SANDBOX: NO
+  FramewiseCoreTests:
+    type: bundle.unit-test
+    platform: macOS
+    sources:
+      - path: Tests/FramewiseCoreTests
+    dependencies:
+      - target: FramewiseCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.framewise.core.tests
+schemes:
+  Framewise:
+    build:
+      targets:
+        Framewise: all
+        FramewiseCoreTests: [test]
+    test:
+      config: Debug
+      targets:
+        - FramewiseCoreTests

@@ -1,0 +1,1588 @@
+import AVKit
+import AppKit
+import FramewiseCore
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct EditorWorkspace: View {
+    @Bindable var store: EditorStore
+    @State private var recoveryPromptDismissed = false
+    @AppStorage("Framewise.Workspace.mediaPanelWidth") private var mediaPanelWidth = 344.0
+    @AppStorage("Framewise.Workspace.inspectorPanelWidth") private var inspectorPanelWidth = 288.0
+    @AppStorage("Framewise.Workspace.assistantPanelWidth") private var assistantPanelWidth = 336.0
+    @AppStorage("Framewise.Workspace.sourceMonitorFraction") private var sourceMonitorFraction = 0.5
+    @AppStorage("Framewise.Workspace.timelinePanelHeight") private var timelinePanelHeight = 360.0
+    @AppStorage("Framewise.Workspace.viewerLayout") private var viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
+    @AppStorage("Framewise.Workspace.showMediaBrowser") private var showMediaBrowser = true
+    @AppStorage("Framewise.Workspace.rightPanel") private var rightPanelRawValue = WorkspaceRightPanel.inspector.rawValue
+    @AppStorage("Framewise.Workspace.rightPanelMigrated") private var rightPanelMigrated = false
+    @AppStorage("Framewise.Workspace.showInspector") private var legacyShowInspector = true
+    @AppStorage("Framewise.Workspace.showAssistant") private var legacyShowAssistant = false
+    @State private var creativeAssistantSession = CreativeAssistantSession()
+
+    private var viewerLayout: ViewerLayoutMode {
+        ViewerLayoutMode(rawValue: viewerLayoutRawValue) ?? .program
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            GeometryReader { geometry in
+                let statusHeight: CGFloat = 25
+                let dividerHeight: CGFloat = 8
+                let minimumUpperHeight: CGFloat = 270
+                let maximumTimelineHeight = max(220, geometry.size.height - statusHeight - dividerHeight - minimumUpperHeight - 1)
+                let visibleTimelineHeight = min(max(220, CGFloat(timelinePanelHeight)), maximumTimelineHeight)
+
+                VStack(spacing: 0) {
+                    upperWorkspace
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color(nsColor: .windowBackgroundColor))
+
+                    WorkspaceResizeHandle(axis: .vertical, initialValue: visibleTimelineHeight) { proposedHeight in
+                        timelinePanelHeight = Double(min(max(220, proposedHeight), maximumTimelineHeight))
+                    }
+
+                    TimelinePanel(store: store)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: visibleTimelineHeight)
+
+                    Divider()
+                    statusBar.frame(height: statusHeight)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .onAppear(perform: migrateRightPanelPreference)
+        .alert(
+            store.fcpxmlExportReport != nil
+                ? "FCPXML Export Complete"
+                : (store.recoveryCandidate == nil ? "Framewise" : "Recover previous session?"),
+            isPresented: Binding(
+                get: {
+                    store.fcpxmlExportReport != nil || store.errorMessage != nil
+                        || (store.recoveryCandidate != nil && !recoveryPromptDismissed)
+                },
+                set: {
+                    if !$0 {
+                        if store.fcpxmlExportReport != nil { store.dismissFCPXMLExportReport() }
+                        else { store.errorMessage = nil; recoveryPromptDismissed = true }
+                    }
+                }
+            )
+        ) {
+            if store.fcpxmlExportReport != nil {
+                Button("Done") { store.dismissFCPXMLExportReport() }
+            } else if store.recoveryCandidate != nil {
+                Button("Recover") { store.restoreRecovery(); recoveryPromptDismissed = true }
+                Button("Discard checkpoint", role: .destructive) { store.discardRecovery(); recoveryPromptDismissed = true }
+            } else {
+                Button("OK", role: .cancel) { store.errorMessage = nil }
+            }
+        } message: {
+            if let report = store.fcpxmlExportReport {
+                Text(report.summary)
+            } else if let candidate = store.recoveryCandidate, !recoveryPromptDismissed {
+                Text("Framewise found an automatically saved copy of \(candidate.name). You can recover it now and save it as a project file.")
+            } else {
+                Text(store.errorMessage ?? "")
+            }
+        }
+        .confirmationDialog("Save changes before continuing?", isPresented: Binding(
+            get: { store.hasPendingProjectAction },
+            set: { if !$0 { store.cancelPendingProjectAction() } }
+        ), titleVisibility: .visible) {
+            Button("Save") { saveProject() }
+            Button("Discard Changes", role: .destructive) { store.discardPendingProjectChanges() }
+            Button("Cancel", role: .cancel) { store.cancelPendingProjectAction() }
+        } message: {
+            Text("Your edits will be replaced by the new project unless you save them first.")
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .navigation) {
+                Toggle(isOn: $showMediaBrowser) {
+                    Label("Media", systemImage: "square.grid.2x2")
+                }
+                .help("Show or hide the media browser · ⌘⌥1")
+
+                Toggle(isOn: WorkspaceRightPanel.inspector.visibility(in: $rightPanelRawValue)) {
+                    Label("Inspector", systemImage: "slider.horizontal.3")
+                }
+                .help("Show or hide the contextual Inspector · ⌘⌥2")
+            }
+
+            ToolbarItem(placement: .principal) {
+                Text(store.project.name)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(1)
+                    .accessibilityLabel("Project \(store.project.name)")
+            }
+
+            ToolbarItemGroup(placement: .primaryAction) {
+                Menu {
+                    Button("Import Media…", systemImage: "film.badge.plus") { importMedia() }
+                        .disabled(store.isBusy)
+                    Button("Import Captions…", systemImage: "captions.bubble") { importCaptions() }
+                } label: {
+                    Label("Import", systemImage: "plus")
+                }
+                .help("Import video, audio or captions")
+
+                Button { saveProject() } label: {
+                    Label("Save", systemImage: "square.and.arrow.down")
+                }
+                .keyboardShortcut("s", modifiers: .command)
+                .help("Save project")
+
+                Button { exportVideo() } label: {
+                    Label("Export", systemImage: "square.and.arrow.up")
+                }
+                .disabled(store.isBusy || store.project.clips.isEmpty)
+                .keyboardShortcut("e", modifiers: [.command, .shift])
+                .help("Export finished video")
+
+                Toggle(isOn: WorkspaceRightPanel.assistant.visibility(in: $rightPanelRawValue)) {
+                    Label("AI Assistant", systemImage: "sparkles")
+                }
+                .help("Show or hide the local AI conversation · ⌘⌥3")
+            }
+        }
+        .toolbarBackground(.visible, for: .windowToolbar)
+    }
+
+    private var upperWorkspace: some View {
+        GeometryReader { geometry in
+            let dividerWidth: CGFloat = 8
+            let activePanel = WorkspaceRightPanel(rawValue: rightPanelRawValue) ?? .inspector
+            let hasRightPanel = activePanel != .hidden
+            let minimumViewerWidth: CGFloat = 480
+            let separatorCount = CGFloat((showMediaBrowser ? 1 : 0) + (hasRightPanel ? 1 : 0))
+            let availableForPanes = max(0, geometry.size.width - minimumViewerWidth - dividerWidth * separatorCount)
+            let requestedMedia = showMediaBrowser ? CGFloat(mediaPanelWidth) : 0
+            let requestedRightPanel = activePanel == .assistant
+                ? CGFloat(assistantPanelWidth)
+                : (activePanel == .inspector ? CGFloat(inspectorPanelWidth) : 0)
+            let requestedPanes = requestedMedia + requestedRightPanel
+            let scale = requestedPanes > availableForPanes && requestedPanes > 0 ? availableForPanes / requestedPanes : 1
+            let visibleMediaWidth = showMediaBrowser ? max(210, requestedMedia * scale) : 0
+            let visibleRightPanelWidth = hasRightPanel ? max(240, requestedRightPanel * scale) : 0
+
+            HStack(spacing: 0) {
+                if showMediaBrowser {
+                    MediaBrowser(store: store)
+                        .frame(width: visibleMediaWidth)
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: visibleMediaWidth) { proposedWidth in
+                        mediaPanelWidth = Double(min(440, max(210, proposedWidth)))
+                    }
+                }
+
+                viewerWorkspace(dividerWidth: dividerWidth)
+                    .frame(minWidth: minimumViewerWidth, maxWidth: .infinity, maxHeight: .infinity)
+
+                if hasRightPanel {
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: visibleRightPanelWidth) { proposedWidth in
+                        if activePanel == .assistant {
+                            assistantPanelWidth = Double(min(440, max(258, proposedWidth)))
+                        } else {
+                            inspectorPanelWidth = Double(min(360, max(240, proposedWidth)))
+                        }
+                    }
+                    WorkspaceRightDock(
+                        store: store,
+                        session: creativeAssistantSession,
+                        selection: $rightPanelRawValue,
+                        width: visibleRightPanelWidth
+                    )
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private func migrateRightPanelPreference() {
+        guard !rightPanelMigrated else { return }
+        if legacyShowAssistant {
+            rightPanelRawValue = WorkspaceRightPanel.assistant.rawValue
+        } else if legacyShowInspector {
+            rightPanelRawValue = WorkspaceRightPanel.inspector.rawValue
+        } else {
+            rightPanelRawValue = WorkspaceRightPanel.hidden.rawValue
+        }
+        rightPanelMigrated = true
+    }
+
+    private func viewerWorkspace(dividerWidth: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Picker("Viewer", selection: $viewerLayoutRawValue) {
+                    ForEach(ViewerLayoutMode.allCases) { mode in
+                        Text(mode.title).tag(mode.rawValue)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 214)
+
+                Text(activeViewerStatus)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+
+                Spacer(minLength: 8)
+
+                Text("\(Int(store.project.frameRate.framesPerSecond.rounded())) fps")
+                    .font(.system(size: 10, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            .controlSize(.small)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+
+            Divider()
+
+            GeometryReader { monitorGeometry in
+                if viewerLayout == .compare {
+                    let availableWidth = max(1, monitorGeometry.size.width - dividerWidth)
+                    let minimumFraction = min(0.5, 190 / availableWidth)
+                    let splitFraction = min(1 - minimumFraction, max(minimumFraction, CGFloat(sourceMonitorFraction)))
+                    HStack(spacing: 0) {
+                        sourceMonitor.frame(width: availableWidth * splitFraction)
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: availableWidth * splitFraction) { proposedWidth in
+                            sourceMonitorFraction = Double(min(1 - minimumFraction, max(minimumFraction, proposedWidth / availableWidth)))
+                        }
+                        programMonitor.frame(maxWidth: .infinity)
+                    }
+                } else if viewerLayout == .source {
+                    sourceMonitor
+                } else {
+                    programMonitor
+                }
+            }
+            .frame(maxHeight: .infinity)
+
+            viewerTransport
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var activeViewerStatus: String {
+        switch viewerLayout {
+        case .source:
+            store.sourcePreviewStatus
+        case .program:
+            store.programPreviewStatus
+        case .compare:
+            "Source \(store.sourcePreviewStatus) · Program \(store.programPreviewStatus)"
+        }
+    }
+
+    private var viewerTransport: some View {
+        HStack(spacing: 10) {
+            Text(formatTime(Double(store.playheadFrame) / store.project.frameRate.framesPerSecond))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .frame(minWidth: 76, alignment: .leading)
+
+            Spacer(minLength: 4)
+
+            Button { store.stepPlayhead(byFrames: -1) } label: { Image(systemName: "backward.frame.fill") }
+                .help("Previous frame · Left Arrow")
+            Button { store.toggleProgramPlayback() } label: {
+                Image(systemName: store.programPlayer.timeControlStatus == .playing ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 26, height: 22)
+            }
+            .help("Play or pause · Space")
+            Button { store.stepPlayhead(byFrames: 1) } label: { Image(systemName: "forward.frame.fill") }
+                .help("Next frame · Right Arrow")
+
+            Spacer(minLength: 4)
+
+            Slider(value: Binding(
+                get: { Double(store.playheadFrame) },
+                set: { store.setPlayhead(seconds: $0 / store.project.frameRate.framesPerSecond) }
+            ), in: 0...Double(max(store.project.durationFrames, 1)))
+                .frame(maxWidth: 220)
+                .help("Scrub the project playhead")
+
+            Text(formatTime(Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond))
+                .font(.system(size: 10, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 76, alignment: .trailing)
+
+            AudioMeterView(reading: store.audioMeterReading)
+                .padding(.leading, 6)
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(.bar)
+    }
+
+    private var statusBar: some View {
+        HStack(spacing: 8) {
+            Circle().fill(store.isBusy ? .orange : .green).frame(width: 7, height: 7)
+            Text(statusBarMessage).lineLimit(1)
+            Spacer()
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+        .background(.bar)
+    }
+
+    private var statusBarMessage: String {
+        if store.status.hasPrefix("Opened ") { return "Ready" }
+        if store.status.hasPrefix("Saved ") { return "Saved" }
+        if store.status.hasPrefix("Recovered ") { return "Recovered" }
+        return store.status
+    }
+
+    private func importMedia() {
+        let panel = NSOpenPanel()
+        panel.title = "Import Media"
+        panel.message = "Original media stays in place; Framewise stores a reference to each file."
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { Task { await store.importMedia(panel.urls) } }
+    }
+
+    private func importCaptions() {
+        let panel = NSOpenPanel()
+        panel.title = "Import SRT Captions"
+        panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .plainText]
+        if panel.runModal() == .OK, let url = panel.url { store.importCaptions(from: url) }
+    }
+
+    private func openProject() {
+        let panel = NSOpenPanel()
+        panel.title = "Open Framewise Project"
+        panel.allowedContentTypes = [.framewiseProject]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a Framewise project (.frameproj). Existing media stays in place."
+        if panel.runModal() == .OK, let url = panel.url { store.openProject(at: url) }
+    }
+
+    private func saveProject() {
+        guard store.projectURL == nil else { store.saveProject(); return }
+        let panel = NSSavePanel()
+        panel.title = "Save Framewise Project"
+        panel.nameFieldStringValue = "\(store.project.name).frameproj"
+        panel.allowedContentTypes = [.framewiseProject]
+        if panel.runModal() == .OK, let url = panel.url { store.saveProject(to: url) }
+    }
+
+    private func exportVideo() {
+        let panel = NSSavePanel()
+        panel.title = "Export Video"
+        panel.nameFieldStringValue = "\(store.project.name).mov"
+        panel.allowedContentTypes = [.quickTimeMovie]
+        if panel.runModal() == .OK, let url = panel.url { Task { await store.export(to: url) } }
+    }
+
+    private var sourceMonitor: some View {
+        MonitorPanel(
+            player: store.sourcePlayer,
+            hasMedia: store.selectedAsset != nil,
+            placeholder: "Choose a media file to preview",
+            videoAspectRatio: store.selectedMediaAspectRatio
+        )
+    }
+
+    private var programMonitor: some View {
+        MonitorPanel(
+            player: store.programPlayer,
+            hasMedia: !store.project.clips.isEmpty,
+            placeholder: "Add a clip to V1 to preview the timeline",
+            caption: store.visibleCaption,
+            titleOverlay: store.visibleTitle,
+            captionStyle: store.project.captionStyle ?? CaptionStyle(),
+            videoAspectRatio: store.programAspectRatio,
+            showsNativeControls: false
+        )
+    }
+}
+
+private enum ViewerLayoutMode: String, CaseIterable, Identifiable {
+    case source
+    case program
+    case compare
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .source: "Source"
+        case .program: "Program"
+        case .compare: "Compare"
+        }
+    }
+}
+
+private enum WorkspaceResizeAxis {
+    case horizontal
+    case vertical
+}
+
+private struct WorkspaceResizeHandle: View {
+    let axis: WorkspaceResizeAxis
+    let initialValue: CGFloat
+    let onResize: (CGFloat) -> Void
+    @State private var isHovering = false
+
+    private var cursor: NSCursor {
+        axis == .horizontal ? .resizeLeftRight : .resizeUpDown
+    }
+
+    var body: some View {
+        NativeResizeHandle(axis: axis, initialValue: initialValue, onResize: onResize)
+            .overlay {
+            Rectangle()
+                .fill(isHovering ? Color.accentColor.opacity(0.9) : Color.primary.opacity(0.22))
+                .frame(
+                    width: axis == .horizontal ? 1 : nil,
+                    height: axis == .vertical ? 1 : nil
+                )
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .allowsHitTesting(false)
+            }
+            .frame(
+            width: axis == .horizontal ? 8 : nil,
+            height: axis == .vertical ? 8 : nil
+            )
+            .onHover { hovering in
+                isHovering = hovering
+                if hovering { cursor.push() } else { NSCursor.pop() }
+            }
+            .help(axis == .horizontal ? "Drag to resize panels" : "Drag to resize the timeline")
+            .accessibilityElement()
+            .accessibilityLabel(axis == .horizontal ? "Panel resize handle" : "Timeline resize handle")
+            .accessibilityValue("\(Int(initialValue.rounded())) points")
+    }
+}
+
+private struct NativeResizeHandle: NSViewRepresentable {
+    let axis: WorkspaceResizeAxis
+    let initialValue: CGFloat
+    let onResize: (CGFloat) -> Void
+
+    func makeNSView(context: Context) -> ResizeTrackingView {
+        ResizeTrackingView(axis: axis, initialValue: initialValue, onResize: onResize)
+    }
+
+    func updateNSView(_ view: ResizeTrackingView, context: Context) {
+        view.axis = axis
+        view.initialValue = initialValue
+        view.onResize = onResize
+    }
+}
+
+private final class ResizeTrackingView: NSView {
+    var axis: WorkspaceResizeAxis
+    var initialValue: CGFloat
+    var onResize: (CGFloat) -> Void
+    private var dragStartPoint: NSPoint?
+    private var dragStartValue: CGFloat?
+
+    init(axis: WorkspaceResizeAxis, initialValue: CGFloat, onResize: @escaping (CGFloat) -> Void) {
+        self.axis = axis
+        self.initialValue = initialValue
+        self.onResize = onResize
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) {
+        nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        dragStartPoint = event.locationInWindow
+        dragStartValue = initialValue
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let dragStartPoint, let dragStartValue else { return }
+        let currentPoint = event.locationInWindow
+        let delta = axis == .horizontal
+            ? currentPoint.x - dragStartPoint.x
+            : dragStartPoint.y - currentPoint.y
+        onResize(dragStartValue + delta)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        dragStartPoint = nil
+        dragStartValue = nil
+    }
+}
+
+private struct AudioMeterView: View {
+    let reading: AudioMeterReading
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Text("L")
+            meter(reading.leftPeakDBFS)
+            Text("R")
+            meter(reading.rightPeakDBFS)
+        }
+        .font(.system(size: 8, weight: .medium, design: .monospaced))
+        .foregroundStyle(.secondary)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Audio peak meter")
+        .accessibilityValue(String(format: "Left %.1f dBFS, right %.1f dBFS", reading.leftPeakDBFS, reading.rightPeakDBFS))
+        .help(String(format: "Preview peaks · L %.1f dBFS · R %.1f dBFS", reading.leftPeakDBFS, reading.rightPeakDBFS))
+    }
+
+    private func meter(_ value: Double) -> some View {
+        GeometryReader { geometry in
+            let fraction = min(1, max(0, (value + 60) / 60))
+            ZStack(alignment: .leading) {
+                Capsule().fill(Color.primary.opacity(0.12))
+                Capsule()
+                    .fill(LinearGradient(
+                        colors: [.green, .green, .yellow, .orange, .red],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    ))
+                    .frame(width: geometry.size.width * fraction)
+            }
+        }
+        .frame(width: 52, height: 6)
+    }
+}
+
+private struct MediaBrowser: View {
+    @Bindable var store: EditorStore
+    @State private var search = ""
+
+    private var filteredAssets: [MediaAsset] {
+        guard !search.isEmpty else { return store.project.mediaAssets }
+        return store.project.mediaAssets.filter { $0.name.localizedCaseInsensitiveContains(search) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Media")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("\(filteredAssets.count) items")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Button { importMedia() } label: {
+                    Image(systemName: "plus")
+                        .frame(width: 22, height: 22)
+                }
+                .buttonStyle(.borderless)
+                .help("Import video or audio")
+                .accessibilityLabel("Import media")
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 10)
+
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+                TextField("Search clips", text: $search).textFieldStyle(.plain)
+                    .accessibilityLabel("Search media")
+                if !search.isEmpty {
+                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("Clear media search")
+                }
+            }
+            .font(.system(size: 11))
+            .padding(7)
+            .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 6))
+            .padding(.horizontal, 9)
+            .padding(.bottom, 7)
+
+            Divider()
+
+            if filteredAssets.isEmpty {
+                ContentUnavailableView(
+                    search.isEmpty ? "No Media" : "No Matching Clips",
+                    systemImage: search.isEmpty ? "film" : "magnifyingglass",
+                    description: Text(search.isEmpty ? "Import footage to begin your edit." : "Try a different search.")
+                )
+                .font(.callout)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], alignment: .leading, spacing: 10) {
+                        ForEach(filteredAssets) { asset in
+                            Button { store.selectAsset(asset) } label: {
+                                MediaThumbnailCard(
+                                    asset: asset,
+                                    selected: asset.id == store.selectedAssetID,
+                                    isMissing: !FileManager.default.fileExists(atPath: asset.path)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .draggable("asset:\(asset.id.uuidString)")
+                            .accessibilityLabel("\(asset.name), \(formatTime(asset.duration.seconds))")
+                            .accessibilityValue(asset.id == store.selectedAssetID ? "Selected" : "")
+                            .accessibilityHint("Select this clip. Drag it to a compatible timeline track to add it.")
+                        }
+                    }
+                    .padding(9)
+                }
+                .scrollContentBackground(.hidden)
+            }
+
+            if let asset = store.selectedAsset, !FileManager.default.fileExists(atPath: asset.path) {
+                Button { relinkMedia(asset) } label: {
+                    Label("Relink Missing Media", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+                        .frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.bordered)
+                .disabled(store.isBusy)
+            }
+            Button { store.addSelectedMediaToTimeline() } label: {
+                Label("Add to Timeline", systemImage: "plus.square.on.square")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .disabled(store.selectedAsset == nil || (store.selectedAsset.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false))
+            .padding(9)
+            .background(.bar)
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .overlay(alignment: .trailing) { Rectangle().fill(.quaternary).frame(width: 1) }
+    }
+
+    private func importMedia() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        if panel.runModal() == .OK { Task { await store.importMedia(panel.urls) } }
+    }
+
+    private func relinkMedia(_ asset: MediaAsset) {
+        let panel = NSOpenPanel()
+        panel.title = "Relink \(asset.name)"
+        panel.message = "Choose the matching source file. Existing timeline edits will be preserved."
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await store.relinkMedia(asset, to: url) }
+        }
+    }
+}
+
+@MainActor
+private struct MediaThumbnailCard: View {
+    let asset: MediaAsset
+    let selected: Bool
+    let isMissing: Bool
+    @State private var thumbnails = TimelineThumbnailRepository.shared
+    @State private var isHovered = false
+
+    private var sampleTime: Double {
+        max(0, min(asset.duration.seconds - 0.04, asset.duration.seconds * 0.45))
+    }
+
+    private var thumbnailRequestID: String { "\(asset.path)|\(sampleTime)" }
+
+    var body: some View {
+        let _ = thumbnails.revision
+        VStack(alignment: .leading, spacing: 5) {
+            ZStack(alignment: .bottom) {
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(LinearGradient(colors: [.black.opacity(0.7), .gray.opacity(0.32)], startPoint: .topLeading, endPoint: .bottomTrailing))
+                if asset.width > 0, !isMissing, let image = thumbnails.image(for: asset.path, at: sampleTime) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity)
+                        .aspectRatio(16 / 9, contentMode: .fit)
+                        .clipped()
+                } else {
+                    Image(systemName: isMissing ? "exclamationmark.triangle.fill" : (asset.width > 0 ? "film" : "waveform"))
+                        .font(.system(size: 21, weight: .light))
+                        .foregroundStyle(isMissing ? .orange : .white.opacity(0.65))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                HStack(spacing: 4) {
+                    Image(systemName: asset.width > 0 ? "film" : "waveform")
+                    Spacer(minLength: 2)
+                    Text(formatTime(asset.duration.seconds))
+                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                        .monospacedDigit()
+                }
+                .font(.system(size: 9, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 3)
+                .background(.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 4))
+                .padding(4)
+                if isMissing {
+                    Text("MISSING")
+                        .font(.system(size: 8, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(.red, in: RoundedRectangle(cornerRadius: 3))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                        .padding(4)
+                }
+            }
+            .aspectRatio(16 / 9, contentMode: .fit)
+            .clipShape(RoundedRectangle(cornerRadius: 6))
+            .overlay(RoundedRectangle(cornerRadius: 6).stroke(selected ? Color.accentColor : .white.opacity(isHovered ? 0.25 : 0.08), lineWidth: selected ? 2 : 1))
+
+            Text(asset.name)
+                .font(.system(size: 10, weight: selected ? .semibold : .medium))
+                .foregroundStyle(.primary)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .frame(maxWidth: .infinity, minHeight: 25, alignment: .topLeading)
+
+            if asset.width > 0 {
+                Text("\(asset.width) × \(asset.height)")
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .lineLimit(1)
+            } else {
+                Text("Audio")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(5)
+        .background(selected ? Color.accentColor.opacity(0.10) : (isHovered ? .white.opacity(0.035) : .clear), in: RoundedRectangle(cornerRadius: 8))
+        .onHover { isHovered = $0 }
+        .contentShape(Rectangle())
+        .task(id: thumbnailRequestID) {
+            guard asset.width > 0, !isMissing else { return }
+            await thumbnails.load(path: asset.path, at: [sampleTime])
+        }
+    }
+}
+
+private struct MonitorPanel: View {
+    let player: AVPlayer
+    let hasMedia: Bool
+    let placeholder: String
+    var caption: Caption? = nil
+    var titleOverlay: TitleOverlay? = nil
+    var captionStyle = CaptionStyle()
+    var videoAspectRatio: Double = 16.0 / 9.0
+    var showsNativeControls = true
+
+    var body: some View {
+        GeometryReader { geometry in
+                let aspectRatio = CGFloat(max(videoAspectRatio, 0.01))
+                let panelWidth = max(0, geometry.size.width)
+                let panelHeight = max(0, geometry.size.height)
+                let videoWidth = min(panelWidth, panelHeight * aspectRatio)
+                let videoHeight = videoWidth / aspectRatio
+                ZStack {
+                    Color.black
+                    NativePlayerView(player: player, showsControls: showsNativeControls)
+                    if hasMedia, let caption {
+                        let fontSize = max(10, videoHeight * captionStyle.fontScale)
+                        let captionHeight = fontSize * 3.1
+                        let horizontalMargin = videoWidth * captionStyle.horizontalMarginFraction
+                        Text(caption.text)
+                            .font(.custom(captionStyle.fontName, size: fontSize))
+                            .fontWeight(.semibold)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .foregroundStyle(previewColor(captionStyle.foreground))
+                            .padding(.horizontal, 6)
+                            .frame(width: videoWidth - horizontalMargin * 2, height: captionHeight)
+                            .background(previewColor(captionStyle.background), in: RoundedRectangle(cornerRadius: fontSize * 0.18))
+                            .position(
+                                x: geometry.size.width / 2,
+                                y: (geometry.size.height - videoHeight) / 2
+                                    + videoHeight * (1 - captionStyle.bottomMarginFraction) - captionHeight / 2
+                            )
+                            .allowsHitTesting(false)
+                    }
+                    if hasMedia, let titleOverlay {
+                        let fontSize = max(10, videoHeight * titleOverlay.fontScale)
+                        let titleHeight = fontSize * 3.1
+                        let horizontalMargin = videoWidth * titleOverlay.horizontalMarginFraction
+                        Text(titleOverlay.text)
+                            .font(.custom(titleOverlay.fontName, size: fontSize))
+                            .fontWeight(.semibold)
+                            .multilineTextAlignment(.center)
+                            .lineLimit(3)
+                            .foregroundStyle(previewColor(titleOverlay.foreground))
+                            .padding(.horizontal, 6)
+                            .frame(width: videoWidth - horizontalMargin * 2, height: titleHeight)
+                            .background(
+                                titleOverlay.background.alpha > 0 ? previewColor(titleOverlay.background) : .clear,
+                                in: RoundedRectangle(cornerRadius: fontSize * 0.18)
+                            )
+                            .position(
+                                x: geometry.size.width / 2,
+                                y: (geometry.size.height - videoHeight) / 2
+                                    + videoHeight * (1 - titleOverlay.verticalPositionFraction)
+                            )
+                            .allowsHitTesting(false)
+                    }
+                    if !hasMedia {
+                        VStack(spacing: 8) {
+                            Image(systemName: "play.rectangle").font(.system(size: 30)).foregroundStyle(.gray)
+                            Text(placeholder).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .frame(width: panelWidth, height: panelHeight)
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.28))
+    }
+}
+
+func previewColor(_ color: RGBAColor) -> Color {
+    Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
+}
+
+private struct NativePlayerView: NSViewRepresentable {
+    let player: AVPlayer
+    var showsControls = true
+
+    final class Coordinator {
+        var itemID: ObjectIdentifier?
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> AVPlayerView {
+        let view = AVPlayerView()
+        view.player = player
+        view.controlsStyle = showsControls ? .inline : .none
+        view.videoGravity = .resizeAspect
+        context.coordinator.itemID = player.currentItem.map(ObjectIdentifier.init)
+        return view
+    }
+
+    func updateNSView(_ view: AVPlayerView, context: Context) {
+        view.controlsStyle = showsControls ? .inline : .none
+        let itemID = player.currentItem.map(ObjectIdentifier.init)
+        if view.player !== player || context.coordinator.itemID != itemID {
+            view.player = player
+            context.coordinator.itemID = itemID
+        }
+    }
+}
+
+private struct TimelineToolbar: View {
+    @Bindable var store: EditorStore
+    @Binding var pixelsPerSecond: Double
+    @Binding var snappingEnabled: Bool
+    let onFitTimeline: () -> Void
+
+    private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                heading
+                Divider().frame(height: 16)
+                editControls
+                Spacer(minLength: 8)
+                navigationControls
+            }
+            VStack(spacing: 4) {
+                HStack(spacing: 8) {
+                    heading
+                    editControls
+                }
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    navigationControls
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+    }
+
+    private var heading: some View {
+        Text("TIMELINE")
+            .font(.system(size: 10, weight: .bold, design: .rounded))
+            .tracking(1)
+            .foregroundStyle(.secondary)
+            .fixedSize()
+    }
+
+    private var editControls: some View {
+        HStack(spacing: 6) {
+            Button { store.splitSelectedClip() } label: { Image(systemName: "scissors") }
+                .help("Split selected clip at playhead · ⌘B")
+            Button { store.trimSelectedClipEndToPlayhead() } label: { Image(systemName: "arrow.left.to.line") }
+                .help("Trim selected clip end to playhead")
+            Button { store.deleteSelectedClip() } label: { Image(systemName: "trash") }
+                .help("Remove selected timeline clip · Delete")
+            Divider().frame(height: 16)
+            Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .disabled(!store.canUndo)
+                .help("Undo")
+            Button { store.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .disabled(!store.canRedo)
+                .help("Redo")
+            Menu {
+                Button("Add Video Track") { store.addTrack(kind: .video) }
+                Button("Add Audio Track") { store.addTrack(kind: .audio) }
+                Button("Add Titles Track") { store.addTrack(kind: .titles) }
+                    .disabled(store.project.titleTrack != nil)
+            } label: {
+                Label("Track", systemImage: "plus").fixedSize()
+            }
+            .help("Add a video or audio lane")
+            Button { store.addTitle() } label: {
+                Label("Title", systemImage: "textformat").fixedSize()
+            }
+            .disabled(!store.project.clips.contains { clip in
+                store.project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
+            })
+            .help("Add a four-second editable title at the playhead")
+            Button { store.addTimelineMarker() } label: {
+                Image(systemName: "bookmark")
+            }
+            .disabled(store.isBusy)
+            .help("Add a review marker at the playhead · ⌥M")
+            Toggle(isOn: $snappingEnabled) { Image(systemName: "dot.radiowaves.left.and.right") }
+                .toggleStyle(.button)
+                .help("Snap clips to playhead and neighboring clip edges")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var navigationControls: some View {
+        HStack(spacing: 8) {
+            Button("Fit", systemImage: "arrow.left.and.right", action: onFitTimeline)
+                .keyboardShortcut("z", modifiers: .shift)
+                .help("Fit the entire sequence in the timeline · ⇧Z")
+            Button { store.jumpToPreviousMarker() } label: { Image(systemName: "backward.end") }
+                .disabled(!store.canJumpToPreviousMarker)
+                .help("Previous marker")
+            Button { store.jumpToNextMarker() } label: { Image(systemName: "forward.end") }
+                .disabled(!store.canJumpToNextMarker)
+                .help("Next marker")
+            Divider().frame(height: 16)
+            Text("Zoom")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Slider(value: $pixelsPerSecond, in: 1...72)
+                .frame(width: 120)
+                .help("Timeline zoom")
+        }
+        .fixedSize(horizontal: true, vertical: false)
+    }
+}
+
+private struct TimelinePanel: View {
+    @Bindable var store: EditorStore
+    @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
+    @AppStorage("Framewise.Timeline.snappingEnabled") private var snappingEnabled = true
+    @State private var trackFrames: [UUID: CGRect] = [:]
+    @State private var timelineViewportWidth = 0.0
+    @State private var fitRequestID = 0
+
+    private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
+    private var durationSeconds: Double { Double(max(store.project.durationFrames, 1)) / framesPerSecond }
+    private var timelineWidth: Double { max(600, (durationSeconds + 10) * pixelsPerSecond) }
+    private var orderedTracks: [TimelineTrack] {
+        let video = store.project.tracks.filter { $0.kind == .video }.reversed()
+        let titles = store.project.tracks.filter { $0.kind == .titles }
+        let audio = store.project.tracks.filter { $0.kind == .audio }
+        let captions = store.project.tracks.filter { $0.kind == .captions }
+        return Array(video) + titles + audio + captions
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TimelineToolbar(
+                store: store,
+                pixelsPerSecond: $pixelsPerSecond,
+                snappingEnabled: $snappingEnabled,
+                onFitTimeline: fitTimeline
+            )
+            Divider()
+            GeometryReader { geometry in
+                ScrollView(.vertical) {
+                    HStack(alignment: .top, spacing: 0) {
+                        VStack(spacing: 4) {
+                            Text("TRACKS")
+                                .font(.system(size: 9, weight: .semibold))
+                                .tracking(0.7)
+                                .foregroundStyle(.tertiary)
+                                .frame(maxWidth: .infinity, minHeight: 23, alignment: .leading)
+                                .padding(.leading, 9)
+
+                            ForEach(orderedTracks) { track in
+                                TimelineTrackHeader(
+                                    track: track,
+                                    onToggleMute: store.toggleTrackMuted,
+                                    onToggleHidden: store.toggleTrackHidden
+                                )
+                                .frame(height: 46)
+                            }
+                        }
+                        .frame(width: 142)
+                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+
+                        ScrollViewReader { scrollProxy in
+                            ScrollView(.horizontal) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    TimelineRuler(
+                                        store: store,
+                                        framesPerSecond: framesPerSecond,
+                                        pixelsPerSecond: pixelsPerSecond,
+                                        durationSeconds: durationSeconds,
+                                        contentWidth: timelineWidth
+                                    )
+                                    .frame(width: timelineWidth, height: 23)
+                                    .id("timeline-start")
+
+                                    ForEach(orderedTracks) { track in
+                                        TimelineTrackRow(
+                                            track: track,
+                                            clips: store.project.clips.filter { $0.trackID == track.id },
+                                            captions: track.kind == .captions ? store.project.captions : [],
+                                            titles: track.kind == .titles ? (store.project.titles ?? []).filter { $0.trackID == track.id } : [],
+                                            assets: store.project.mediaAssets,
+                                            waveformPeaks: store.waveformPeaks,
+                                            selectedClipID: store.selectedClipID,
+                                            selectedTitleID: store.selectedTitleID,
+                                            frameRate: framesPerSecond,
+                                            pixelsPerSecond: pixelsPerSecond,
+                                            contentWidth: timelineWidth,
+                                            playheadFrame: store.playheadFrame,
+                                            snappingEnabled: snappingEnabled,
+                                            trackFrames: trackFrames,
+                                            onSelect: store.selectClip,
+                                            onTrim: store.trimClip,
+                                            onSelectTitle: store.selectTitle,
+                                            onMoveTitle: store.moveTitle,
+                                            onResizeTitle: store.resizeTitle,
+                                            onMoveClip: { clipID, delta, destinationTrackID in
+                                                guard let clip = store.project.clips.first(where: { $0.id == clipID }),
+                                                      delta != 0 || destinationTrackID != clip.trackID else { return }
+                                                store.moveClip(
+                                                    clipID,
+                                                    by: delta,
+                                                    toTrackID: destinationTrackID,
+                                                    snapping: snappingEnabled,
+                                                    toleranceFrames: Int64((7 / pixelsPerSecond * framesPerSecond).rounded())
+                                                )
+                                            },
+                                            onDropAsset: { assetID, frame in
+                                                store.addMediaToTimeline(assetID: assetID, trackID: track.id, at: frame)
+                                            },
+                                            onDropClip: { clipID, proposedStartFrame in
+                                                guard let clip = store.project.clips.first(where: { $0.id == clipID }) else { return }
+                                                store.moveClip(
+                                                    clipID,
+                                                    by: proposedStartFrame - clip.timelineStartFrame,
+                                                    toTrackID: track.id,
+                                                    snapping: snappingEnabled,
+                                                    toleranceFrames: Int64((7 / pixelsPerSecond * framesPerSecond).rounded())
+                                                )
+                                            }
+                                        )
+                                        .background {
+                                            GeometryReader { rowGeometry in
+                                                Color.clear.preference(
+                                                    key: TimelineTrackFramePreferenceKey.self,
+                                                    value: [track.id: rowGeometry.frame(in: .global)]
+                                                )
+                                            }
+                                            .allowsHitTesting(false)
+                                        }
+                                    }
+                                }
+                                .padding(.trailing, 12)
+                            }
+                            .frame(width: max(180, geometry.size.width - 142), alignment: .leading)
+                            .onChange(of: fitRequestID) { _, _ in
+                                scrollProxy.scrollTo("timeline-start", anchor: .leading)
+                            }
+                        }
+                    }
+                    .frame(minWidth: geometry.size.width, alignment: .leading)
+                    .padding(.vertical, 6)
+                }
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.035))
+                .onAppear { timelineViewportWidth = Double(geometry.size.width) }
+                .onChange(of: geometry.size.width) { _, width in timelineViewportWidth = Double(width) }
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.38))
+        .onPreferenceChange(TimelineTrackFramePreferenceKey.self) { frames in
+            guard trackFrames != frames else { return }
+            DispatchQueue.main.async { trackFrames = frames }
+        }
+    }
+
+    private func fitTimeline() {
+        let laneViewportWidth = max(180, timelineViewportWidth - 142 - 12)
+        pixelsPerSecond = TimelineRulerScale.fittedPixelsPerSecond(
+            availableWidth: laneViewportWidth,
+            durationSeconds: durationSeconds
+        )
+        fitRequestID += 1
+    }
+
+}
+
+private struct TimelineTrackFramePreferenceKey: PreferenceKey {
+    static let defaultValue: [UUID: CGRect] = [:]
+
+    static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct TimelineTrackHeader: View {
+    let track: TimelineTrack
+    let onToggleMute: (UUID) -> Void
+    let onToggleHidden: (UUID) -> Void
+
+    private var tint: Color {
+        switch track.kind {
+        case .video: .blue
+        case .audio: .green
+        case .titles: .purple
+        case .captions: .orange
+        }
+    }
+
+    private var kindName: String {
+        switch track.kind {
+        case .video: "VIDEO"
+        case .audio: "AUDIO"
+        case .titles: "TITLES"
+        case .captions: "CAPTIONS"
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(tint)
+                .frame(width: 3, height: 30)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(track.name)
+                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.primary)
+                Text(kindName)
+                    .font(.system(size: 8, weight: .medium))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 2)
+            if track.kind == .video || track.kind == .titles {
+                Button { onToggleHidden(track.id) } label: {
+                    Image(systemName: track.isHidden ? "eye.slash" : "eye")
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.borderless)
+                .help(track.isHidden ? "Show track" : "Hide track")
+                .accessibilityLabel(track.isHidden ? "Show \(track.name)" : "Hide \(track.name)")
+            } else if track.kind == .audio {
+                Button { onToggleMute(track.id) } label: {
+                    Image(systemName: track.isMuted ? "speaker.slash" : "speaker.wave.2")
+                        .frame(width: 20, height: 20)
+                }
+                .buttonStyle(.borderless)
+                .help(track.isMuted ? "Unmute track" : "Mute track")
+                .accessibilityLabel(track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)")
+            }
+        }
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .background(tint.opacity(0.07))
+        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
+    }
+}
+
+private struct TimelineRuler: View {
+    @Bindable var store: EditorStore
+    let framesPerSecond: Double
+    let pixelsPerSecond: Double
+    let durationSeconds: Double
+    let contentWidth: Double
+
+    private var scale: TimelineRulerScale {
+        TimelineRulerScale(pixelsPerSecond: pixelsPerSecond, durationSeconds: durationSeconds + 10)
+    }
+
+    var body: some View {
+        let majorTickTimes = scale.majorTickSeconds(through: durationSeconds + 10)
+        let minorTickTimes = scale.minorTickSeconds(through: durationSeconds + 10)
+
+        ZStack(alignment: .topLeading) {
+            Color(nsColor: .controlBackgroundColor).opacity(0.36)
+            Canvas { context, size in
+                var minorTickPath = Path()
+                for seconds in minorTickTimes {
+                    let x = seconds * pixelsPerSecond
+                    minorTickPath.addRect(CGRect(x: x, y: size.height - 5, width: 1, height: 5))
+                }
+                context.fill(minorTickPath, with: .color(.primary.opacity(0.12)))
+
+                var majorTickPath = Path()
+                for seconds in majorTickTimes {
+                    let x = seconds * pixelsPerSecond
+                    majorTickPath.addRect(CGRect(x: x, y: size.height - 9, width: 1, height: 9))
+                }
+                context.fill(majorTickPath, with: .color(.primary.opacity(0.32)))
+            }
+
+            Rectangle()
+                .fill(.clear)
+                .contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                    store.setPlayhead(seconds: max(0, value.location.x / pixelsPerSecond))
+                })
+
+            ForEach(Array(majorTickTimes.enumerated()), id: \.offset) { _, seconds in
+                Text(formatTime(seconds))
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .offset(x: seconds * pixelsPerSecond, y: 0)
+                    .fixedSize()
+            }
+
+            ForEach((store.project.markers ?? []).sorted { $0.frame < $1.frame }) { marker in
+                Button { store.selectTimelineMarker(marker) } label: {
+                    Image(systemName: "bookmark.fill")
+                        .font(.system(size: 9, weight: .bold))
+                        .foregroundStyle(marker.id == store.selectedTimelineMarkerID ? .orange : .yellow)
+                        .frame(width: 14, height: 17)
+                }
+                .buttonStyle(.plain)
+                .help("\(marker.name) · \(formatTime(Double(marker.frame) / framesPerSecond))")
+                .accessibilityLabel("\(marker.name), \(formatTime(Double(marker.frame) / framesPerSecond))")
+                .offset(x: max(0, Double(marker.frame) / framesPerSecond * pixelsPerSecond - 7), y: 0)
+            }
+        }
+        .frame(width: contentWidth, height: 23, alignment: .leading)
+        .clipped()
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Timeline ruler")
+    }
+}
+
+private struct TimelineTrackRow: View {
+    let track: TimelineTrack
+    let clips: [TimelineClip]
+    let captions: [Caption]
+    let titles: [TitleOverlay]
+    let assets: [MediaAsset]
+    let waveformPeaks: [UUID: [Float]]
+    let selectedClipID: UUID?
+    let selectedTitleID: UUID?
+    let frameRate: Double
+    let pixelsPerSecond: Double
+    let contentWidth: Double
+    let playheadFrame: Int64
+    let snappingEnabled: Bool
+    let trackFrames: [UUID: CGRect]
+    let onSelect: (TimelineClip) -> Void
+    let onTrim: (UUID, EditorStore.ClipTrimEdge, Int64) -> Void
+    let onSelectTitle: (TitleOverlay) -> Void
+    let onMoveTitle: (UUID, Int64, UUID?) -> Void
+    let onResizeTitle: (UUID, EditorStore.ClipTrimEdge, Int64) -> Void
+    let onMoveClip: (UUID, Int64, UUID) -> Void
+    let onDropAsset: (UUID, Int64) -> Void
+    let onDropClip: (UUID, Int64) -> Void
+
+    private var pixelsPerFrame: Double { pixelsPerSecond / frameRate }
+    private var tint: Color {
+        switch track.kind {
+        case .video: .blue
+        case .audio: .green
+        case .titles: .purple
+        case .captions: .orange
+        }
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.035))
+            ForEach(clips.sorted(by: { $0.timelineStartFrame < $1.timelineStartFrame })) { clip in
+                ClipBlock(
+                    clip: clip,
+                    asset: assets.first(where: { $0.id == clip.assetID }),
+                    waveformPeaks: track.kind == .audio ? waveformPeaks[clip.assetID] : nil,
+                    showsFilmstrip: track.kind == .video,
+                    selected: clip.id == selectedClipID,
+                    tint: tint,
+                    frameRate: frameRate,
+                    pixelsPerFrame: pixelsPerFrame,
+                    onSelect: { onSelect(clip) },
+                    onTrim: { edge, delta in onTrim(clip.id, edge, delta) },
+                    trackName: track.name,
+                    onMove: { delta, location in
+                        let destinationTrackID = trackFrames.first(where: { $0.value.contains(location) })?.key ?? track.id
+                        onMoveClip(clip.id, delta, destinationTrackID)
+                    }
+                )
+                .offset(x: max(0, Double(clip.timelineStartFrame) * pixelsPerFrame), y: 5)
+            }
+            ForEach(captions.sorted(by: { $0.startFrame < $1.startFrame })) { caption in
+                Text(caption.text)
+                    .lineLimit(1)
+                    .font(.system(size: 9))
+                    .padding(.horizontal, 6)
+                    .frame(width: max(32, Double(caption.endFrame - caption.startFrame) * pixelsPerFrame), height: 30)
+                    .background(.orange.opacity(0.17), in: RoundedRectangle(cornerRadius: 3))
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(.orange.opacity(0.55), lineWidth: 1))
+                    .offset(x: max(0, Double(caption.startFrame) * pixelsPerFrame), y: 5)
+            }
+            ForEach(titles.sorted(by: { $0.startFrame < $1.startFrame })) { title in
+                TitleBlock(
+                    title: title,
+                    selected: title.id == selectedTitleID,
+                    pixelsPerFrame: pixelsPerFrame,
+                    onSelect: { onSelectTitle(title) },
+                    onResize: { edge, delta in onResizeTitle(title.id, edge, delta) }
+                )
+                .offset(x: max(0, Double(title.startFrame) * pixelsPerFrame), y: 5)
+            }
+            Rectangle().fill(.red.opacity(0.8)).frame(width: 1, height: 46)
+                .offset(x: max(0, Double(playheadFrame) * pixelsPerFrame))
+                .allowsHitTesting(false)
+        }
+        .frame(width: contentWidth, height: 46, alignment: .leading)
+        .contentShape(Rectangle())
+        .dropDestination(for: String.self) { values, location in
+            guard let value = values.first else { return false }
+            let frame = max(0, Int64((location.x / pixelsPerSecond * frameRate).rounded()))
+            if value.hasPrefix("title:"), track.kind == .titles,
+               let payload = TimelineDragPayload(value), let id = payload.id {
+                onMoveTitle(id, EditEngine.dropStartFrame(at: frame, grabOffsetFrames: payload.grabOffsetFrames), track.id)
+                return true
+            }
+            guard track.kind == .video || track.kind == .audio else { return false }
+            if value.hasPrefix("asset:"), let id = UUID(uuidString: String(value.dropFirst(6))) {
+                onDropAsset(id, frame)
+                return true
+            }
+            if value.hasPrefix("clip:"), let payload = TimelineDragPayload(value), let id = payload.id {
+                onDropClip(id, EditEngine.dropStartFrame(at: frame, grabOffsetFrames: payload.grabOffsetFrames))
+                return true
+            }
+            return false
+        }
+    }
+}
+
+private struct TitleBlock: View {
+    let title: TitleOverlay
+    let selected: Bool
+    let pixelsPerFrame: Double
+    let onSelect: () -> Void
+    let onResize: (EditorStore.ClipTrimEdge, Int64) -> Void
+    @State private var dragGrabOffsetFrames: Int64 = 0
+
+    private var width: Double { max(36, Double(title.endFrame - title.startFrame) * pixelsPerFrame) }
+    private func trimGesture(_ edge: EditorStore.ClipTrimEdge) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onEnded { value in
+                onResize(edge, Int64((value.translation.width / pixelsPerFrame).rounded()))
+            }
+    }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Rectangle().fill(.white.opacity(0.28)).frame(width: 7)
+                .contentShape(Rectangle())
+                .gesture(trimGesture(.start))
+            Text(title.text)
+                .lineLimit(1)
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 6)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .draggable("title:\(title.id.uuidString):\(dragGrabOffsetFrames)")
+            Rectangle().fill(.white.opacity(0.28)).frame(width: 7)
+                .contentShape(Rectangle())
+                .gesture(trimGesture(.end))
+        }
+        .frame(width: width, height: 36)
+        .background(Color.purple.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? Color.white : Color.purple.opacity(0.9), lineWidth: selected ? 2 : 1))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .onContinuousHover { phase in
+            guard case .active(let location) = phase else { return }
+            dragGrabOffsetFrames = min(title.endFrame - title.startFrame - 1, max(0, Int64((location.x / pixelsPerFrame).rounded())))
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Title, \(title.text), starts at frame \(title.startFrame), duration \(title.endFrame - title.startFrame) frames")
+        .accessibilityHint("Select the title. Drag to move it; drag either edge to resize it.")
+        .accessibilityAddTraits(.isButton)
+        .help("Drag to move. Drag either edge to resize.")
+    }
+}
+
+private struct ClipBlock: View {
+    let clip: TimelineClip
+    let asset: MediaAsset?
+    let waveformPeaks: [Float]?
+    let showsFilmstrip: Bool
+    let selected: Bool
+    let tint: Color
+    let frameRate: Double
+    let pixelsPerFrame: Double
+    let onSelect: () -> Void
+    let onTrim: (EditorStore.ClipTrimEdge, Int64) -> Void
+    let trackName: String
+    let onMove: (Int64, CGPoint) -> Void
+
+    private var width: Double { max(25, Double(clip.durationFrames) * pixelsPerFrame) }
+    // Keep short clips easy to move: fixed-size trim zones can consume most of
+    // a clip at the default zoom and make an ordinary body drag look like a trim.
+    private var trimHandleWidth: Double { min(7, max(3, width * 0.10)) }
+    private var visibleWaveform: [Float] {
+        guard let waveformPeaks, !waveformPeaks.isEmpty,
+              let asset, asset.duration.seconds > 0 else { return [] }
+        let start = max(0, min(0.999_999, clip.sourceIn.seconds / asset.duration.seconds))
+        let endTime = clip.sourceIn.seconds + Double(clip.durationFrames) / frameRate
+        let end = max(start, min(1, endTime / asset.duration.seconds))
+        let lower = min(waveformPeaks.count - 1, Int(start * Double(waveformPeaks.count)))
+        let upper = min(waveformPeaks.count, max(lower + 1, Int(ceil(end * Double(waveformPeaks.count)))))
+        return Array(waveformPeaks[lower..<upper])
+    }
+    private func trimGesture(_ edge: EditorStore.ClipTrimEdge) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onEnded { value in
+                onTrim(edge, Int64((value.translation.width / pixelsPerFrame).rounded()))
+            }
+    }
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.58))
+            if showsFilmstrip, let asset, asset.width > 0 {
+                TimelineFilmstrip(
+                    asset: asset,
+                    sourceIn: clip.sourceIn.seconds,
+                    duration: Double(clip.durationFrames) / frameRate,
+                    width: width
+                )
+                .opacity(0.72)
+                RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.24))
+            }
+            VStack(alignment: .leading, spacing: 3) {
+                Text(asset?.name ?? "Missing media").lineLimit(1)
+                if !visibleWaveform.isEmpty {
+                    WaveformBars(peaks: visibleWaveform)
+                        .frame(height: 16)
+                        .opacity(0.8)
+                } else {
+                    Text("\(formatTime(Double(clip.durationFrames) / frameRate))")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.white.opacity(0.66))
+                }
+            }
+            .font(.system(size: 10, weight: .medium))
+            .foregroundStyle(.white)
+            .padding(.horizontal, 8)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            .allowsHitTesting(false)
+            HStack(spacing: 0) {
+                Rectangle().fill(.white.opacity(0.28)).frame(width: trimHandleWidth)
+                    .contentShape(Rectangle())
+                    .gesture(trimGesture(.start))
+                Rectangle().fill(.clear)
+                    .contentShape(Rectangle())
+                    .highPriorityGesture(
+                        DragGesture(minimumDistance: 3, coordinateSpace: .global)
+                            .onEnded { value in
+                                guard abs(value.translation.width) >= 3 || abs(value.translation.height) >= 3 else { return }
+                                let delta = Int64((value.translation.width / pixelsPerFrame).rounded())
+                                onMove(delta, value.location)
+                            }
+                    )
+                Rectangle().fill(.white.opacity(0.28)).frame(width: trimHandleWidth)
+                    .contentShape(Rectangle())
+                    .gesture(trimGesture(.end))
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 4))
+        }
+        .frame(width: width, height: 36)
+        .clipShape(RoundedRectangle(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? Color.white : tint.opacity(0.8), lineWidth: selected ? 2 : 1))
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onSelect)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(asset?.name ?? "Missing media") on \(trackName), starts at frame \(clip.timelineStartFrame), duration \(clip.durationFrames) frames")
+        .accessibilityValue(selected ? "Selected" : "")
+        .accessibilityHint("Select the clip. Drag to move it; drag either edge to trim it.")
+        .accessibilityAddTraits(.isButton)
+        .help("Drag to move. Drag either edge to trim.")
+    }
+}
+
+private struct TimelineDragPayload {
+    var id: UUID?
+    var grabOffsetFrames: Int64
+
+    init?(_ value: String) {
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count >= 2, let id = UUID(uuidString: String(parts[1])) else { return nil }
+        self.id = id
+        self.grabOffsetFrames = parts.count >= 3 ? max(0, Int64(parts[2]) ?? 0) : 0
+    }
+}
+
+private struct WaveformBars: View {
+    let peaks: [Float]
+
+    var body: some View {
+        Canvas { context, size in
+            guard !peaks.isEmpty else { return }
+            let barCount = min(peaks.count, max(1, Int(size.width / 2)))
+            let midY = size.height / 2
+            for bar in 0..<barCount {
+                let lower = bar * peaks.count / barCount
+                let upper = max(lower + 1, (bar + 1) * peaks.count / barCount)
+                let peak = Double(peaks[lower..<min(upper, peaks.count)].max() ?? 0)
+                let displayAmplitude = sqrt(min(1, max(0, peak)))
+                let halfHeight = max(1, displayAmplitude * size.height * 0.46)
+                let x = (Double(bar) + 0.5) * size.width / Double(barCount)
+                var path = Path()
+                path.move(to: CGPoint(x: x, y: midY - halfHeight))
+                path.addLine(to: CGPoint(x: x, y: midY + halfHeight))
+                context.stroke(path, with: .color(.white.opacity(0.88)), lineWidth: 1)
+            }
+        }
+        .accessibilityLabel("Audio waveform")
+    }
+}
+
+func formatTime(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds >= 0 else { return "00:00.000" }
+    let milliseconds = Int64((seconds * 1_000).rounded())
+    let hours = milliseconds / 3_600_000
+    let minutes = (milliseconds / 60_000) % 60
+    let remainder = Double(milliseconds % 60_000) / 1_000
+    if hours > 0 { return String(format: "%02lld:%02lld:%06.3f", hours, minutes, remainder) }
+    return String(format: "%02lld:%06.3f", minutes, remainder)
+}
+
+func formatBytes(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}

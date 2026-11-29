@@ -1,0 +1,779 @@
+import AVFoundation
+import AppKit
+import AudioToolbox
+import Foundation
+import MediaToolbox
+import QuartzCore
+
+public enum MediaServiceError: Error, LocalizedError {
+    case noVideoTrack(String)
+    case noAudioTrack(String)
+    case noPlayableTrack(String)
+    case missingMedia(String)
+    case emptyTimeline
+    case overlappingSegments
+    case rangeExceedsMedia(String)
+    case exportUnavailable
+
+    public var errorDescription: String? {
+        switch self {
+        case .noVideoTrack(let name): "No readable video track was found in \(name)."
+        case .noAudioTrack(let name): "No readable audio track was found in \(name)."
+        case .noPlayableTrack(let name): "No readable video or audio track was found in \(name)."
+        case .missingMedia(let path): "The source media could not be found at \(path). Relink the file and try again."
+        case .emptyTimeline: "Add a video clip to the timeline before exporting."
+        case .overlappingSegments: "Video clips on the same track overlap. Move one clip to another video track or trim it to remove the overlap."
+        case .rangeExceedsMedia(let name): "The selected clip range exceeds the duration of \(name)."
+        case .exportUnavailable: "The system could not create a compatible video exporter for this timeline."
+        }
+    }
+}
+
+public enum MediaImporter {
+    public static func inspect(_ url: URL) async throws -> MediaAsset {
+        let asset = AVURLAsset(url: url)
+        let duration = try await asset.load(.duration)
+        let tracks = try await asset.load(.tracks)
+        let videoTrack = tracks.first(where: { $0.mediaType == .video })
+        let audioTrack = tracks.first(where: { $0.mediaType == .audio })
+        guard videoTrack != nil || audioTrack != nil else {
+            throw MediaServiceError.noPlayableTrack(url.lastPathComponent)
+        }
+        let size = try await videoTrack?.load(.naturalSize) ?? .zero
+        let rate = try await videoTrack?.load(.nominalFrameRate) ?? 0
+        let values = try? url.resourceValues(forKeys: [.fileSizeKey])
+        return MediaAsset(
+            name: url.lastPathComponent,
+            path: url.path,
+            duration: try RationalTime(duration),
+            width: Int(abs(size.width)),
+            height: Int(abs(size.height)),
+            nominalFrameRate: Double(rate),
+            fileSize: values?.fileSize.map(Int64.init)
+        )
+    }
+}
+
+public struct TimelineComposition {
+    public let asset: AVMutableComposition
+    public let videoComposition: AVVideoComposition
+    public let audioMix: AVAudioMix?
+    public let audioMeterState: AudioMeterState?
+
+    public init(
+        asset: AVMutableComposition,
+        videoComposition: AVVideoComposition,
+        audioMix: AVAudioMix?,
+        audioMeterState: AudioMeterState? = nil
+    ) {
+        self.asset = asset
+        self.videoComposition = videoComposition
+        self.audioMix = audioMix
+        self.audioMeterState = audioMeterState
+    }
+}
+
+public enum VideoExporter {
+    private struct VideoLayer {
+        let clip: TimelineClip
+        let trackOrder: Int
+        let destination: AVMutableCompositionTrack
+        let preferredTransform: CGAffineTransform
+        let naturalSize: CGSize
+    }
+
+    private struct AudioLayer {
+        let clip: TimelineClip
+        let destination: AVMutableCompositionTrack
+    }
+
+    public static func makePreviewComposition(
+        _ project: ProjectDocument,
+        includeAudioMeter: Bool = false,
+        includeCoreAnimationOverlays: Bool = false
+    ) async throws -> TimelineComposition {
+        try EditEngine.validate(project)
+        let trackByID = Dictionary(uniqueKeysWithValues: project.tracks.map { ($0.id, $0) })
+        let videoClips = project.clips.filter { clip in
+            guard clip.enabled, let track = trackByID[clip.trackID] else { return false }
+            return track.kind == .video && !track.isHidden
+        }
+        .sorted { clipOrder($0, $1, trackByID: trackByID) }
+        guard !videoClips.isEmpty else { throw MediaServiceError.emptyTimeline }
+
+        let composition = AVMutableComposition()
+        var videoLayers: [VideoLayer] = []
+        var audioLayers: [AudioLayer] = []
+
+        for clip in videoClips {
+            guard let media = project.mediaAssets.first(where: { $0.id == clip.assetID }) else {
+                throw TimelineError.unknownAsset(clip.assetID)
+            }
+            guard FileManager.default.fileExists(atPath: media.path) else {
+                throw MediaServiceError.missingMedia(media.path)
+            }
+
+            let source = AVURLAsset(url: media.url)
+            let sourceTracks = try await source.load(.tracks)
+            guard let sourceVideo = sourceTracks.first(where: { $0.mediaType == .video }) else {
+                throw MediaServiceError.noVideoTrack(media.name)
+            }
+            let preferredTransform = try await sourceVideo.load(.preferredTransform)
+            let naturalSize = try await sourceVideo.load(.naturalSize)
+            let timelineStart = project.frameRate.time(forFrame: clip.timelineStartFrame).cmTime
+            let sourceStart = clip.sourceIn.cmTime
+            let duration = project.frameRate.time(forFrame: clip.durationFrames).cmTime
+            let range = CMTimeRange(start: sourceStart, duration: duration)
+            let sourceDuration = try await source.load(.duration)
+            guard CMTimeCompare(CMTimeRangeGetEnd(range), sourceDuration) <= 0 else {
+                throw MediaServiceError.rangeExceedsMedia(media.name)
+            }
+            guard let destination = composition.addMutableTrack(
+                withMediaType: .video,
+                preferredTrackID: kCMPersistentTrackID_Invalid
+            ) else { throw MediaServiceError.exportUnavailable }
+            try destination.insertTimeRange(range, of: sourceVideo, at: timelineStart)
+            videoLayers.append(VideoLayer(
+                clip: clip,
+                trackOrder: project.tracks.firstIndex(where: { $0.id == clip.trackID }) ?? 0,
+                destination: destination,
+                preferredTransform: preferredTransform,
+                naturalSize: naturalSize
+            ))
+        }
+
+        let audioClips = project.clips.filter { clip in
+            guard clip.enabled, let track = trackByID[clip.trackID] else { return false }
+            return track.kind == .audio && !track.isMuted
+        }
+        for clip in audioClips {
+            if let audioLayer = try await insertAudio(clip, from: project, into: composition) {
+                audioLayers.append(audioLayer)
+            }
+        }
+
+        // Schema-1 projects placed source audio inside each video clip. Keep that behavior
+        // for older/unlinked clips; newly-created clips use linked audio-lane clips instead.
+        for clip in videoClips where clip.linkedGroupID == nil {
+            if let audioLayer = try await insertAudio(clip, from: project, into: composition, optional: true) {
+                audioLayers.append(audioLayer)
+            }
+        }
+
+        let baseLayer = videoLayers.min(by: { $0.trackOrder < $1.trackOrder })!
+        let renderSize = outputSize(for: baseLayer)
+        let videoComposition = makeVideoComposition(
+            for: videoLayers,
+            durationFrames: project.durationFrames,
+            frameRate: project.frameRate,
+            renderSize: renderSize,
+            captions: project.captions,
+            captionStyle: project.captionStyle ?? CaptionStyle(),
+            titles: project.titles ?? [],
+            hiddenTitleTrackIDs: Set(project.tracks.filter { $0.kind == .titles && $0.isHidden }.map(\.id)),
+            includeCoreAnimationOverlays: includeCoreAnimationOverlays
+        )
+        var audioMix: AVMutableAudioMix?
+        var audioMeterState: AudioMeterState?
+        if !audioLayers.isEmpty {
+            let mix = AVMutableAudioMix()
+            let meterState = includeAudioMeter ? AudioMeterState() : nil
+            var meterAttached = false
+            let parametersForMix = audioLayers.map { layer in
+                let parameters = AVMutableAudioMixInputParameters(track: layer.destination)
+                let start = project.frameRate.time(forFrame: layer.clip.timelineStartFrame).cmTime
+                let manualGain = layer.clip.audioGain ?? 1
+                let normalizationGain = pow(10, (layer.clip.audioNormalizationGainDB ?? 0) / 20)
+                let gain = Float(manualGain * normalizationGain)
+                parameters.setVolume(gain, at: start)
+                if let fadeIn = layer.clip.audioFadeInFrames, fadeIn > 0 {
+                    parameters.setVolumeRamp(fromStartVolume: 0, toEndVolume: gain, timeRange: CMTimeRange(
+                        start: start, duration: project.frameRate.time(forFrame: fadeIn).cmTime
+                    ))
+                }
+                if let fadeOut = layer.clip.audioFadeOutFrames, fadeOut > 0 {
+                    parameters.setVolumeRamp(fromStartVolume: gain, toEndVolume: 0, timeRange: CMTimeRange(
+                        start: project.frameRate.time(forFrame: layer.clip.timelineEndFrame - fadeOut).cmTime,
+                        duration: project.frameRate.time(forFrame: fadeOut).cmTime
+                    ))
+                }
+                if let meterState, let tap = makeAudioMeterTap(state: meterState, clip: layer.clip, frameRate: project.frameRate) {
+                    parameters.audioTapProcessor = tap
+                    meterAttached = true
+                }
+                return parameters
+            }
+            if meterAttached { audioMeterState = meterState }
+            mix.inputParameters = parametersForMix
+            audioMix = mix
+        }
+        return TimelineComposition(
+            asset: composition,
+            videoComposition: videoComposition,
+            audioMix: audioMix,
+            audioMeterState: audioMeterState
+        )
+    }
+
+    public static func export(_ project: ProjectDocument, to outputURL: URL) async throws {
+        let composition = try await makePreviewComposition(project, includeCoreAnimationOverlays: true)
+        guard let session = AVAssetExportSession(
+            asset: composition.asset,
+            presetName: AVAssetExportPresetHighestQuality
+        ) else { throw MediaServiceError.exportUnavailable }
+        session.videoComposition = composition.videoComposition
+        session.audioMix = composition.audioMix
+        try await session.export(to: outputURL, as: .mov)
+
+        if !project.captions.isEmpty {
+            let subtitleURL = outputURL.deletingPathExtension().appendingPathExtension("srt")
+            let visibleCaptions = SRTParser.clipped(project.captions, to: project.durationFrames)
+            let srt = SRTParser.encode(visibleCaptions, frameRate: project.frameRate)
+            try srt.write(to: subtitleURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private static func clipOrder(_ lhs: TimelineClip, _ rhs: TimelineClip, trackByID: [UUID: TimelineTrack]) -> Bool {
+        if lhs.timelineStartFrame != rhs.timelineStartFrame { return lhs.timelineStartFrame < rhs.timelineStartFrame }
+        return (trackByID[lhs.trackID]?.name ?? "") < (trackByID[rhs.trackID]?.name ?? "")
+    }
+
+    private static func insertAudio(
+        _ clip: TimelineClip,
+        from project: ProjectDocument,
+        into composition: AVMutableComposition,
+        optional: Bool = false
+    ) async throws -> AudioLayer? {
+        guard let media = project.mediaAssets.first(where: { $0.id == clip.assetID }) else {
+            throw TimelineError.unknownAsset(clip.assetID)
+        }
+        guard FileManager.default.fileExists(atPath: media.path) else {
+            throw MediaServiceError.missingMedia(media.path)
+        }
+        let source = AVURLAsset(url: media.url)
+        let sourceTracks = try await source.load(.tracks)
+        guard let sourceAudio = sourceTracks.first(where: { $0.mediaType == .audio }) else {
+            if optional { return nil }
+            throw MediaServiceError.noAudioTrack(media.name)
+        }
+        let range = CMTimeRange(
+            start: clip.sourceIn.cmTime,
+            duration: project.frameRate.time(forFrame: clip.durationFrames).cmTime
+        )
+        let sourceDuration = try await source.load(.duration)
+        guard CMTimeCompare(CMTimeRangeGetEnd(range), sourceDuration) <= 0 else {
+            throw MediaServiceError.rangeExceedsMedia(media.name)
+        }
+        guard let destination = composition.addMutableTrack(
+            withMediaType: .audio,
+            preferredTrackID: kCMPersistentTrackID_Invalid
+        ) else { throw MediaServiceError.exportUnavailable }
+        try destination.insertTimeRange(
+            range,
+            of: sourceAudio,
+            at: project.frameRate.time(forFrame: clip.timelineStartFrame).cmTime
+        )
+        return AudioLayer(clip: clip, destination: destination)
+    }
+
+    private static func outputSize(for layer: VideoLayer) -> CGSize {
+        let bounds = CGRect(origin: .zero, size: layer.naturalSize).applying(layer.preferredTransform).standardized
+        return CGSize(width: max(2, ceil(abs(bounds.width))), height: max(2, ceil(abs(bounds.height))))
+    }
+
+    private static func makeVideoComposition(
+        for layers: [VideoLayer],
+        durationFrames: Int64,
+        frameRate: FrameRate,
+        renderSize: CGSize,
+        captions: [Caption],
+        captionStyle: CaptionStyle,
+        titles: [TitleOverlay],
+        hiddenTitleTrackIDs: Set<UUID>,
+        includeCoreAnimationOverlays: Bool
+    ) -> AVVideoComposition {
+        let mutable = AVMutableVideoComposition()
+        mutable.renderSize = renderSize
+        mutable.frameDuration = frameRate.time(forFrame: 1).cmTime
+        let effectBoundaries = layers.flatMap { layer -> [Int64] in
+            var frames = [layer.clip.timelineStartFrame, layer.clip.timelineEndFrame]
+            if let fade = layer.clip.videoFadeInFrames, fade > 0 { frames.append(layer.clip.timelineStartFrame + fade) }
+            if let fade = layer.clip.videoFadeOutFrames, fade > 0 { frames.append(layer.clip.timelineEndFrame - fade) }
+            return frames
+        }
+        let boundaries = Set([Int64(0), durationFrames] + effectBoundaries)
+            .filter { $0 >= 0 && $0 <= durationFrames }
+            .sorted()
+        let usesColorCompositor = layers.contains { $0.clip.colorAdjustment != nil }
+        let visibleCaptions = SRTParser.clipped(captions, to: durationFrames)
+        let visibleTitles = titles.filter { !hiddenTitleTrackIDs.contains($0.trackID) }
+        let framewiseOverlays = usesColorCompositor && includeCoreAnimationOverlays
+            ? makeFramewiseOverlays(captions: visibleCaptions, captionStyle: captionStyle, titles: visibleTitles, renderSize: renderSize)
+            : []
+        var instructions: [AVVideoCompositionInstructionProtocol] = []
+        guard boundaries.count >= 2 else {
+            mutable.instructions = []
+            return mutable
+        }
+        for index in 0..<(boundaries.count - 1) {
+            let start = boundaries[index]
+            let end = boundaries[index + 1]
+            guard end > start else { continue }
+            let active = layers.filter { $0.clip.timelineStartFrame < end && $0.clip.timelineEndFrame > start }
+                .sorted { $0.trackOrder > $1.trackOrder }
+            let timeRange = CMTimeRange(
+                start: frameRate.time(forFrame: start).cmTime,
+                duration: frameRate.time(forFrame: end - start).cmTime
+            )
+            if usesColorCompositor {
+                let renderLayers = active.reversed().map { layer in
+                    let adjustment = layer.clip.videoAdjustment ?? VideoAdjustment()
+                    return FramewiseRenderLayer(
+                        trackID: layer.destination.trackID,
+                        clip: layer.clip,
+                        transform: fittedTransform(layer, into: renderSize),
+                        cropRect: CGRect(
+                            x: renderSize.width * adjustment.cropLeft,
+                            y: renderSize.height * adjustment.cropBottom,
+                            width: renderSize.width * (1 - adjustment.cropLeft - adjustment.cropRight),
+                            height: renderSize.height * (1 - adjustment.cropTop - adjustment.cropBottom)
+                        )
+                    )
+                }
+                instructions.append(FramewiseVideoInstruction(
+                    timeRange: timeRange,
+                    renderSize: renderSize,
+                    frameRate: frameRate,
+                    layers: renderLayers,
+                    overlays: framewiseOverlays
+                ))
+            } else {
+                let instruction = AVMutableVideoCompositionInstruction()
+                instruction.timeRange = timeRange
+                instruction.backgroundColor = CGColor(gray: 0, alpha: 1)
+                instruction.layerInstructions = active.map { layer in
+                    let layerInstruction = AVMutableVideoCompositionLayerInstruction(assetTrack: layer.destination)
+                    let intervalStart = timeRange.start
+                    layerInstruction.setTransform(fittedTransform(layer, into: renderSize), at: intervalStart)
+                    let startOpacity = videoOpacity(layer.clip, at: start)
+                    let endOpacity = videoOpacity(layer.clip, at: end)
+                    if abs(startOpacity - endOpacity) > 0.0001 {
+                        layerInstruction.setOpacityRamp(fromStartOpacity: startOpacity, toEndOpacity: endOpacity, timeRange: timeRange)
+                    } else {
+                        layerInstruction.setOpacity(startOpacity, at: intervalStart)
+                    }
+                    let adjustment = layer.clip.videoAdjustment ?? VideoAdjustment()
+                    layerInstruction.setCropRectangle(CGRect(
+                        x: renderSize.width * adjustment.cropLeft,
+                        y: renderSize.height * adjustment.cropBottom,
+                        width: renderSize.width * (1 - adjustment.cropLeft - adjustment.cropRight),
+                        height: renderSize.height * (1 - adjustment.cropTop - adjustment.cropBottom)
+                    ), at: intervalStart)
+                    return layerInstruction
+                }
+                instructions.append(instruction)
+            }
+        }
+        mutable.instructions = instructions
+        if usesColorCompositor {
+            mutable.customVideoCompositorClass = FramewiseVideoCompositor.self
+        }
+        guard includeCoreAnimationOverlays, (!visibleCaptions.isEmpty || !visibleTitles.isEmpty) else { return mutable }
+        if usesColorCompositor { return mutable }
+        let animationParent = CALayer()
+        animationParent.frame = CGRect(origin: .zero, size: renderSize)
+        let videoLayer = CALayer()
+        videoLayer.frame = animationParent.bounds
+        animationParent.addSublayer(videoLayer)
+        for caption in visibleCaptions {
+            let fontSize = CGFloat(renderSize.height * captionStyle.fontScale)
+            let captionHeight = fontSize * 3.1
+            let horizontalMargin = renderSize.width * captionStyle.horizontalMarginFraction
+            let captionFrame = CGRect(
+                x: horizontalMargin,
+                y: renderSize.height * captionStyle.bottomMarginFraction,
+                width: renderSize.width - horizontalMargin * 2,
+                height: captionHeight
+            )
+            let captionLayer = CALayer()
+            captionLayer.frame = captionFrame
+            captionLayer.opacity = 1
+            let backplate = CALayer()
+            backplate.frame = captionLayer.bounds
+            backplate.backgroundColor = captionStyle.background.cgColor
+            backplate.cornerRadius = fontSize * 0.18
+            backplate.masksToBounds = true
+            captionLayer.addSublayer(backplate)
+            if let textImage = makeCaptionImage(
+                caption.text,
+                fontName: captionStyle.fontName,
+                fontSize: fontSize,
+                foreground: captionStyle.foreground,
+                bounds: captionFrame.size,
+                renderWidth: renderSize.width
+            ) {
+                let textLayer = CALayer()
+                textLayer.frame = captionLayer.bounds
+                textLayer.contents = textImage
+                textLayer.contentsGravity = .resize
+                textLayer.contentsScale = 1
+                captionLayer.addSublayer(textLayer)
+            }
+            addVisibilityAnimations(
+                to: captionLayer,
+                startFrame: caption.startFrame,
+                endFrame: caption.endFrame,
+                frameRate: frameRate,
+                prefix: "caption"
+            )
+            animationParent.addSublayer(captionLayer)
+        }
+        for title in visibleTitles {
+            let fontSize = CGFloat(renderSize.height * title.fontScale)
+            let titleHeight = fontSize * 3.1
+            let horizontalMargin = renderSize.width * title.horizontalMarginFraction
+            let titleLayer = CALayer()
+            titleLayer.frame = CGRect(
+                x: horizontalMargin,
+                y: renderSize.height * title.verticalPositionFraction - titleHeight / 2,
+                width: renderSize.width - horizontalMargin * 2,
+                height: titleHeight
+            )
+            titleLayer.opacity = 1
+            if title.background.alpha > 0 {
+                let backplate = CALayer()
+                backplate.frame = titleLayer.bounds
+                backplate.backgroundColor = title.background.cgColor
+                backplate.cornerRadius = fontSize * 0.18
+                backplate.masksToBounds = true
+                titleLayer.addSublayer(backplate)
+            }
+            if let textImage = makeCaptionImage(
+                title.text,
+                fontName: title.fontName,
+                fontSize: fontSize,
+                foreground: title.foreground,
+                bounds: titleLayer.bounds.size,
+                renderWidth: renderSize.width
+            ) {
+                let textLayer = CALayer()
+                textLayer.frame = titleLayer.bounds
+                textLayer.contents = textImage
+                textLayer.contentsGravity = .resize
+                textLayer.contentsScale = 1
+                titleLayer.addSublayer(textLayer)
+            }
+            addVisibilityAnimations(
+                to: titleLayer,
+                startFrame: title.startFrame,
+                endFrame: title.endFrame,
+                frameRate: frameRate,
+                prefix: "title"
+            )
+            animationParent.addSublayer(titleLayer)
+        }
+        mutable.animationTool = AVVideoCompositionCoreAnimationTool(
+            postProcessingAsVideoLayer: videoLayer,
+            in: animationParent
+        )
+        return mutable
+    }
+
+    private static func makeCaptionImage(
+        _ text: String,
+        fontName: String,
+        fontSize: CGFloat,
+        foreground: RGBAColor,
+        backplate: RGBAColor? = nil,
+        bounds: CGSize,
+        renderWidth: CGFloat
+    ) -> CGImage? {
+        let rasterScale = min(1, 1920 / max(renderWidth, 1))
+        let width = max(1, Int((bounds.width * rasterScale).rounded()))
+        let height = max(1, Int((bounds.height * rasterScale).rounded()))
+        guard let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: width,
+            pixelsHigh: height,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ), let context = NSGraphicsContext(bitmapImageRep: bitmap) else { return nil }
+
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = context
+        context.cgContext.clear(CGRect(x: 0, y: 0, width: width, height: height))
+        let scaledFontSize = fontSize * rasterScale
+        if let backplate, backplate.alpha > 0 {
+            let backplateRect = CGRect(x: 0, y: 0, width: width, height: height)
+            let cornerRadius = scaledFontSize * 0.18
+            let path = CGPath(roundedRect: backplateRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+            context.cgContext.setFillColor(backplate.cgColor)
+            context.cgContext.addPath(path)
+            context.cgContext.fillPath()
+        }
+        let font = NSFont(name: fontName, size: scaledFontSize)
+            ?? NSFont.systemFont(ofSize: scaledFontSize, weight: .semibold)
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.alignment = .center
+        paragraph.lineBreakMode = .byWordWrapping
+        NSAttributedString(
+            string: text,
+            attributes: [
+                .font: font,
+                .foregroundColor: NSColor(cgColor: foreground.cgColor) ?? NSColor.white,
+                .paragraphStyle: paragraph
+            ]
+        ).draw(in: CGRect(x: 0, y: 0, width: width, height: height))
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap.cgImage
+    }
+
+    private static func makeFramewiseOverlays(
+        captions: [Caption],
+        captionStyle: CaptionStyle,
+        titles: [TitleOverlay],
+        renderSize: CGSize
+    ) -> [FramewiseOverlay] {
+        var overlays: [FramewiseOverlay] = []
+        for caption in captions {
+            let fontSize = renderSize.height * captionStyle.fontScale
+            let height = fontSize * 3.1
+            let margin = renderSize.width * captionStyle.horizontalMarginFraction
+            let frame = CGRect(x: margin, y: renderSize.height * captionStyle.bottomMarginFraction,
+                               width: renderSize.width - margin * 2, height: height)
+            guard let image = makeCaptionImage(
+                caption.text, fontName: captionStyle.fontName, fontSize: fontSize,
+                foreground: captionStyle.foreground, backplate: captionStyle.background,
+                bounds: frame.size, renderWidth: renderSize.width
+            ) else { continue }
+            overlays.append(FramewiseOverlay(startFrame: caption.startFrame, endFrame: caption.endFrame, frame: frame, image: image))
+        }
+        for title in titles {
+            let fontSize = renderSize.height * title.fontScale
+            let height = fontSize * 3.1
+            let margin = renderSize.width * title.horizontalMarginFraction
+            let frame = CGRect(x: margin, y: renderSize.height * title.verticalPositionFraction - height / 2,
+                               width: renderSize.width - margin * 2, height: height)
+            guard let image = makeCaptionImage(
+                title.text, fontName: title.fontName, fontSize: fontSize,
+                foreground: title.foreground, backplate: title.background.alpha > 0 ? title.background : nil,
+                bounds: frame.size, renderWidth: renderSize.width
+            ) else { continue }
+            overlays.append(FramewiseOverlay(startFrame: title.startFrame, endFrame: title.endFrame, frame: frame, image: image))
+        }
+        return overlays
+    }
+
+    private static func addVisibilityAnimations(
+        to layer: CALayer,
+        startFrame: Int64,
+        endFrame: Int64,
+        frameRate: FrameRate,
+        prefix: String
+    ) {
+        let show = CABasicAnimation(keyPath: "opacity")
+        show.fromValue = 0
+        show.toValue = 1
+        show.beginTime = AVCoreAnimationBeginTimeAtZero + frameRate.time(forFrame: startFrame).seconds
+        show.duration = 0.01
+        show.fillMode = .backwards
+        show.isRemovedOnCompletion = false
+        layer.add(show, forKey: "\(prefix)-show")
+        let hide = CABasicAnimation(keyPath: "opacity")
+        hide.fromValue = 1
+        hide.toValue = 0
+        hide.beginTime = AVCoreAnimationBeginTimeAtZero + frameRate.time(forFrame: endFrame).seconds
+        hide.duration = 0.01
+        hide.fillMode = .forwards
+        hide.isRemovedOnCompletion = false
+        layer.add(hide, forKey: "\(prefix)-hide")
+    }
+
+    private static func fittedTransform(_ layer: VideoLayer, into renderSize: CGSize) -> CGAffineTransform {
+        let transform = layer.preferredTransform
+        let bounds = CGRect(origin: .zero, size: layer.naturalSize).applying(transform).standardized
+        let width = max(1, abs(bounds.width))
+        let height = max(1, abs(bounds.height))
+        let scale = min(renderSize.width / width, renderSize.height / height)
+        let xOffset = (renderSize.width - width * scale) / 2
+        let yOffset = (renderSize.height - height * scale) / 2
+        let adjustment = layer.clip.videoAdjustment ?? VideoAdjustment()
+        let userScale = adjustment.scale
+        let centerX = renderSize.width / 2
+        let centerY = renderSize.height / 2
+        return CGAffineTransform(
+            a: transform.a * scale * userScale,
+            b: transform.b * scale * userScale,
+            c: transform.c * scale * userScale,
+            d: transform.d * scale * userScale,
+            tx: ((transform.tx - bounds.minX) * scale + xOffset - centerX) * userScale + centerX + adjustment.offsetX * renderSize.width,
+            ty: ((transform.ty - bounds.minY) * scale + yOffset - centerY) * userScale + centerY + adjustment.offsetY * renderSize.height
+        )
+    }
+
+    private static func videoOpacity(_ clip: TimelineClip, at frame: Int64) -> Float {
+        let opacity = clip.videoAdjustment?.opacity ?? 1
+        var factor = 1.0
+        if let fadeIn = clip.videoFadeInFrames, fadeIn > 0 {
+            factor = min(factor, Double(frame - clip.timelineStartFrame) / Double(fadeIn))
+        }
+        if let fadeOut = clip.videoFadeOutFrames, fadeOut > 0 {
+            factor = min(factor, Double(clip.timelineEndFrame - frame) / Double(fadeOut))
+        }
+        return Float(max(0, min(1, opacity * factor)))
+    }
+}
+
+private final class AudioMeterTapContext {
+    let state: AudioMeterState
+    let clip: TimelineClip
+    let framesPerSecond: Double
+    var format = AudioStreamBasicDescription()
+
+    init(state: AudioMeterState, clip: TimelineClip, frameRate: FrameRate) {
+        self.state = state
+        self.clip = clip
+        self.framesPerSecond = frameRate.framesPerSecond
+    }
+}
+
+private func audioMeterTapInit(
+    _ tap: MTAudioProcessingTap,
+    _ clientInfo: UnsafeMutableRawPointer?,
+    _ tapStorageOut: UnsafeMutablePointer<UnsafeMutableRawPointer?>
+) {
+    tapStorageOut.pointee = clientInfo
+}
+
+private func audioMeterTapFinalize(_ tap: MTAudioProcessingTap) {
+    let storage = MTAudioProcessingTapGetStorage(tap)
+    Unmanaged<AudioMeterTapContext>.fromOpaque(storage).release()
+}
+
+private func audioMeterTapPrepare(
+    _ tap: MTAudioProcessingTap,
+    _ maximumFrames: CMItemCount,
+    _ processingFormat: UnsafePointer<AudioStreamBasicDescription>
+) {
+    let context = Unmanaged<AudioMeterTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    context.format = processingFormat.pointee
+}
+
+private func audioMeterTapProcess(
+    _ tap: MTAudioProcessingTap,
+    _ requestedFrames: CMItemCount,
+    _ flags: MTAudioProcessingTapFlags,
+    _ bufferList: UnsafeMutablePointer<AudioBufferList>,
+    _ actualFrames: UnsafeMutablePointer<CMItemCount>,
+    _ outputFlags: UnsafeMutablePointer<MTAudioProcessingTapFlags>
+) {
+    var audioRange = CMTimeRange.invalid
+    let status = MTAudioProcessingTapGetSourceAudio(tap, requestedFrames, bufferList, outputFlags, &audioRange, actualFrames)
+    guard status == noErr, actualFrames.pointee > 0 else {
+        actualFrames.pointee = 0
+        return
+    }
+    let context = Unmanaged<AudioMeterTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
+    let format = context.format
+    let sourceChannelCount = Int(format.mChannelsPerFrame)
+    guard sourceChannelCount > 0 else { return }
+    let channelCount = min(2, sourceChannelCount)
+    let isPlanar = (format.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
+    let isFloat = (format.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+    let buffers = UnsafeMutableAudioBufferListPointer(bufferList)
+    var leftPeak = 0.0
+    var rightPeak = 0.0
+    var leftSquares = 0.0
+    var rightSquares = 0.0
+    let frameCount = Int(actualFrames.pointee)
+    let baseGain = (context.clip.audioGain ?? 1) * pow(10, (context.clip.audioNormalizationGainDB ?? 0) / 20)
+
+    for frame in 0..<frameCount {
+        let timelineFrame: Int64? = audioRange.isValid && format.mSampleRate > 0
+            ? Int64(((audioRange.start.seconds + Double(frame) / format.mSampleRate) * context.framesPerSecond).rounded())
+            : nil
+        var envelope = baseGain
+        if let timelineFrame {
+            if let fadeIn = context.clip.audioFadeInFrames, fadeIn > 0,
+               timelineFrame < context.clip.timelineStartFrame + fadeIn {
+                envelope *= max(0, Double(timelineFrame - context.clip.timelineStartFrame) / Double(fadeIn))
+            }
+            if let fadeOut = context.clip.audioFadeOutFrames, fadeOut > 0,
+               timelineFrame >= context.clip.timelineEndFrame - fadeOut {
+                envelope *= max(0, Double(context.clip.timelineEndFrame - timelineFrame) / Double(fadeOut))
+            }
+        }
+        for channel in 0..<channelCount {
+            let bufferIndex = isPlanar ? channel : 0
+            guard bufferIndex < buffers.count, let raw = buffers[bufferIndex].mData else { continue }
+            let sampleIndex = isPlanar ? frame : frame * sourceChannelCount + channel
+            let sourceValue: Double
+            if isFloat, format.mBitsPerChannel == 32 {
+                sourceValue = Double(raw.assumingMemoryBound(to: Float.self)[sampleIndex])
+            } else if format.mBitsPerChannel == 16 {
+                sourceValue = Double(raw.assumingMemoryBound(to: Int16.self)[sampleIndex]) / 32_768
+            } else if format.mBitsPerChannel == 32 {
+                sourceValue = Double(raw.assumingMemoryBound(to: Int32.self)[sampleIndex]) / 2_147_483_648
+            } else {
+                continue
+            }
+            let value = sourceValue * envelope
+            if channel == 0 {
+                leftPeak = max(leftPeak, abs(value))
+                leftSquares += value * value
+            } else {
+                rightPeak = max(rightPeak, abs(value))
+                rightSquares += value * value
+            }
+        }
+    }
+    if channelCount == 1 {
+        rightPeak = leftPeak
+        rightSquares = leftSquares
+    }
+    let denominator = Double(frameCount)
+    func dbfs(_ value: Double) -> Double { max(-60, 20 * log10(max(value, 0.001))) }
+    let state = context.state
+    state.publish(
+        leftPeak: dbfs(leftPeak), rightPeak: dbfs(rightPeak),
+        leftRMS: dbfs(sqrt(leftSquares / denominator)), rightRMS: dbfs(sqrt(rightSquares / denominator)),
+        channelCount: channelCount
+    )
+}
+
+private func makeAudioMeterTap(state: AudioMeterState, clip: TimelineClip, frameRate: FrameRate) -> MTAudioProcessingTap? {
+    let contextPointer = Unmanaged.passRetained(AudioMeterTapContext(state: state, clip: clip, frameRate: frameRate)).toOpaque()
+    var callbacks = MTAudioProcessingTapCallbacks(
+        version: kMTAudioProcessingTapCallbacksVersion_0,
+        clientInfo: contextPointer,
+        init: audioMeterTapInit,
+        finalize: audioMeterTapFinalize,
+        prepare: audioMeterTapPrepare,
+        unprepare: nil,
+        process: audioMeterTapProcess
+    )
+    var tap: MTAudioProcessingTap?
+    let status = MTAudioProcessingTapCreate(
+        kCFAllocatorDefault,
+        &callbacks,
+        kMTAudioProcessingTapCreationFlag_PostEffects,
+        &tap
+    )
+    guard status == noErr, let tap else {
+        Unmanaged<AudioMeterTapContext>.fromOpaque(contextPointer).release()
+        return nil
+    }
+    return tap
+}
+
+private extension RGBAColor {
+    var cgColor: CGColor {
+        CGColor(red: red, green: green, blue: blue, alpha: alpha)
+    }
+}

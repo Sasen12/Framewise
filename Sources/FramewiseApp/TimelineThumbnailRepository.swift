@@ -1,0 +1,126 @@
+import AVFoundation
+import AppKit
+import FramewiseCore
+import Observation
+import SwiftUI
+
+@MainActor
+@Observable
+final class TimelineThumbnailRepository {
+    static let shared = TimelineThumbnailRepository()
+
+    private(set) var revision = 0
+
+    @ObservationIgnored private let imageCache = NSCache<NSString, NSImage>()
+    @ObservationIgnored private var pendingKeys = Set<String>()
+
+    private init() {
+        imageCache.totalCostLimit = 64 * 1_024 * 1_024
+        imageCache.countLimit = 900
+    }
+
+    func image(for path: String, at seconds: Double) -> NSImage? {
+        imageCache.object(forKey: cacheKey(path: path, seconds: seconds) as NSString)
+    }
+
+    func load(path: String, at times: [Double]) async {
+        guard FileManager.default.fileExists(atPath: path), !times.isEmpty else { return }
+        let requests = times.compactMap { seconds -> TimelineThumbnailRequest? in
+            let key = cacheKey(path: path, seconds: seconds)
+            guard imageCache.object(forKey: key as NSString) == nil,
+                  pendingKeys.insert(key).inserted else { return nil }
+            return TimelineThumbnailRequest(key: key, seconds: seconds)
+        }
+        guard !requests.isEmpty else { return }
+        defer { requests.forEach { pendingKeys.remove($0.key) } }
+
+        let worker = Task.detached(priority: .utility) {
+            let asset = AVURLAsset(url: URL(fileURLWithPath: path))
+            let generator = AVAssetImageGenerator(asset: asset)
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 160, height: 90)
+
+            var frames: [TimelineThumbnailFrame] = []
+            for request in requests {
+                guard !Task.isCancelled else { break }
+                let time = CMTime(value: Int64((request.seconds * 600).rounded()), timescale: 600)
+                guard let result = try? await generator.image(at: time) else { continue }
+                frames.append(TimelineThumbnailFrame(key: request.key, image: result.image))
+            }
+            return frames
+        }
+        let frames = await withTaskCancellationHandler {
+            await worker.value
+        } onCancel: {
+            worker.cancel()
+        }
+
+        for frame in frames {
+            let image = NSImage(cgImage: frame.image, size: NSSize(width: frame.image.width, height: frame.image.height))
+            let cost = frame.image.width * frame.image.height * 4
+            imageCache.setObject(image, forKey: frame.key as NSString, cost: cost)
+        }
+        if !frames.isEmpty { revision &+= 1 }
+    }
+
+    private func cacheKey(path: String, seconds: Double) -> String {
+        "\(path)|\(Int64((seconds * 600).rounded()))"
+    }
+}
+
+private struct TimelineThumbnailRequest: Sendable {
+    let key: String
+    let seconds: Double
+}
+
+private struct TimelineThumbnailFrame: @unchecked Sendable {
+    let key: String
+    let image: CGImage
+}
+
+@MainActor
+struct TimelineFilmstrip: View {
+    let asset: MediaAsset
+    let sourceIn: Double
+    let duration: Double
+    let width: Double
+
+    @State private var thumbnails = TimelineThumbnailRepository.shared
+
+    private var tileCount: Int { max(1, min(8, Int(width / 72))) }
+
+    private var sampleTimes: [Double] {
+        guard asset.duration.seconds > 0 else { return [] }
+        return (0..<tileCount).map { index in
+            let fraction = (Double(index) + 0.5) / Double(tileCount)
+            let sample = sourceIn + duration * fraction
+            return min(max(0, asset.duration.seconds - 1.0 / 600.0), sample)
+        }
+    }
+
+    private var requestID: String {
+        "\(asset.path)|\(sourceIn)|\(duration)|\(tileCount)"
+    }
+
+    var body: some View {
+        let _ = thumbnails.revision
+        HStack(spacing: 1) {
+            ForEach(Array(sampleTimes.enumerated()), id: \.offset) { _, seconds in
+                if let image = thumbnails.image(for: asset.path, at: seconds) {
+                    Image(nsImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .clipped()
+                } else {
+                    Rectangle().fill(.white.opacity(0.09))
+                }
+            }
+        }
+        .clipped()
+        .accessibilityHidden(true)
+        .task(id: requestID) {
+            await thumbnails.load(path: asset.path, at: sampleTimes)
+        }
+    }
+}
