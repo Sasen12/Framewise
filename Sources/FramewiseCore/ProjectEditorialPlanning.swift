@@ -1,0 +1,925 @@
+import CryptoKit
+import Foundation
+
+public struct ProjectVisualLabel: Codable, Hashable, Sendable {
+    public var name: String
+    public var confidence: Double
+    public init(name: String, confidence: Double) { self.name = name; self.confidence = confidence }
+}
+public struct ProjectMediaVisualProfile: Codable, Hashable, Sendable {
+    public var assetID: UUID
+    public var sampledFrameCount: Int
+    public var labels: [ProjectVisualLabel]
+    public init(assetID: UUID, sampledFrameCount: Int, labels: [ProjectVisualLabel]) {
+        self.assetID = assetID; self.sampledFrameCount = sampledFrameCount; self.labels = labels
+    }
+}
+
+public struct ProjectEditorialAssetContext: Codable, Hashable, Sendable {
+    public var assetID: UUID
+    public var name: String
+    public var durationSeconds: Double
+    public var width: Int
+    public var height: Int
+    public var isVideo: Bool
+    public var visualLabels: [ProjectVisualLabel]
+}
+
+public struct ProjectEditorialClipContext: Codable, Hashable, Sendable {
+    public var clipID: UUID
+    public var assetID: UUID
+    public var trackName: String
+    public var trackKind: String
+    public var startSeconds: Double
+    public var durationSeconds: Double
+    public var sourceInSeconds: Double
+    public var isEnabled: Bool
+}
+
+public struct ProjectEditorialBeatContext: Codable, Hashable, Sendable, Identifiable {
+    /// The first included cue ID. The model may return only this stable project ID.
+    public var id: UUID
+    public var captionIDs: [UUID]
+    public var startSeconds: Double
+    public var endSeconds: Double
+    public var cueCount: Int
+    public var isImportant: Bool
+    public var transcript: String
+    /// Silence or pause between this beat and the previous one, measured from
+    /// the imported transcript cues. `nil` means this is the first supplied beat.
+    public var speechPauseBeforeSeconds: Double? = nil
+    public var transcriptionConfidence: Double? = nil
+    public var minimumWordTranscriptionConfidence: Double? = nil
+    public var availableDurationSeconds: Double { max(0, endSeconds - startSeconds) }
+
+    /// A conservative speech heuristic, not a claim that recognizer punctuation
+    /// is perfect. It marks grammatical endings that commonly continue mid-thought.
+    public var mayEndMidThought: Bool {
+        ProjectEditorialContextBuilder.hasDanglingSpeechEnding(transcript)
+    }
+}
+
+/// A local vision model's tentative description of a sampled shot. This is
+/// provenance-bearing editorial guidance, never authoritative factual evidence.
+public struct ProjectVisualSuggestion: Codable, Hashable, Sendable {
+    public var segmentID: String
+    public var modelName: String
+    public var confidence: Double
+    public var summary: String
+    public var subjects: [String]
+    public var actions: [String]
+    public var shotComposition: String
+    public var cameraMovement: String
+    public var lighting: String
+    public var technicalQuality: String
+    public var backgroundActivity: [String]
+
+    public init(
+        segmentID: String,
+        modelName: String,
+        confidence: Double,
+        summary: String,
+        subjects: [String] = [],
+        actions: [String] = [],
+        shotComposition: String = "",
+        cameraMovement: String = "",
+        lighting: String = "",
+        technicalQuality: String = "",
+        backgroundActivity: [String] = []
+    ) {
+        self.segmentID = segmentID
+        self.modelName = modelName
+        self.confidence = confidence
+        self.summary = summary
+        self.subjects = subjects
+        self.actions = actions
+        self.shotComposition = shotComposition
+        self.cameraMovement = cameraMovement
+        self.lighting = lighting
+        self.technicalQuality = technicalQuality
+        self.backgroundActivity = backgroundActivity
+    }
+}
+
+public protocol ProjectVisualAnalysisProvider: Sendable {
+    /// Analyses a short, chronological frame sequence from one already-bounded
+    /// segment. Implementations must not return or infer source timestamps.
+    func describeVisualSegment(
+        segmentID: String,
+        chronologicalFrames: [Data],
+        model: String,
+        unloadAfterRequest: Bool
+    ) async throws -> ProjectVisualSuggestion
+}
+
+public struct ProjectEditorialDurationTarget: Codable, Hashable, Sendable {
+    public var minimumSeconds: Double
+    public var maximumSeconds: Double
+
+    public init(minimumSeconds: Double, maximumSeconds: Double) {
+        self.minimumSeconds = minimumSeconds
+        self.maximumSeconds = maximumSeconds
+    }
+
+    public var label: String {
+        "\(Int(minimumSeconds / 60))–\(Int(maximumSeconds / 60)) minutes"
+    }
+
+    public func contains(_ duration: Double) -> Bool {
+        let floatingPointTolerance = 1e-9
+        return duration.isFinite
+            && duration >= minimumSeconds - floatingPointTolerance
+            && duration <= maximumSeconds + floatingPointTolerance
+    }
+}
+
+/// A safe, model-facing candidate. It describes an already bounded source window;
+/// source timestamps and frame counts stay in the engine-side catalog below.
+public struct ProjectEditorialSegmentContext: Codable, Hashable, Sendable, Identifiable {
+    public var id: String
+    public var assetID: UUID
+    public var sourceName: String
+    public var semanticDescription: String
+    public var availableDurationSeconds: Double
+    public var visualLabels: [ProjectVisualLabel]
+    /// Optional local-model output. It remains explicitly unverified and must not
+    /// be treated as proof for narrative or business claims.
+    public var visualSuggestion: ProjectVisualSuggestion? = nil
+}
+
+/// Exact source coordinates are never serialized into the model prompt. The model
+/// selects `context.id`; deterministic code resolves it to this validated range.
+public struct ProjectEditorialFootageSegment: Hashable, Sendable, Identifiable {
+    public var id: String { context.id }
+    public var context: ProjectEditorialSegmentContext
+    public var sourceStartFrame: Int64
+    public var durationFrames: Int64
+
+    public init(context: ProjectEditorialSegmentContext, sourceStartFrame: Int64, durationFrames: Int64) {
+        self.context = context
+        self.sourceStartFrame = sourceStartFrame
+        self.durationFrames = durationFrames
+    }
+}
+
+/// Conservative, deterministic relevance check for cutaways. Broad visual labels
+/// are useful only when they connect to the meaning of the anchored dialogue.
+/// The planner may suggest a cutaway, but it cannot make an unrelated image
+/// authoritative by adding a persuasive rationale.
+public enum ProjectBrollGrounding {
+    private static let stopWords: Set<String> = [
+        "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by", "for", "from",
+        "had", "has", "have", "he", "her", "him", "his", "i", "in", "into", "is", "it", "its",
+        "of", "on", "or", "our", "she", "that", "the", "their", "them", "there", "they", "this",
+        "to", "was", "we", "were", "what", "when", "where", "which", "who", "with", "you", "your",
+        "uh", "um", "yeah", "okay", "like", "just", "really", "thing", "things", "thought", "work"
+    ]
+
+    /// A few high-confidence, language-neutral topic families cover common
+    /// vocabulary differences in local Vision labels without treating generic
+    /// framing words such as "indoor" or "person" as proof of relevance.
+    private static let conceptFamilies: [[String]] = [
+        ["vehicle", "automobile", "car", "truck", "van", "motorcycle", "sportscar", "policecar"],
+        ["wheel", "tire", "tyre", "rim"],
+        ["workshop", "garage", "mechanic", "technician"],
+        ["computer", "laptop", "desktop", "phone", "tablet", "screen", "computermonitor", "consumerelectronics"],
+        ["software", "website", "email", "message", "digital", "app", "platform"],
+        ["document", "paper", "record", "invoice", "report", "history", "receipt", "ledger", "logbook"]
+    ]
+    private static let specificConceptFamilies: [[String]] = [
+        ["brake", "pad"],
+        ["engine"],
+        ["wheel", "tire", "tyre", "rim"],
+        ["software", "website", "email", "message", "digital", "app", "platform"],
+        ["invoice", "report", "record", "history", "receipt", "ledger", "logbook"]
+    ]
+
+    public static func isRelevant(visualLabels: [ProjectVisualLabel], to transcript: String) -> Bool {
+        let transcriptTerms = informativeTerms(in: transcript)
+        guard !transcriptTerms.isEmpty else { return false }
+        let visualTerms = informativeTerms(in: visualLabels.filter { $0.confidence >= 0.20 }.map(\.name).joined(separator: " "))
+        guard !visualTerms.isEmpty else { return false }
+        let specificTranscriptFamilies = Set(specificConceptFamilies.enumerated().compactMap { index, family in
+            transcriptTerms.isDisjoint(with: Set(family)) ? nil : index
+        })
+        if !specificTranscriptFamilies.isEmpty {
+            let specificVisualFamilies = Set(specificConceptFamilies.enumerated().compactMap { index, family in
+                visualTerms.isDisjoint(with: Set(family)) ? nil : index
+            })
+            return !specificTranscriptFamilies.isDisjoint(with: specificVisualFamilies)
+        }
+        if !transcriptTerms.isDisjoint(with: visualTerms) { return true }
+        let transcriptFamilies = Set(conceptFamilies.enumerated().compactMap { index, family in
+            transcriptTerms.isDisjoint(with: Set(family)) ? nil : index
+        })
+        let visualFamilies = Set(conceptFamilies.enumerated().compactMap { index, family in
+            visualTerms.isDisjoint(with: Set(family)) ? nil : index
+        })
+        return !transcriptFamilies.isDisjoint(with: visualFamilies)
+    }
+
+    private static func informativeTerms(in text: String) -> Set<String> {
+        Set(text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).compactMap { raw in
+            guard !raw.isEmpty else { return nil }
+            var word = raw
+            if word.count > 5, word.hasSuffix("ies") {
+                word = String(word.dropLast(3)) + "y"
+            } else if word.count > 5, word.hasSuffix("s") {
+                word = String(word.dropLast())
+            }
+            guard word.count >= 3, !stopWords.contains(word) else { return nil }
+            return word
+        })
+    }
+}
+
+public struct ProjectEditorialRequest: Hashable, Sendable {
+    public var projectID: UUID
+    /// Used to reject a plan if the project changes while local inference is running.
+    public var projectSnapshotToken: String
+    public var creativeBrief: String
+    public var requestedDuration: ProjectEditorialDurationTarget?
+    public var frameRate: FrameRate
+    public var projectDurationSeconds: Double
+    public var hasVideoTimeline: Bool
+    public var assets: [ProjectEditorialAssetContext]
+    public var clips: [ProjectEditorialClipContext]
+    public var beats: [ProjectEditorialBeatContext]
+    public var segments: [ProjectEditorialSegmentContext]
+    public var segmentCatalog: [ProjectEditorialFootageSegment]
+    public var primaryVideoAssetIDs: Set<UUID>
+}
+
+/// Creative selection only. Timing, trimming and track choice are engine-owned.
+public struct ProjectBrollPlacement: Codable, Hashable, Sendable, Identifiable {
+    public var segmentID: String
+    public var id: String { segmentID }
+    public var anchorBeatID: UUID
+    public var rationale: String
+
+    public init(segmentID: String, anchorBeatID: UUID, rationale: String) {
+        self.segmentID = segmentID
+        self.anchorBeatID = anchorBeatID
+        self.rationale = rationale
+    }
+}
+
+public struct ProjectEditorialOutline: Codable, Hashable, Sendable {
+    public var schemaVersion: Int
+    public var intent: String
+    public var summary: String
+    public var primaryAssetID: UUID?
+    public var orderedBeatIDs: [UUID]
+}
+
+public struct ProjectEditorialFinishing: Codable, Hashable, Sendable {
+    public var brollPlacements: [ProjectBrollPlacement]
+    public var openingTitleText: String?
+    public var dialogueGainDB: Double?
+    public init(brollPlacements: [ProjectBrollPlacement] = [], openingTitleText: String? = nil, dialogueGainDB: Double? = nil) {
+        self.brollPlacements = brollPlacements
+        self.openingTitleText = openingTitleText
+        self.dialogueGainDB = dialogueGainDB
+    }
+}
+
+/// Read-only critique from Maximum Quality planning. These notes never mutate
+/// the compiled edit; they help the editor review the story before applying it.
+public struct ProjectEditorialReview: Codable, Hashable, Sendable {
+    public var strengths: [String]
+    public var risks: [String]
+    public init(strengths: [String] = [], risks: [String] = []) {
+        self.strengths = strengths
+        self.risks = risks
+    }
+}
+
+public struct ProjectEditorialPlan: Codable, Hashable, Sendable {
+    public var schemaVersion: Int
+    public var intent: String
+    public var summary: String
+    public var primaryAssetID: UUID?
+    public var orderedBeatIDs: [UUID]
+    public var brollPlacements: [ProjectBrollPlacement]
+    public var openingTitleText: String?
+    public var dialogueGainDB: Double?
+    public var editorialReview: ProjectEditorialReview?
+    /// Deterministic preparation/validation caveats shown before the user applies a proposal.
+    public var planningWarnings: [String]?
+
+    public init(
+        schemaVersion: Int = 1, intent: String, summary: String, primaryAssetID: UUID?,
+        orderedBeatIDs: [UUID], brollPlacements: [ProjectBrollPlacement] = [],
+        openingTitleText: String? = nil, dialogueGainDB: Double? = nil,
+        editorialReview: ProjectEditorialReview? = nil, planningWarnings: [String]? = nil
+    ) {
+        self.schemaVersion = schemaVersion
+        self.intent = intent
+        self.summary = summary
+        self.primaryAssetID = primaryAssetID
+        self.orderedBeatIDs = orderedBeatIDs
+        self.brollPlacements = brollPlacements
+        self.openingTitleText = openingTitleText
+        self.dialogueGainDB = dialogueGainDB
+        self.editorialReview = editorialReview
+        self.planningWarnings = planningWarnings
+    }
+
+    public init(
+        outline: ProjectEditorialOutline,
+        finishing: ProjectEditorialFinishing,
+        editorialReview: ProjectEditorialReview? = nil,
+        planningWarnings: [String]? = nil
+    ) {
+        self.init(
+            schemaVersion: outline.schemaVersion, intent: outline.intent, summary: outline.summary,
+            primaryAssetID: outline.primaryAssetID, orderedBeatIDs: outline.orderedBeatIDs,
+            brollPlacements: finishing.brollPlacements, openingTitleText: finishing.openingTitleText,
+            dialogueGainDB: finishing.dialogueGainDB, editorialReview: editorialReview,
+            planningWarnings: planningWarnings
+        )
+    }
+}
+
+public enum ProjectEditorialContextBuilder {
+    public static func requestedDuration(in creativeBrief: String) -> ProjectEditorialDurationTarget? {
+        let number = #"\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty"#
+        let pattern = #"\b("# + number + #")\s*(?:-\s*to\s*-|\s+to\s+|[-–])\s*("# + number + #")\s*-?\s*(minutes?|mins?|seconds?|secs?)\b"#
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = expression.firstMatch(in: creativeBrief, range: NSRange(creativeBrief.startIndex..., in: creativeBrief)),
+              let firstRange = Range(match.range(at: 1), in: creativeBrief),
+              let secondRange = Range(match.range(at: 2), in: creativeBrief),
+              let unitRange = Range(match.range(at: 3), in: creativeBrief),
+              let first = durationNumber(String(creativeBrief[firstRange])),
+              let second = durationNumber(String(creativeBrief[secondRange])) else { return nil }
+        let unit = creativeBrief[unitRange].lowercased()
+        let multiplier = unit.hasPrefix("min") ? 60.0 : 1.0
+        let minimum = min(first, second) * multiplier
+        let maximum = max(first, second) * multiplier
+        guard minimum > 0, maximum > minimum, maximum <= 3_600 else { return nil }
+        return ProjectEditorialDurationTarget(minimumSeconds: minimum, maximumSeconds: maximum)
+    }
+
+    private static func durationNumber(_ text: String) -> Double? {
+        if let value = Double(text) { return value }
+        return [
+            "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
+            "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+            "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
+            "fifteen": 15, "twenty": 20, "thirty": 30
+        ][text.lowercased()]
+    }
+
+    public static func request(
+        for brief: String,
+        in project: ProjectDocument,
+        visualProfiles: [ProjectMediaVisualProfile] = [],
+        maximumAssets: Int = 100,
+        maximumClips: Int = 160,
+        maximumCaptionCues: Int = 320,
+        footageSegments: [ProjectEditorialFootageSegment] = [],
+        maximumFootageSegments: Int = 128,
+        beatGapSeconds: Double = 0.5
+    ) throws -> ProjectEditorialRequest {
+        let cleanedBrief = brief.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanedBrief.isEmpty else { throw ProjectEditorialPlanError.emptyBrief }
+        let rate = project.frameRate.framesPerSecond
+        let profilesByID = Dictionary(uniqueKeysWithValues: visualProfiles.map { ($0.assetID, $0) })
+        let assets = project.mediaAssets
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            .prefix(max(0, maximumAssets))
+            .map { asset in
+                ProjectEditorialAssetContext(
+                    assetID: asset.id, name: String(asset.name.prefix(120)), durationSeconds: max(0, asset.duration.seconds),
+                    width: asset.width, height: asset.height, isVideo: asset.width > 0 && asset.height > 0,
+                    visualLabels: Array((profilesByID[asset.id]?.labels ?? []).prefix(8))
+                )
+            }
+        let trackByID = Dictionary(uniqueKeysWithValues: project.tracks.map { ($0.id, $0) })
+        let clips = project.clips
+            .sorted {
+                if $0.timelineStartFrame != $1.timelineStartFrame { return $0.timelineStartFrame < $1.timelineStartFrame }
+                return (trackByID[$0.trackID]?.name ?? "") < (trackByID[$1.trackID]?.name ?? "")
+            }
+            .prefix(max(0, maximumClips))
+            .compactMap { clip -> ProjectEditorialClipContext? in
+                guard let track = trackByID[clip.trackID] else { return nil }
+                return ProjectEditorialClipContext(
+                    clipID: clip.id, assetID: clip.assetID, trackName: track.name, trackKind: track.kind.rawValue,
+                    startSeconds: Double(clip.timelineStartFrame) / rate, durationSeconds: Double(clip.durationFrames) / rate,
+                    sourceInSeconds: clip.sourceIn.seconds, isEnabled: clip.enabled
+                )
+            }
+
+        let captionTrackID = project.captionTrack?.id
+        var captions = project.captions
+            .filter { captionTrackID == nil || $0.trackID == captionTrackID }
+            .sorted {
+                if $0.startFrame != $1.startFrame { return $0.startFrame < $1.startFrame }
+                if $0.endFrame != $1.endFrame { return $0.endFrame < $1.endFrame }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+        if captions.count > max(0, maximumCaptionCues) {
+            let limit = max(0, maximumCaptionCues)
+            let selectedImportant = Array(captions.filter(\.isImportant).prefix(limit))
+            let room = max(0, limit - selectedImportant.count)
+            let ordinary = captions.filter { !$0.isImportant }
+            let sampled: [Caption]
+            if room == 0 || ordinary.isEmpty {
+                sampled = []
+            } else if ordinary.count <= room {
+                sampled = ordinary
+            } else {
+                sampled = (0..<room).map { index in
+                    let position = Double(index) * Double(ordinary.count - 1) / Double(max(1, room - 1))
+                    return ordinary[min(ordinary.count - 1, Int(position.rounded()))]
+                }
+            }
+            let retainedIDs = Set((selectedImportant + sampled).map(\.id))
+            captions = captions.filter { retainedIDs.contains($0.id) }
+        }
+
+        let maxGapFrames = Int64((max(0, beatGapSeconds) * rate).rounded(.down))
+        let continuationGapFrames = Int64((1.5 * rate).rounded(.down))
+        var groups: [[Caption]] = []
+        for caption in captions {
+            guard let last = groups.indices.last else {
+                groups.append([caption])
+                continue
+            }
+            let previousEnd = groups[last].map(\.endFrame).max() ?? caption.startFrame
+            let gap = caption.startFrame - previousEnd
+            let previousText = groups[last].last?.text ?? ""
+            let continuesSentence = gap <= continuationGapFrames && Self.hasDanglingSpeechEnding(previousText)
+            let continuesOrdinaryBeat = gap <= maxGapFrames && !Self.endsCompleteSentence(previousText)
+            if continuesSentence || continuesOrdinaryBeat {
+                groups[last].append(caption)
+            } else {
+                groups.append([caption])
+            }
+        }
+        var previousBeatEndFrame: Int64?
+        let beats = groups.compactMap { group -> ProjectEditorialBeatContext? in
+            guard let first = group.first, let start = group.map(\.startFrame).min(), let end = group.map(\.endFrame).max() else { return nil }
+            let transcript = String(group.map { String($0.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)) }.joined(separator: " ").prefix(1_800))
+            let confidenceValues = group.compactMap(\.transcriptionConfidence).filter { $0.isFinite && (0...1).contains($0) }
+            let transcriptionConfidence = confidenceValues.isEmpty
+                ? nil
+                : confidenceValues.reduce(0, +) / Double(confidenceValues.count)
+            let minimumWordTranscriptionConfidence = group.compactMap(\.minimumTranscriptionConfidence)
+                .filter { $0.isFinite && (0...1).contains($0) }
+                .min()
+            let pauseBefore = previousBeatEndFrame.map { max(0, Double(start - $0) / rate) }
+            previousBeatEndFrame = max(previousBeatEndFrame ?? end, end)
+            return ProjectEditorialBeatContext(
+                id: first.id, captionIDs: group.map(\.id), startSeconds: Double(start) / rate,
+                endSeconds: Double(end) / rate, cueCount: group.count,
+                isImportant: group.contains(where: \.isImportant), transcript: transcript,
+                speechPauseBeforeSeconds: pauseBefore,
+                transcriptionConfidence: transcriptionConfidence,
+                minimumWordTranscriptionConfidence: minimumWordTranscriptionConfidence
+            )
+        }.filter { beat in
+            // Omit only unmistakable micro-acknowledgements. Short substantive lines
+            // remain eligible, and editor-marked acknowledgements are always retained.
+            return beat.isImportant
+                || beat.availableDurationSeconds >= 0.8
+                || !Self.isMicroAcknowledgement(beat.transcript)
+        }
+        let durationFrames = max(project.durationFrames, project.captions.map(\.endFrame).max() ?? 0)
+        let segmentLimit = min(256, max(0, maximumFootageSegments))
+        let segmentCatalog = Array(footageSegments.prefix(segmentLimit))
+        let assetsByID = Dictionary(uniqueKeysWithValues: project.mediaAssets.map { ($0.id, $0) })
+        var seenSegmentIDs = Set<String>()
+        for segment in segmentCatalog {
+            let context = segment.context
+            guard !context.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  context.id.count <= 80, seenSegmentIDs.insert(context.id).inserted,
+                  context.sourceName.count <= 120,
+                  !context.semanticDescription.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  context.semanticDescription.count <= 600,
+                  context.availableDurationSeconds.isFinite, context.availableDurationSeconds > 0,
+                  context.visualLabels.count <= 8,
+                  context.visualLabels.allSatisfy({
+                      !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                          && $0.name.count <= 100 && $0.confidence.isFinite && (0...1).contains($0.confidence)
+                  }),
+                  let asset = assetsByID[context.assetID], asset.width > 0, asset.height > 0,
+                  asset.duration.seconds.isFinite, asset.duration.seconds > 0,
+                  segment.sourceStartFrame >= 0, segment.durationFrames > 0 else {
+                throw ProjectEditorialPlanError.invalidPlan("the footage catalogue contains an invalid or duplicate segment")
+            }
+            let sourceFrameCount = Int64((asset.duration.seconds * rate).rounded(.down))
+            let sourceEnd = segment.sourceStartFrame.addingReportingOverflow(segment.durationFrames)
+            let exactDuration = Double(segment.durationFrames) / rate
+            guard !sourceEnd.overflow, sourceEnd.partialValue <= sourceFrameCount,
+                  abs(context.availableDurationSeconds - exactDuration) <= (1 / rate) else {
+                throw ProjectEditorialPlanError.invalidPlan("a footage segment range or advertised duration does not match its source")
+            }
+        }
+        let primaryVideoTrackID = project.tracks.first(where: { $0.kind == .video })?.id
+        let primaryVideoAssetIDs = Set(project.clips.compactMap { clip -> UUID? in
+            clip.trackID == primaryVideoTrackID ? clip.assetID : nil
+        })
+        return ProjectEditorialRequest(
+            projectID: project.id, projectSnapshotToken: try snapshotToken(for: project),
+            creativeBrief: String(cleanedBrief.prefix(2_000)),
+            requestedDuration: requestedDuration(in: cleanedBrief), frameRate: project.frameRate,
+            projectDurationSeconds: Double(durationFrames) / rate,
+            hasVideoTimeline: project.clips.contains { clip in
+                project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
+            },
+            assets: assets, clips: clips, beats: beats,
+            segments: segmentCatalog.map(\.context), segmentCatalog: segmentCatalog,
+            primaryVideoAssetIDs: primaryVideoAssetIDs
+        )
+    }
+
+    private static func endsCompleteSentence(_ text: String) -> Bool {
+        let ending = text.reversed().first { !$0.isWhitespace }
+        return ending == "." || ending == "?" || ending == "!"
+    }
+
+    private static func isMicroAcknowledgement(_ text: String) -> Bool {
+        let normalized = text
+            .lowercased()
+            .components(separatedBy: CharacterSet.punctuationCharacters.union(.symbols))
+            .joined(separator: " ")
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        return ["yeah", "yep", "yup", "uh huh", "mm hmm", "mm hm", "mmhm", "uh huh yeah"]
+            .contains(normalized)
+    }
+
+    /// Captioners occasionally split a sentence at a short breath or chunk edge.
+    /// Join only obvious grammatical continuations, and only across a bounded gap.
+    public static func hasDanglingSpeechEnding(_ text: String) -> Bool {
+        guard !endsCompleteSentence(text) else { return false }
+        let danglingWords: Set<String> = [
+            "a", "an", "the", "this", "that", "these", "those", "to", "of", "for", "with", "and", "or", "but",
+            "because", "if", "when", "while", "as", "than", "then", "who", "which", "what", "where", "we", "i",
+            "you", "it", "they", "he", "she", "my", "our", "your", "their", "his", "her", "is", "are", "was",
+            "were", "be", "been", "being", "have", "has", "had", "do", "does", "did", "will", "would", "could",
+            "should", "can", "may", "might", "must", "don't", "doesn't", "didn't", "can't", "won't", "isn't", "aren't",
+            "wasn't", "weren't"
+        ]
+        guard let rawLastWord = text.split(whereSeparator: \.isWhitespace).last else { return false }
+        let punctuationAndSymbols = CharacterSet.punctuationCharacters.union(.symbols)
+        let lastWord = rawLastWord.trimmingCharacters(in: punctuationAndSymbols).lowercased()
+        return danglingWords.contains(lastWord)
+    }
+
+    public static func snapshotToken(for project: ProjectDocument) throws -> String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        encoder.dateEncodingStrategy = .iso8601
+        return SHA256.hash(data: try encoder.encode(project)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+public enum ProjectEditorialPlanError: Error, LocalizedError, Equatable {
+    case emptyBrief
+    case staleProject
+    case unsupportedSchema(Int)
+    case invalidPlan(String)
+    case missingTranscript
+    case missingPrimaryAsset
+    case invalidPrimaryAsset(UUID)
+    case tooManyBrollPlacements
+    case invalidBroll(String, String)
+    case noDialogueAudio
+    case lowConfidenceTranscriptBeats([String], threshold: Double)
+    case reviewerRequestedBeatRevisions([String])
+    case repeatedOutlineBeatTokens([String])
+    case unavailableOutlineBeatTokens([String])
+    case reusedRuntimeExtensionBeatTokens([String])
+    case unavailableRuntimeExtensionBeatTokens([String])
+
+    public var errorDescription: String? {
+        switch self {
+        case .emptyBrief: "Write a creative brief before planning the project."
+        case .staleProject: "The project changed while the AI plan was being prepared. Create a fresh plan for the current edit."
+        case let .unsupportedSchema(version): "Project edit plan schema v\(version) is not supported."
+        case let .invalidPlan(reason): "The project edit plan is invalid: \(reason)"
+        case .missingTranscript: "Add or transcribe captions before asking Framewise to build a transcript-led cut."
+        case .missingPrimaryAsset: "Choose a primary interview video from the imported project footage."
+        case let .invalidPrimaryAsset(id): "The proposed primary asset is not an available video source (\(id.uuidString))."
+        case .tooManyBrollPlacements: "A project plan can place at most 8 B-roll clips."
+        case let .invalidBroll(id, reason): "The proposed B-roll segment \(id) is invalid: \(reason)"
+        case .noDialogueAudio: "The project has no linked interview audio to adjust."
+        case let .lowConfidenceTranscriptBeats(beatIDs, threshold):
+            "The outline selected transcript beats with words below the \(String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), threshold)) confidence threshold: \(beatIDs.joined(separator: ", ")). Replace those passages with clearer supplied transcript beats; do not rewrite or guess the speech."
+        case let .reviewerRequestedBeatRevisions(beatIDs):
+            "The independent narrative review requested replacements for selected beat IDs: \(beatIDs.joined(separator: ", ")). Choose clearer complete transcript evidence while preserving the brief and runtime."
+        case let .repeatedOutlineBeatTokens(beatIDs):
+            "The narrative outline repeated transcript beat IDs: \(beatIDs.joined(separator: ", ")). Replace those IDs with distinct supplied passages."
+        case let .unavailableOutlineBeatTokens(beatIDs):
+            "The narrative outline selected transcript beat IDs that were not offered as eligible candidates: \(beatIDs.joined(separator: ", ")). Choose only listed passages."
+        case let .reusedRuntimeExtensionBeatTokens(beatIDs):
+            "The runtime extension repeated retained transcript beat IDs: \(beatIDs.joined(separator: ", ")). Choose different unused passages."
+        case let .unavailableRuntimeExtensionBeatTokens(beatIDs):
+            "The runtime extension selected unavailable transcript beat IDs: \(beatIDs.joined(separator: ", ")). Choose only listed candidates."
+        }
+    }
+}
+
+public enum ProjectEditorialPlanCompiler {
+    private struct BeatRange {
+        var id: UUID
+        var captions: [Caption]
+    }
+
+    /// Compiles the whole-project plan into a copy. The returned edit is deterministic;
+    /// callers commit it as one undoable edit only after reviewing the plan.
+    public static func compile(
+        _ plan: ProjectEditorialPlan,
+        for request: ProjectEditorialRequest,
+        in sourceProject: ProjectDocument
+    ) throws -> ProjectDocument {
+        guard plan.schemaVersion == 1 else { throw ProjectEditorialPlanError.unsupportedSchema(plan.schemaVersion) }
+        guard sourceProject.id == request.projectID,
+              try ProjectEditorialContextBuilder.snapshotToken(for: sourceProject) == request.projectSnapshotToken else {
+            throw ProjectEditorialPlanError.staleProject
+        }
+        guard !plan.intent.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, plan.intent.count <= 300,
+              !plan.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, plan.summary.count <= 700 else {
+            throw ProjectEditorialPlanError.invalidPlan("intent and summary must be concise and non-empty")
+        }
+        guard !request.beats.isEmpty else { throw ProjectEditorialPlanError.missingTranscript }
+        guard !plan.orderedBeatIDs.isEmpty, plan.orderedBeatIDs.count <= 180 else {
+            throw ProjectEditorialPlanError.invalidPlan("select between 1 and 180 transcript beats")
+        }
+        guard Set(plan.orderedBeatIDs).count == plan.orderedBeatIDs.count else {
+            throw ProjectEditorialPlanError.invalidPlan("a transcript beat cannot appear twice")
+        }
+        let beatsByID = Dictionary(uniqueKeysWithValues: request.beats.map { ($0.id, $0) })
+        guard plan.orderedBeatIDs.allSatisfy({ beatsByID[$0] != nil }) else {
+            throw ProjectEditorialPlanError.invalidPlan("the plan selected a beat outside the supplied transcript")
+        }
+        try validateRequestedDuration(beatIDs: plan.orderedBeatIDs, request: request)
+
+        var working = sourceProject
+        let existingVideoClips = working.clips.filter { clip in
+            working.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
+        }
+        let dialogueVideoTrackID: UUID
+        let primaryAssetIDs: Set<UUID>
+        if existingVideoClips.isEmpty {
+            guard let primaryID = plan.primaryAssetID else { throw ProjectEditorialPlanError.missingPrimaryAsset }
+            guard let asset = working.mediaAssets.first(where: { $0.id == primaryID }),
+                  asset.width > 0, asset.height > 0, asset.duration.seconds.isFinite, asset.duration.seconds > 0 else {
+                throw ProjectEditorialPlanError.invalidPrimaryAsset(primaryID)
+            }
+            let videoTrack: TimelineTrack
+            if let existing = working.videoTrack {
+                videoTrack = existing
+            } else {
+                videoTrack = TimelineTrack(name: "V1", kind: .video)
+                working.tracks.insert(videoTrack, at: working.tracks.firstIndex(where: { $0.kind != .video }) ?? working.tracks.endIndex)
+            }
+            let audioTrack: TimelineTrack
+            if let existing = working.audioTrack {
+                audioTrack = existing
+            } else {
+                audioTrack = TimelineTrack(name: "A1", kind: .audio)
+                working.tracks.insert(audioTrack, at: working.tracks.firstIndex(where: { $0.kind == .captions }) ?? working.tracks.endIndex)
+            }
+            let sourceFrames = Int64((asset.duration.seconds * working.frameRate.framesPerSecond).rounded(.down))
+            guard sourceFrames > 0 else { throw ProjectEditorialPlanError.invalidPrimaryAsset(primaryID) }
+            let linkedGroupID = UUID()
+            working.clips.append(TimelineClip(assetID: asset.id, trackID: videoTrack.id, timelineStartFrame: 0, durationFrames: sourceFrames, linkedGroupID: linkedGroupID))
+            working.clips.append(TimelineClip(assetID: asset.id, trackID: audioTrack.id, timelineStartFrame: 0, durationFrames: sourceFrames, linkedGroupID: linkedGroupID))
+            dialogueVideoTrackID = videoTrack.id
+            primaryAssetIDs = [asset.id]
+        } else {
+            guard plan.primaryAssetID == nil else {
+                throw ProjectEditorialPlanError.invalidPlan("primaryAssetID must be null when the timeline already has video")
+            }
+            guard let baseTrack = working.tracks.first(where: { $0.kind == .video }) else {
+                throw ProjectEditorialPlanError.missingPrimaryAsset
+            }
+            dialogueVideoTrackID = baseTrack.id
+            primaryAssetIDs = Set(existingVideoClips.filter { $0.trackID == baseTrack.id }.map(\.assetID))
+        }
+        try EditEngine.validate(working)
+
+        let selectedBeats = plan.orderedBeatIDs.compactMap { beatsByID[$0] }
+        let flattenedCaptionIDs = selectedBeats.flatMap(\.captionIDs)
+        let selectedCaptionIDs = Set(flattenedCaptionIDs)
+        let sourceCaptionMap = Dictionary(uniqueKeysWithValues: working.captions.map { ($0.id, $0) })
+        guard !selectedCaptionIDs.isEmpty,
+              selectedCaptionIDs.count == flattenedCaptionIDs.count,
+              selectedCaptionIDs.allSatisfy({ sourceCaptionMap[$0] != nil }) else {
+            throw ProjectEditorialPlanError.invalidPlan("a transcript cue is missing or duplicated")
+        }
+        let safePassages = try EditEngine.transcriptAssemblyPassageIDs(in: working, captionIDs: selectedCaptionIDs)
+        guard safePassages.flatMap({ $0 }).count == selectedCaptionIDs.count else {
+            throw ProjectEditorialPlanError.invalidPlan("the selected transcript could not be assembled safely")
+        }
+        let orderedCaptionIDs = selectedBeats.flatMap { beat in
+            beat.captionIDs.sorted {
+                guard let left = sourceCaptionMap[$0], let right = sourceCaptionMap[$1] else { return $0.uuidString < $1.uuidString }
+                if left.startFrame != right.startFrame { return left.startFrame < right.startFrame }
+                return left.endFrame < right.endFrame
+            }
+        }
+        var edited = try EditEngine.assembleTranscriptSelection(working, orderedCaptionIDs: orderedCaptionIDs)
+        // Keep this document open in the same window. The store clears its old save
+        // URL when applying this new cut so Save opens a new file location.
+        edited.id = sourceProject.id
+        edited.name = sourceProject.name.hasSuffix(" AI Edit") ? sourceProject.name : "\(sourceProject.name) AI Edit"
+        edited.createdAt = sourceProject.createdAt
+
+        let destinationRanges = destinationBeatRanges(selectedBeats, captionsByID: sourceCaptionMap)
+        guard plan.brollPlacements.count <= 8 else { throw ProjectEditorialPlanError.tooManyBrollPlacements }
+        let repeatedSegments = Dictionary(grouping: plan.brollPlacements, by: \.segmentID)
+            .filter { $0.value.count > 1 }
+        if let repeated = repeatedSegments.first {
+            throw ProjectEditorialPlanError.invalidBroll(
+                repeated.key,
+                "the same segment ID was selected more than once; use each segment at most once"
+            )
+        }
+        var overlayTracks = Array(edited.tracks.filter { $0.kind == .video }.dropFirst())
+        var occupied: [UUID: [Range<Int64>]] = [:]
+        for clip in edited.clips where edited.tracks.first(where: { $0.id == clip.trackID })?.kind == .video {
+            occupied[clip.trackID, default: []].append(clip.timelineStartFrame..<clip.timelineEndFrame)
+        }
+        let orderedPlacements = plan.brollPlacements.sorted {
+            let left = plan.orderedBeatIDs.firstIndex(of: $0.anchorBeatID) ?? .max
+            let right = plan.orderedBeatIDs.firstIndex(of: $1.anchorBeatID) ?? .max
+            if left != right { return left < right }
+            return $0.segmentID < $1.segmentID
+        }
+        for placement in orderedPlacements {
+            guard let segment = request.segmentCatalog.first(where: { $0.id == placement.segmentID }),
+                  let asset = edited.mediaAssets.first(where: { $0.id == segment.context.assetID }),
+                  asset.width > 0, asset.height > 0 else {
+                throw ProjectEditorialPlanError.invalidBroll(placement.segmentID, "segment is not in the validated footage catalog")
+            }
+            guard !primaryAssetIDs.contains(segment.context.assetID) else {
+                throw ProjectEditorialPlanError.invalidBroll(placement.segmentID, "the dialogue source cannot be used as its own B-roll")
+            }
+            guard let beatRange = destinationRanges[placement.anchorBeatID],
+                  segment.sourceStartFrame >= 0, segment.durationFrames > 0,
+                  !placement.rationale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  placement.rationale.count <= 180 else {
+                throw ProjectEditorialPlanError.invalidBroll(placement.segmentID, "anchor, segment range, or editorial intent is invalid")
+            }
+            guard let anchorBeat = beatsByID[placement.anchorBeatID],
+                  ProjectBrollGrounding.isRelevant(visualLabels: segment.context.visualLabels, to: anchorBeat.transcript) else {
+                throw ProjectEditorialPlanError.invalidBroll(
+                    placement.segmentID,
+                    "the sampled visual evidence does not support the anchored dialogue; keep the interview or choose a more relevant cutaway"
+                )
+            }
+            let rate = edited.frameRate.framesPerSecond
+            let sourceFrames = Int64((asset.duration.seconds * rate).rounded(.down))
+            let beatDurationFrames = beatRange.upperBound - beatRange.lowerBound
+            let maximumShotFrames = max(1, Int64((3.2 * rate).rounded(.down)))
+            let durationFrames = min(maximumShotFrames, segment.durationFrames, beatDurationFrames)
+            let segmentEnd = segment.sourceStartFrame.addingReportingOverflow(segment.durationFrames)
+            guard !segmentEnd.overflow, segmentEnd.partialValue <= sourceFrames else {
+                throw ProjectEditorialPlanError.invalidBroll(placement.segmentID, "catalog range is outside its source")
+            }
+            // The vision label comes from the window midpoint. When a selected
+            // transcript beat is shorter than that window, take a centered trim
+            // so the rendered excerpt still contains the classified frame.
+            let sourceInFrames = segment.sourceStartFrame + max(0, (segment.durationFrames - durationFrames) / 2)
+            let selectedSourceEnd = sourceInFrames.addingReportingOverflow(durationFrames)
+            guard durationFrames >= max(1, Int64((0.4 * rate).rounded(.up))),
+                  !selectedSourceEnd.overflow,
+                  selectedSourceEnd.partialValue <= sourceFrames,
+                  beatRange.lowerBound >= 0, beatRange.upperBound <= edited.durationFrames else {
+                throw ProjectEditorialPlanError.invalidBroll(placement.segmentID, "catalog range is outside its source or anchor beat")
+            }
+            let startFrame = beatRange.lowerBound + max(0, (beatDurationFrames - durationFrames) / 2)
+            if overlayTracks.isEmpty {
+                let track = makeVideoTrack(index: edited.tracks.filter { $0.kind == .video }.count + 1)
+                insertVideoTrack(track, into: &edited)
+                overlayTracks.append(track)
+                occupied[track.id] = []
+            }
+            var track = overlayTracks.first { candidate in
+                !(occupied[candidate.id] ?? []).contains {
+                    $0.lowerBound < startFrame + durationFrames && startFrame < $0.upperBound
+                }
+            }
+            if track == nil {
+                let created = makeVideoTrack(index: edited.tracks.filter { $0.kind == .video }.count + 1)
+                insertVideoTrack(created, into: &edited)
+                overlayTracks.append(created)
+                occupied[created.id] = []
+                track = created
+            }
+            guard let track else { throw ProjectEditorialPlanError.invalidBroll(placement.segmentID, "no overlay track is available") }
+            let fadeFrames = min(durationFrames, max(1, Int64((0.25 * rate).rounded())))
+            edited.clips.append(TimelineClip(
+                assetID: asset.id, trackID: track.id, timelineStartFrame: startFrame, durationFrames: durationFrames,
+                sourceIn: edited.frameRate.time(forFrame: sourceInFrames),
+                videoFadeInFrames: fadeFrames, videoFadeOutFrames: fadeFrames
+            ))
+            occupied[track.id, default: []].append(startFrame..<(startFrame + durationFrames))
+        }
+
+        if let titleText = plan.openingTitleText?.trimmingCharacters(in: .whitespacesAndNewlines), !titleText.isEmpty {
+            guard titleText.count <= 120 else {
+                throw ProjectEditorialPlanError.invalidPlan("opening title must contain at most 120 characters")
+            }
+            let timelineSeconds = Double(edited.durationFrames) / edited.frameRate.framesPerSecond
+            let maximumSeconds = min(8, timelineSeconds)
+            guard maximumSeconds >= 1 else {
+                throw ProjectEditorialPlanError.invalidPlan("the assembled cut is too short for an opening title")
+            }
+            let effectiveSeconds = min(maximumSeconds, 3)
+            let durationFrames = Int64((effectiveSeconds * edited.frameRate.framesPerSecond).rounded(.toNearestOrAwayFromZero))
+            guard durationFrames > 0, durationFrames <= edited.durationFrames else {
+                throw ProjectEditorialPlanError.invalidPlan("opening title exceeds the assembled cut")
+            }
+            _ = edited.insertTitle(startFrame: 0, endFrame: durationFrames, text: titleText)
+        }
+
+        if let dialogueGainDB = plan.dialogueGainDB {
+            guard dialogueGainDB.isFinite, (-9...9).contains(dialogueGainDB) else {
+                throw ProjectEditorialPlanError.invalidPlan("dialogue gain must be between −9 and +9 dB")
+            }
+            let videoGroupIDs = Set(edited.clips.compactMap { clip -> UUID? in
+                guard clip.trackID == dialogueVideoTrackID else { return nil }
+                return clip.linkedGroupID
+            })
+            let audioIndices = edited.clips.indices.filter { index in
+                let clip = edited.clips[index]
+                return clip.linkedGroupID.map(videoGroupIDs.contains) == true
+                    && edited.tracks.first(where: { $0.id == clip.trackID })?.kind == .audio
+            }
+            guard !audioIndices.isEmpty else { throw ProjectEditorialPlanError.noDialogueAudio }
+            let multiplier = pow(10, dialogueGainDB / 20)
+            for index in audioIndices {
+                edited.clips[index].audioGain = min(4, max(0, (edited.clips[index].audioGain ?? 1) * multiplier))
+            }
+        }
+
+        try EditEngine.validate(edited)
+        return edited
+    }
+
+    /// Uses editor-known caption extents to check the assembled runtime. The model
+    /// never supplies or calculates clip lengths or timecodes.
+    static func validateRequestedDuration(beatIDs: [UUID], request: ProjectEditorialRequest) throws {
+        guard let target = request.requestedDuration else { return }
+        let beatsByID = Dictionary(uniqueKeysWithValues: request.beats.map { ($0.id, $0) })
+        let duration = beatIDs.compactMap { beatsByID[$0]?.availableDurationSeconds }.reduce(0, +)
+        guard target.contains(duration) else {
+            let actual = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), duration)
+            let detail: String
+            if duration < target.minimumSeconds {
+                let shortfall = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), target.minimumSeconds - duration)
+                detail = "The selected interview passages assemble to \(actual) seconds, \(shortfall) seconds below the \(Int(target.minimumSeconds))-second minimum; add one or more complete transcript beats."
+            } else {
+                let excess = String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), duration - target.maximumSeconds)
+                detail = "The selected interview passages assemble to \(actual) seconds, \(excess) seconds above the \(Int(target.maximumSeconds))-second maximum; choose fewer complete transcript beats."
+            }
+            throw ProjectEditorialPlanError.invalidPlan(
+                "\(detail) The brief requests \(Int(target.minimumSeconds))–\(Int(target.maximumSeconds)) seconds; Framewise calculates the exact timeline timing."
+            )
+        }
+    }
+
+    private static func destinationBeatRanges(_ beats: [ProjectEditorialBeatContext], captionsByID: [UUID: Caption]) -> [UUID: ClosedRange<Int64>] {
+        var ranges: [UUID: ClosedRange<Int64>] = [:]
+        var destination: Int64 = 0
+        for beat in beats {
+            let captions = beat.captionIDs.compactMap { captionsByID[$0] }.sorted {
+                if $0.startFrame != $1.startFrame { return $0.startFrame < $1.startFrame }
+                return $0.endFrame < $1.endFrame
+            }
+            guard let first = captions.first else { continue }
+            let beatStart = destination
+            var rangeStart = first.startFrame
+            var rangeEnd = first.endFrame
+            for caption in captions.dropFirst() {
+                if caption.startFrame <= rangeEnd {
+                    rangeEnd = max(rangeEnd, caption.endFrame)
+                } else {
+                    destination += rangeEnd - rangeStart
+                    rangeStart = caption.startFrame
+                    rangeEnd = caption.endFrame
+                }
+            }
+            destination += rangeEnd - rangeStart
+            ranges[beat.id] = beatStart...destination
+        }
+        return ranges
+    }
+
+    private static func makeVideoTrack(index: Int) -> TimelineTrack {
+        TimelineTrack(name: "V\(index)", kind: .video)
+    }
+
+    private static func insertVideoTrack(_ track: TimelineTrack, into project: inout ProjectDocument) {
+        let insertionIndex = project.tracks.lastIndex(where: { $0.kind == .video }).map { $0 + 1 }
+            ?? project.tracks.firstIndex(where: { $0.kind != .video })
+            ?? project.tracks.endIndex
+        project.tracks.insert(track, at: insertionIndex)
+    }
+}

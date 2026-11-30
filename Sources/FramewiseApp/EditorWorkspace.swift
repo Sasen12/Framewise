@@ -96,7 +96,7 @@ struct EditorWorkspace: View {
             Button("Discard Changes", role: .destructive) { store.discardPendingProjectChanges() }
             Button("Cancel", role: .cancel) { store.cancelPendingProjectAction() }
         } message: {
-            Text("Your edits will be replaced by the new project unless you save them first.")
+            Text("Discarding removes these unsaved changes and their recovery checkpoint.")
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {

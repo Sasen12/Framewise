@@ -871,7 +871,8 @@ struct TimelineTests {
             startFrame: 12,
             endFrame: 30,
             text: "A significant customer quote",
-            isImportant: true
+            isImportant: true,
+            transcriptionConfidence: 0.84
         )
         let encoded = try JSONEncoder().encode(caption)
         let decoded = try JSONDecoder().decode(Caption.self, from: encoded)
@@ -880,6 +881,22 @@ struct TimelineTests {
         let legacyJSON = Data(#"{"id":"11111111-1111-1111-1111-111111111111","trackID":"22222222-2222-2222-2222-222222222222","startFrame":12,"endFrame":30,"text":"A significant customer quote"}"#.utf8)
         let legacy = try JSONDecoder().decode(Caption.self, from: legacyJSON)
         #expect(!legacy.isImportant)
+        #expect(legacy.transcriptionConfidence == nil)
+    }
+
+    @Test
+    func timelineValidationRejectsOutOfRangeCaptionConfidence() {
+        var project = ProjectDocument(name: "Invalid transcript confidence")
+        let trackID = project.captionTrack!.id
+        let caption = Caption(
+            trackID: trackID, startFrame: 0, endFrame: 10, text: "Uncertain words",
+            transcriptionConfidence: 0.8, minimumTranscriptionConfidence: 1.2
+        )
+        project.captions = [caption]
+
+        #expect(throws: TimelineError.invalidCaption(caption.id)) {
+            try EditEngine.validate(project)
+        }
     }
 
     @Test

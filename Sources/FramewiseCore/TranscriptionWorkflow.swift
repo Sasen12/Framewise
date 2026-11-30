@@ -1,6 +1,6 @@
 import Foundation
 
-public struct TranscriptionTimedSpan: Hashable, Sendable {
+public struct TranscriptionTimedSpan: Codable, Hashable, Sendable {
     public var startSeconds: Double
     public var endSeconds: Double
     public var text: String
@@ -21,7 +21,7 @@ public struct TranscriptionTimedSpan: Hashable, Sendable {
         guard timelineStartFrame >= 0, clipDurationFrames > 0,
               startSeconds.isFinite, endSeconds.isFinite,
               startSeconds >= 0, endSeconds > startSeconds else { return nil }
-        let (clipEndFrame, clipEndOverflow) = timelineStartFrame.addingReportingOverflow(clipDurationFrames)
+        let (_, clipEndOverflow) = timelineStartFrame.addingReportingOverflow(clipDurationFrames)
         guard !clipEndOverflow else { return nil }
         let clipDurationSeconds = Double(clipDurationFrames) / frameRate.framesPerSecond
         let boundedEnd = min(endSeconds, clipDurationSeconds)
@@ -163,6 +163,101 @@ public struct TranscriptionChunk: Hashable, Sendable, Identifiable {
     }
 }
 
+public enum TranscriptionProgressMapper {
+    private static let audioPreparationShare = 0.35
+
+    public static func extractingAudio(fraction: Double, chunkIndex: Int, chunkCount: Int) -> Double {
+        mapped(fraction: fraction, chunkIndex: chunkIndex, chunkCount: chunkCount, phaseStart: 0, phaseShare: audioPreparationShare)
+    }
+
+    public static func recognizingSpeech(fraction: Double, chunkIndex: Int, chunkCount: Int) -> Double {
+        mapped(
+            fraction: fraction, chunkIndex: chunkIndex, chunkCount: chunkCount,
+            phaseStart: audioPreparationShare, phaseShare: 1 - audioPreparationShare
+        )
+    }
+
+    private static func mapped(
+        fraction: Double,
+        chunkIndex: Int,
+        chunkCount: Int,
+        phaseStart: Double,
+        phaseShare: Double
+    ) -> Double {
+        guard chunkCount > 0, chunkIndex >= 0, chunkIndex < chunkCount else { return 0 }
+        let bounded = min(1, max(0, fraction.isFinite ? fraction : 0))
+        return min(1, max(0, (Double(chunkIndex) + phaseStart + bounded * phaseShare) / Double(chunkCount)))
+    }
+}
+
+/// Flags repeated spoken passages such as camera proxies or duplicate exports.
+/// Five-word shingles tolerate isolated ASR differences without using project-
+/// specific vocabulary or treating a short shared phrase as a duplicate.
+public enum TranscriptRedundancyDetector {
+    public static func isNearDuplicate(
+        _ candidate: [TranscriptionTimedSpan],
+        of previousSources: [[TranscriptionTimedSpan]],
+        minimumWordCount: Int = 24,
+        minimumShingleMatch: Double = 0.60
+    ) -> Bool {
+        let candidateWords = normalizedWords(candidate)
+        guard candidateWords.count >= max(1, minimumWordCount) else { return false }
+        let candidateShingles = shingles(in: candidateWords)
+        guard candidateShingles.count >= 12 else { return false }
+        let threshold = min(1, max(0, minimumShingleMatch.isFinite ? minimumShingleMatch : 1))
+        return previousSources.contains { previous in
+            let previousShingles = shingles(in: normalizedWords(previous))
+            guard !previousShingles.isEmpty else { return false }
+            let matches = candidateShingles.intersection(previousShingles).count
+            return Double(matches) / Double(candidateShingles.count) >= threshold
+        }
+    }
+
+    private static func normalizedWords(_ spans: [TranscriptionTimedSpan]) -> [String] {
+        spans
+            .sorted { $0.startSeconds < $1.startSeconds }
+            .flatMap { span in
+                span.text.lowercased().split(whereSeparator: { !$0.isLetter && !$0.isNumber }).map(String.init)
+            }
+    }
+
+    private static func shingles(in words: [String], length: Int = 5) -> Set<String> {
+        guard words.count >= length else { return [] }
+        return Set((0...(words.count - length)).map { start in
+            words[start..<(start + length)].joined(separator: " ")
+        })
+    }
+}
+
+/// Separates sustained dialogue from incidental words picked up in workshop,
+/// street, or room audio. It is used only when building a temporary dialogue reel;
+/// all source assets remain available for visual review and manual editing.
+public enum MeaningfulSpeechDetector {
+    public static func containsMeaningfulSpeech(
+        _ spans: [TranscriptionTimedSpan],
+        sourceDurationSeconds: Double
+    ) -> Bool {
+        guard sourceDurationSeconds.isFinite, sourceDurationSeconds > 0 else { return false }
+        let valid = spans.filter {
+            $0.startSeconds.isFinite && $0.endSeconds.isFinite
+                && $0.startSeconds >= 0 && $0.endSeconds > $0.startSeconds
+                && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        }
+        let wordCount = valid.reduce(0) { total, span in
+            total + span.text.split(whereSeparator: { !$0.isLetter && !$0.isNumber }).count
+        }
+        let voicedSeconds = valid.reduce(0.0) { total, span in
+            total + max(0, span.endSeconds - span.startSeconds)
+        }
+        let proportionalWordFloor = Int((sourceDurationSeconds * 0.25).rounded(.up))
+        let minimumWords = sourceDurationSeconds < 20
+            ? 8
+            : max(12, min(40, proportionalWordFloor))
+        let minimumVoicedSeconds = max(1.2, min(3.0, sourceDurationSeconds * 0.08))
+        return wordCount >= minimumWords && voicedSeconds >= minimumVoicedSeconds
+    }
+}
+
 public enum TranscriptionChunkPlanner {
     public static func make(
         durationSeconds: Double,
@@ -198,13 +293,18 @@ public struct TranscriptCueDraft: Identifiable, Hashable, Sendable {
     public var endFrame: Int64
     public var text: String
     public var confidence: Double?
+    public var minimumConfidence: Double?
 
-    public init(id: UUID = UUID(), startFrame: Int64, endFrame: Int64, text: String, confidence: Double? = nil) {
+    public init(
+        id: UUID = UUID(), startFrame: Int64, endFrame: Int64, text: String,
+        confidence: Double? = nil, minimumConfidence: Double? = nil
+    ) {
         self.id = id
         self.startFrame = startFrame
         self.endFrame = endFrame
         self.text = text
         self.confidence = confidence
+        self.minimumConfidence = minimumConfidence
     }
 }
 
@@ -270,7 +370,11 @@ public enum TranscriptCueBuilder {
             guard !text.isEmpty else { return nil }
             let confidences = group.compactMap(\.confidence).filter { $0.isFinite && (0...1).contains($0) }
             let confidence = confidences.isEmpty ? nil : confidences.reduce(0, +) / Double(confidences.count)
-            return TranscriptCueDraft(startFrame: start, endFrame: end, text: text, confidence: confidence)
+            let minimumConfidence = confidences.min()
+            return TranscriptCueDraft(
+                startFrame: start, endFrame: end, text: text,
+                confidence: confidence, minimumConfidence: minimumConfidence
+            )
         }
     }
 

@@ -183,8 +183,9 @@ public struct OnDeviceSpeechTranscriptionService: Sendable {
                 durationSeconds: chunk.durationSeconds,
                 destination: chunkFile
             ) { exportProgress in
-                let completedChunks = Double(chunk.index) + exportProgress
-                let fraction = 0.04 + 0.28 * completedChunks / Double(chunks.count)
+                let fraction = TranscriptionProgressMapper.extractingAudio(
+                    fraction: exportProgress, chunkIndex: chunk.index, chunkCount: chunks.count
+                )
                 onProgress(.init(fractionCompleted: fraction, message: "Preparing audio · \(chunk.index + 1) of \(chunks.count)"))
             }
 
@@ -203,7 +204,9 @@ public struct OnDeviceSpeechTranscriptionService: Sendable {
                         let localSpans = Self.spans(from: result)
                         transcriptSpans.append(contentsOf: localSpans.filter(chunk.owns).map(chunk.movingToSourceTime))
                         let withinChunk = min(1, max(0, result.range.end.seconds / chunk.durationSeconds))
-                        let fraction = 0.32 + 0.66 * (Double(chunk.index) + withinChunk) / Double(chunks.count)
+                        let fraction = TranscriptionProgressMapper.recognizingSpeech(
+                            fraction: withinChunk, chunkIndex: chunk.index, chunkCount: chunks.count
+                        )
                         onProgress(.init(
                             fractionCompleted: fraction,
                             message: "Transcribing selected clip · \(chunk.index + 1) of \(chunks.count)"
@@ -235,7 +238,13 @@ public struct OnDeviceSpeechTranscriptionService: Sendable {
               canonicalIdentifier(locale) == canonicalIdentifier(Locale(identifier: identifier)) else {
             throw SpeechTranscriptionError.unsupportedLanguage(identifier)
         }
-        return SpeechTranscriber(locale: locale, preset: .timeIndexedTranscriptionWithAlternatives)
+        let preset = SpeechTranscriber.Preset.timeIndexedTranscriptionWithAlternatives
+        return SpeechTranscriber(
+            locale: locale,
+            transcriptionOptions: preset.transcriptionOptions,
+            reportingOptions: preset.reportingOptions,
+            attributeOptions: preset.attributeOptions.union([.transcriptionConfidence])
+        )
     }
 
     @available(macOS 26.0, *)

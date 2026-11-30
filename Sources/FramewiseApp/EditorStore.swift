@@ -45,9 +45,11 @@ final class EditorStore {
     private enum PendingProjectAction {
         case newProject
         case openProject(URL)
+        case closeProject
     }
 
     private(set) var project = ProjectDocument()
+    private(set) var isInWorkspace = false
     private(set) var projectURL: URL?
     private(set) var hasUnsavedChanges = false
     private(set) var selectedAssetID: UUID?
@@ -183,6 +185,7 @@ final class EditorStore {
     init() {
         do {
             recoveryCandidate = try ProjectRecoveryRepository.load()
+            isInWorkspace = recoveryCandidate != nil
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             errorMessage = "A previous recovery checkpoint could not be opened: \(message)"
@@ -212,6 +215,15 @@ final class EditorStore {
         beginNewProject()
     }
 
+    func closeProjectToLibrary() {
+        guard !hasUnsavedChanges else {
+            pendingProjectAction = .closeProject
+            hasPendingProjectAction = true
+            return
+        }
+        showProjectLibrary()
+    }
+
     private func beginNewProject() {
         cancelSilenceDetection(clearSuggestions: true)
         resetTranscriptionState(clearDraft: true)
@@ -222,6 +234,7 @@ final class EditorStore {
         sourceItemToken = nil
         sourcePreviewStatus = "No media selected"
         project = ProjectDocument()
+        isInWorkspace = true
         previewAudioMeter = nil
         audioMeterReading = .silence
         loudnessTask?.cancel()
@@ -261,6 +274,7 @@ final class EditorStore {
             cancelSilenceDetection(clearSuggestions: true)
             resetTranscriptionState(clearDraft: true)
             project = try ProjectRepository.load(from: url)
+            isInWorkspace = true
             previewAudioMeter = nil
             audioMeterReading = .silence
             sourcePlayer.pause()
@@ -2002,6 +2016,53 @@ final class EditorStore {
         }
     }
 
+    func projectEditorialRequest(
+        for brief: String,
+        visualProfiles: [ProjectMediaVisualProfile] = [],
+        footageSegments: [ProjectEditorialFootageSegment] = []
+    ) throws -> ProjectEditorialRequest {
+        guard !project.mediaAssets.isEmpty else {
+            throw ProjectEditorialPlanError.missingPrimaryAsset
+        }
+        return try ProjectEditorialContextBuilder.request(
+            for: brief,
+            in: project,
+            visualProfiles: visualProfiles,
+            footageSegments: footageSegments
+        )
+    }
+
+    func applyProjectEditorialPlan(
+        _ plan: ProjectEditorialPlan,
+        from request: ProjectEditorialRequest,
+        preparedSourceProject: ProjectDocument? = nil,
+        expectedCurrentProjectToken: String? = nil
+    ) throws {
+        if let expectedCurrentProjectToken,
+           try ProjectEditorialContextBuilder.snapshotToken(for: project) != expectedCurrentProjectToken {
+            throw ProjectEditorialPlanError.staleProject
+        }
+        let compileSource = preparedSourceProject ?? project
+        guard compileSource.id == project.id else { throw ProjectEditorialPlanError.staleProject }
+        let updated = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: compileSource)
+        sourcePlayer.pause()
+        programPlayer.pause()
+        commit { $0 = updated }
+        projectURL = nil
+        selectedClipID = nil
+        selectedTitleID = nil
+        selectedCaptionID = updated.captions.first?.id
+        selectedTimelineMarkerID = nil
+        playheadFrame = 0
+        if let firstVideo = updated.clips.first(where: { clip in
+            updated.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
+        }), let asset = updated.mediaAssets.first(where: { $0.id == firstVideo.assetID }) {
+            selectedAssetID = asset.id
+        }
+        rebuildProgramPreview()
+        status = "Built project-wide local AI edit"
+    }
+
     func creativePlanRequest(for brief: String) -> CreativePlanRequest? {
         guard let selected = selectedClip,
               let selectedTrack = project.tracks.first(where: { $0.id == selected.trackID }),
@@ -2115,7 +2176,17 @@ final class EditorStore {
             beginNewProject()
         case .openProject(let url):
             loadProject(at: url)
+        case .closeProject:
+            showProjectLibrary()
         }
+    }
+
+    private func showProjectLibrary() {
+        recoveryTask?.cancel()
+        sourcePlayer.pause()
+        programPlayer.pause()
+        isInWorkspace = false
+        status = "Project library"
     }
 
     private func loadSource(_ media: MediaAsset, at time: RationalTime = .zero) {

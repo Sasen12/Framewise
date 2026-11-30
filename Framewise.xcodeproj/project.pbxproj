@@ -10,34 +10,46 @@
 		02A1CFB72E3F3E6094F0065E /* ProjectRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7E3868CBC71D6A75135C00BE /* ProjectRepository.swift */; };
 		048CEDC55844C1DD68920817 /* ColorCompositor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7537A8BA7839AFD9B1E0B5F5 /* ColorCompositor.swift */; };
 		1C0DD656F94B0C27135197B7 /* WorkspacePanelSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 6A3FC863497B2315534A7AC4 /* WorkspacePanelSelection.swift */; };
+		22EAF669D2C522D36D1F6903 /* ProjectVisualSuggestionCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4A8948C1BA15CC99FE43E68D /* ProjectVisualSuggestionCache.swift */; };
 		22F522105A3EAAAB0B18C0AF /* ProjectRecoveryRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF5682E730DD8EE68A77C07D /* ProjectRecoveryRepository.swift */; };
 		2C29B16BE073244056AEE7CC /* WorkspaceRightDock.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D78175CD14B24347ADF62D3 /* WorkspaceRightDock.swift */; };
 		325B0B3A3C75F7B6E827AB95 /* TranscriptionWorkflowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 44ED3CC84A529F5B12C053A9 /* TranscriptionWorkflowTests.swift */; };
 		383603ACABD5B094D9AD1E60 /* TimelineTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = F58B05B3D2D30378346FF419 /* TimelineTests.swift */; };
 		38C9A8B211F027211B3DD2E7 /* AudioMeter.swift in Sources */ = {isa = PBXBuildFile; fileRef = 984DD3ED01058F714D9FE1A5 /* AudioMeter.swift */; };
 		3A5AEE7DA76D25652A42EC63 /* MediaServices.swift in Sources */ = {isa = PBXBuildFile; fileRef = 97A92C019DDFF9A4683687BE /* MediaServices.swift */; };
+		3CCF98FACC49823A18C9660E /* ProjectEditorialPlanningTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AD82738174CF7B6B15C4F2AC /* ProjectEditorialPlanningTests.swift */; };
 		3F25049117EF3E414C324ACE /* TimelineModels.swift in Sources */ = {isa = PBXBuildFile; fileRef = 029DFF4D985E85853874F882 /* TimelineModels.swift */; };
+		412191536FB4071349956A50 /* LocalAIConfiguration.swift in Sources */ = {isa = PBXBuildFile; fileRef = 51DEF4BD980F6B319419F17F /* LocalAIConfiguration.swift */; };
+		4B8C342A688725FFF767B420 /* ProjectEditorialMediaPreparer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B5E251758E63A0CB29C87E12 /* ProjectEditorialMediaPreparer.swift */; };
 		4D1890660BFADB4BF1909C71 /* CreativePlanning.swift in Sources */ = {isa = PBXBuildFile; fileRef = EE31F17A0AF9CF54939FF72E /* CreativePlanning.swift */; };
+		53606DF62CB52048318D7703 /* ProjectLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEBC8B13BD10494D773742E6 /* ProjectLibraryView.swift */; };
 		5515A657E4E24AB954B70145 /* FCPXMLExportTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3D9858D507406A9225044FC2 /* FCPXMLExportTests.swift */; };
+		606AEB015489F6801466C6B6 /* TranscriptCacheTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = C4D528F93A28EADC3A388CA8 /* TranscriptCacheTests.swift */; };
 		620E447ADEB5BCD335D0A957 /* InspectorPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 175CD67C3D5922DE152A5371 /* InspectorPanel.swift */; };
 		64DDF0918E84B83C967E0CCE /* TimelineRulerScale.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0ECEA53535F9864B47918587 /* TimelineRulerScale.swift */; };
 		6567C92E5070EA01D4430A40 /* FramewiseCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = BE0559C894D5867D458084E7 /* FramewiseCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		66EB0D204E4313C4B30F4F6B /* FramewiseCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BE0559C894D5867D458084E7 /* FramewiseCore.framework */; };
+		6C67A5752573F258495308F3 /* RecentProjectsLibrary.swift in Sources */ = {isa = PBXBuildFile; fileRef = 46F9F937703FA8F1F6BC1C43 /* RecentProjectsLibrary.swift */; };
 		6EC7B3AB3347318F42C7DFF4 /* FramewiseProjectType.swift in Sources */ = {isa = PBXBuildFile; fileRef = CF1092AD10277223EF9C9D75 /* FramewiseProjectType.swift */; };
 		77C5B8FEE7691736389915BE /* CreativePlanningTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = A8620D42DB5F1EAEE74C1282 /* CreativePlanningTests.swift */; };
 		7E08C1512126DDA8E53743E6 /* EditorStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 4CFE37FA382C0B252F3C01D2 /* EditorStore.swift */; };
 		8282B1373ACFE26E63C552AD /* TranscriptionWorkflow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E90127A4A70020BDC0E68B2 /* TranscriptionWorkflow.swift */; };
+		9994FFF2AB664000A9A379C4 /* TranscriptCache.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9CE0F325B5D282C0DDFA9F48 /* TranscriptCache.swift */; };
 		9D85606230FC42B0FB4EAE0E /* SRTParser.swift in Sources */ = {isa = PBXBuildFile; fileRef = F02CF4A21F7CDBD7835C3386 /* SRTParser.swift */; };
 		9DF12382E469360DFF5AE2F1 /* SilenceDetection.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89A4AA2663DB42692A0A99FC /* SilenceDetection.swift */; };
 		B24CEA8D2E97879BDA3C9DA4 /* FramewiseApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5537482B6D206E68A737558A /* FramewiseApp.swift */; };
 		B299A38AFF7336BD3A5AFBC3 /* TimelineThumbnailRepository.swift in Sources */ = {isa = PBXBuildFile; fileRef = F0DC5DE3578795D7FD2142A7 /* TimelineThumbnailRepository.swift */; };
+		B9AD0DEFD50A0AD6E4F57428 /* FirstRunSetupView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0062D7121153C0C8A561F50 /* FirstRunSetupView.swift */; };
 		C7D3F21FE44DF1DB25CD7F23 /* LoudnessService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 63E59CA464DEDA29FC45BB08 /* LoudnessService.swift */; };
+		D2280E2347E8959FAC8FB959 /* ProjectEditorialPlanning.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC6398E8F0068C0BAE64A8B9 /* ProjectEditorialPlanning.swift */; };
 		D35C0A7703990CEAAA58FAB4 /* WaveformService.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7300E90F1DB6AB35C181F889 /* WaveformService.swift */; };
 		D436C93E7B830C075F993FA1 /* FramewiseCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BE0559C894D5867D458084E7 /* FramewiseCore.framework */; };
 		D78268F3773FE703704FC2C9 /* FramewiseCore.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = BE0559C894D5867D458084E7 /* FramewiseCore.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		DE720D875FAF3C8AAA12714D /* OnDeviceSpeechTranscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = D26C6BDF860775557C37A6E8 /* OnDeviceSpeechTranscription.swift */; };
 		DF97B0BFCCF35C14043EF6B3 /* FCPXMLExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4C0640EAED558D4B964E9A /* FCPXMLExporter.swift */; };
 		E68B36810D21C975FA9046F7 /* EditorWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3A5EFC524FA979191DD46BC /* EditorWorkspace.swift */; };
+		EDF1F96F7D958E583BC08D6F /* ProjectMediaVisionAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = B88D62553779E650E886A1DD /* ProjectMediaVisionAnalysis.swift */; };
+		FE5BEC1DE5C0FEB498671D04 /* LocalAISetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8105FBBC64FC0A7ACA1AE1D /* LocalAISetup.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -90,7 +102,10 @@
 		2E90127A4A70020BDC0E68B2 /* TranscriptionWorkflow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptionWorkflow.swift; sourceTree = "<group>"; };
 		3D9858D507406A9225044FC2 /* FCPXMLExportTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FCPXMLExportTests.swift; sourceTree = "<group>"; };
 		44ED3CC84A529F5B12C053A9 /* TranscriptionWorkflowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptionWorkflowTests.swift; sourceTree = "<group>"; };
+		46F9F937703FA8F1F6BC1C43 /* RecentProjectsLibrary.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecentProjectsLibrary.swift; sourceTree = "<group>"; };
+		4A8948C1BA15CC99FE43E68D /* ProjectVisualSuggestionCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectVisualSuggestionCache.swift; sourceTree = "<group>"; };
 		4CFE37FA382C0B252F3C01D2 /* EditorStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorStore.swift; sourceTree = "<group>"; };
+		51DEF4BD980F6B319419F17F /* LocalAIConfiguration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAIConfiguration.swift; sourceTree = "<group>"; };
 		5537482B6D206E68A737558A /* FramewiseApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FramewiseApp.swift; sourceTree = "<group>"; };
 		63E59CA464DEDA29FC45BB08 /* LoudnessService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LoudnessService.swift; sourceTree = "<group>"; };
 		6A3FC863497B2315534A7AC4 /* WorkspacePanelSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspacePanelSelection.swift; sourceTree = "<group>"; };
@@ -101,17 +116,26 @@
 		89A4AA2663DB42692A0A99FC /* SilenceDetection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SilenceDetection.swift; sourceTree = "<group>"; };
 		97A92C019DDFF9A4683687BE /* MediaServices.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaServices.swift; sourceTree = "<group>"; };
 		984DD3ED01058F714D9FE1A5 /* AudioMeter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioMeter.swift; sourceTree = "<group>"; };
+		9CE0F325B5D282C0DDFA9F48 /* TranscriptCache.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCache.swift; sourceTree = "<group>"; };
 		A8620D42DB5F1EAEE74C1282 /* CreativePlanningTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreativePlanningTests.swift; sourceTree = "<group>"; };
+		AD82738174CF7B6B15C4F2AC /* ProjectEditorialPlanningTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectEditorialPlanningTests.swift; sourceTree = "<group>"; };
+		B5E251758E63A0CB29C87E12 /* ProjectEditorialMediaPreparer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectEditorialMediaPreparer.swift; sourceTree = "<group>"; };
+		B88D62553779E650E886A1DD /* ProjectMediaVisionAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectMediaVisionAnalysis.swift; sourceTree = "<group>"; };
 		BE0559C894D5867D458084E7 /* FramewiseCore.framework */ = {isa = PBXFileReference; explicitFileType = wrapper.framework; includeInIndex = 0; path = FramewiseCore.framework; sourceTree = BUILT_PRODUCTS_DIR; };
+		BEBC8B13BD10494D773742E6 /* ProjectLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectLibraryView.swift; sourceTree = "<group>"; };
 		C24F11FB87E4B920ADC96576 /* FramewiseCoreTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = FramewiseCoreTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		C4D528F93A28EADC3A388CA8 /* TranscriptCacheTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptCacheTests.swift; sourceTree = "<group>"; };
 		CF1092AD10277223EF9C9D75 /* FramewiseProjectType.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FramewiseProjectType.swift; sourceTree = "<group>"; };
 		D26C6BDF860775557C37A6E8 /* OnDeviceSpeechTranscription.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OnDeviceSpeechTranscription.swift; sourceTree = "<group>"; };
+		E0062D7121153C0C8A561F50 /* FirstRunSetupView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstRunSetupView.swift; sourceTree = "<group>"; };
 		E3AF40EB1BFA9E9E7007EC3B /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		E8105FBBC64FC0A7ACA1AE1D /* LocalAISetup.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalAISetup.swift; sourceTree = "<group>"; };
 		EE31F17A0AF9CF54939FF72E /* CreativePlanning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CreativePlanning.swift; sourceTree = "<group>"; };
 		F02CF4A21F7CDBD7835C3386 /* SRTParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SRTParser.swift; sourceTree = "<group>"; };
 		F0DC5DE3578795D7FD2142A7 /* TimelineThumbnailRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineThumbnailRepository.swift; sourceTree = "<group>"; };
 		F3A5EFC524FA979191DD46BC /* EditorWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorWorkspace.swift; sourceTree = "<group>"; };
 		F58B05B3D2D30378346FF419 /* TimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineTests.swift; sourceTree = "<group>"; };
+		FC6398E8F0068C0BAE64A8B9 /* ProjectEditorialPlanning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectEditorialPlanning.swift; sourceTree = "<group>"; };
 		FF4C0640EAED558D4B964E9A /* FCPXMLExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FCPXMLExporter.swift; sourceTree = "<group>"; };
 		FF5682E730DD8EE68A77C07D /* ProjectRecoveryRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectRecoveryRepository.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -151,15 +175,20 @@
 				7537A8BA7839AFD9B1E0B5F5 /* ColorCompositor.swift */,
 				EE31F17A0AF9CF54939FF72E /* CreativePlanning.swift */,
 				FF4C0640EAED558D4B964E9A /* FCPXMLExporter.swift */,
+				51DEF4BD980F6B319419F17F /* LocalAIConfiguration.swift */,
 				63E59CA464DEDA29FC45BB08 /* LoudnessService.swift */,
 				97A92C019DDFF9A4683687BE /* MediaServices.swift */,
 				D26C6BDF860775557C37A6E8 /* OnDeviceSpeechTranscription.swift */,
+				FC6398E8F0068C0BAE64A8B9 /* ProjectEditorialPlanning.swift */,
+				B88D62553779E650E886A1DD /* ProjectMediaVisionAnalysis.swift */,
 				FF5682E730DD8EE68A77C07D /* ProjectRecoveryRepository.swift */,
 				7E3868CBC71D6A75135C00BE /* ProjectRepository.swift */,
+				4A8948C1BA15CC99FE43E68D /* ProjectVisualSuggestionCache.swift */,
 				89A4AA2663DB42692A0A99FC /* SilenceDetection.swift */,
 				F02CF4A21F7CDBD7835C3386 /* SRTParser.swift */,
 				029DFF4D985E85853874F882 /* TimelineModels.swift */,
 				0ECEA53535F9864B47918587 /* TimelineRulerScale.swift */,
+				9CE0F325B5D282C0DDFA9F48 /* TranscriptCache.swift */,
 				2E90127A4A70020BDC0E68B2 /* TranscriptionWorkflow.swift */,
 				7300E90F1DB6AB35C181F889 /* WaveformService.swift */,
 			);
@@ -181,10 +210,15 @@
 			children = (
 				4CFE37FA382C0B252F3C01D2 /* EditorStore.swift */,
 				F3A5EFC524FA979191DD46BC /* EditorWorkspace.swift */,
+				E0062D7121153C0C8A561F50 /* FirstRunSetupView.swift */,
 				5537482B6D206E68A737558A /* FramewiseApp.swift */,
 				CF1092AD10277223EF9C9D75 /* FramewiseProjectType.swift */,
 				E3AF40EB1BFA9E9E7007EC3B /* Info.plist */,
 				175CD67C3D5922DE152A5371 /* InspectorPanel.swift */,
+				E8105FBBC64FC0A7ACA1AE1D /* LocalAISetup.swift */,
+				B5E251758E63A0CB29C87E12 /* ProjectEditorialMediaPreparer.swift */,
+				BEBC8B13BD10494D773742E6 /* ProjectLibraryView.swift */,
+				46F9F937703FA8F1F6BC1C43 /* RecentProjectsLibrary.swift */,
 				F0DC5DE3578795D7FD2142A7 /* TimelineThumbnailRepository.swift */,
 				6A3FC863497B2315534A7AC4 /* WorkspacePanelSelection.swift */,
 				0D78175CD14B24347ADF62D3 /* WorkspaceRightDock.swift */,
@@ -197,7 +231,9 @@
 			children = (
 				A8620D42DB5F1EAEE74C1282 /* CreativePlanningTests.swift */,
 				3D9858D507406A9225044FC2 /* FCPXMLExportTests.swift */,
+				AD82738174CF7B6B15C4F2AC /* ProjectEditorialPlanningTests.swift */,
 				F58B05B3D2D30378346FF419 /* TimelineTests.swift */,
+				C4D528F93A28EADC3A388CA8 /* TranscriptCacheTests.swift */,
 				44ED3CC84A529F5B12C053A9 /* TranscriptionWorkflowTests.swift */,
 			);
 			path = FramewiseCoreTests;
@@ -320,7 +356,9 @@
 			files = (
 				77C5B8FEE7691736389915BE /* CreativePlanningTests.swift in Sources */,
 				5515A657E4E24AB954B70145 /* FCPXMLExportTests.swift in Sources */,
+				3CCF98FACC49823A18C9660E /* ProjectEditorialPlanningTests.swift in Sources */,
 				383603ACABD5B094D9AD1E60 /* TimelineTests.swift in Sources */,
+				606AEB015489F6801466C6B6 /* TranscriptCacheTests.swift in Sources */,
 				325B0B3A3C75F7B6E827AB95 /* TranscriptionWorkflowTests.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -333,15 +371,20 @@
 				048CEDC55844C1DD68920817 /* ColorCompositor.swift in Sources */,
 				4D1890660BFADB4BF1909C71 /* CreativePlanning.swift in Sources */,
 				DF97B0BFCCF35C14043EF6B3 /* FCPXMLExporter.swift in Sources */,
+				412191536FB4071349956A50 /* LocalAIConfiguration.swift in Sources */,
 				C7D3F21FE44DF1DB25CD7F23 /* LoudnessService.swift in Sources */,
 				3A5AEE7DA76D25652A42EC63 /* MediaServices.swift in Sources */,
 				DE720D875FAF3C8AAA12714D /* OnDeviceSpeechTranscription.swift in Sources */,
+				D2280E2347E8959FAC8FB959 /* ProjectEditorialPlanning.swift in Sources */,
+				EDF1F96F7D958E583BC08D6F /* ProjectMediaVisionAnalysis.swift in Sources */,
 				22F522105A3EAAAB0B18C0AF /* ProjectRecoveryRepository.swift in Sources */,
 				02A1CFB72E3F3E6094F0065E /* ProjectRepository.swift in Sources */,
+				22EAF669D2C522D36D1F6903 /* ProjectVisualSuggestionCache.swift in Sources */,
 				9D85606230FC42B0FB4EAE0E /* SRTParser.swift in Sources */,
 				9DF12382E469360DFF5AE2F1 /* SilenceDetection.swift in Sources */,
 				3F25049117EF3E414C324ACE /* TimelineModels.swift in Sources */,
 				64DDF0918E84B83C967E0CCE /* TimelineRulerScale.swift in Sources */,
+				9994FFF2AB664000A9A379C4 /* TranscriptCache.swift in Sources */,
 				8282B1373ACFE26E63C552AD /* TranscriptionWorkflow.swift in Sources */,
 				D35C0A7703990CEAAA58FAB4 /* WaveformService.swift in Sources */,
 			);
@@ -353,9 +396,14 @@
 			files = (
 				7E08C1512126DDA8E53743E6 /* EditorStore.swift in Sources */,
 				E68B36810D21C975FA9046F7 /* EditorWorkspace.swift in Sources */,
+				B9AD0DEFD50A0AD6E4F57428 /* FirstRunSetupView.swift in Sources */,
 				B24CEA8D2E97879BDA3C9DA4 /* FramewiseApp.swift in Sources */,
 				6EC7B3AB3347318F42C7DFF4 /* FramewiseProjectType.swift in Sources */,
 				620E447ADEB5BCD335D0A957 /* InspectorPanel.swift in Sources */,
+				FE5BEC1DE5C0FEB498671D04 /* LocalAISetup.swift in Sources */,
+				4B8C342A688725FFF767B420 /* ProjectEditorialMediaPreparer.swift in Sources */,
+				53606DF62CB52048318D7703 /* ProjectLibraryView.swift in Sources */,
+				6C67A5752573F258495308F3 /* RecentProjectsLibrary.swift in Sources */,
 				B299A38AFF7336BD3A5AFBC3 /* TimelineThumbnailRepository.swift in Sources */,
 				1C0DD656F94B0C27135197B7 /* WorkspacePanelSelection.swift in Sources */,
 				2C29B16BE073244056AEE7CC /* WorkspaceRightDock.swift in Sources */,

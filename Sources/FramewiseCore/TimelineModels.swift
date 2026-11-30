@@ -218,6 +218,8 @@ public struct Caption: Codable, Identifiable, Hashable, Sendable {
     public var endFrame: Int64
     public var text: String
     public var isImportant: Bool
+    public var transcriptionConfidence: Double?
+    public var minimumTranscriptionConfidence: Double?
 
     public init(
         id: UUID = UUID(),
@@ -225,7 +227,9 @@ public struct Caption: Codable, Identifiable, Hashable, Sendable {
         startFrame: Int64,
         endFrame: Int64,
         text: String,
-        isImportant: Bool = false
+        isImportant: Bool = false,
+        transcriptionConfidence: Double? = nil,
+        minimumTranscriptionConfidence: Double? = nil
     ) {
         self.id = id
         self.trackID = trackID
@@ -233,10 +237,12 @@ public struct Caption: Codable, Identifiable, Hashable, Sendable {
         self.endFrame = endFrame
         self.text = text
         self.isImportant = isImportant
+        self.transcriptionConfidence = transcriptionConfidence
+        self.minimumTranscriptionConfidence = minimumTranscriptionConfidence
     }
 
     private enum CodingKeys: String, CodingKey {
-        case id, trackID, startFrame, endFrame, text, isImportant
+        case id, trackID, startFrame, endFrame, text, isImportant, transcriptionConfidence, minimumTranscriptionConfidence
     }
 
     public init(from decoder: Decoder) throws {
@@ -247,6 +253,8 @@ public struct Caption: Codable, Identifiable, Hashable, Sendable {
         endFrame = try container.decode(Int64.self, forKey: .endFrame)
         text = try container.decode(String.self, forKey: .text)
         isImportant = try container.decodeIfPresent(Bool.self, forKey: .isImportant) ?? false
+        transcriptionConfidence = try container.decodeIfPresent(Double.self, forKey: .transcriptionConfidence)
+        minimumTranscriptionConfidence = try container.decodeIfPresent(Double.self, forKey: .minimumTranscriptionConfidence)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -257,6 +265,8 @@ public struct Caption: Codable, Identifiable, Hashable, Sendable {
         try container.encode(endFrame, forKey: .endFrame)
         try container.encode(text, forKey: .text)
         try container.encode(isImportant, forKey: .isImportant)
+        try container.encodeIfPresent(transcriptionConfidence, forKey: .transcriptionConfidence)
+        try container.encodeIfPresent(minimumTranscriptionConfidence, forKey: .minimumTranscriptionConfidence)
     }
 }
 
@@ -431,6 +441,7 @@ public enum TimelineError: Error, Equatable, LocalizedError {
     case invalidRippleDelete
     case rippleCutCrossesTransition
     case invalidCaptionStyle
+    case invalidCaption(UUID)
     case invalidTitleOverlay(UUID)
     case invalidTimelineMarker(UUID)
     case invalidTranscriptSelection
@@ -455,6 +466,7 @@ public enum TimelineError: Error, Equatable, LocalizedError {
         case .invalidRippleDelete: "Select a non-empty time range inside the current timeline to ripple delete."
         case .rippleCutCrossesTransition: "This transcript cut crosses a dissolve. Adjust the range so the transition remains intact."
         case .invalidCaptionStyle: "Caption styling values are outside the supported range."
+        case .invalidCaption: "A caption has an invalid transcription confidence value."
         case .invalidTitleOverlay: "A title overlay has an invalid track, time range, or style."
         case .invalidTimelineMarker: "A timeline marker has an invalid frame or name."
         case .invalidTranscriptSelection: "Select transcript cues that overlap continuous visible video on the timeline."
@@ -474,6 +486,12 @@ public enum EditEngine {
     }
 
     public static func validate(_ project: ProjectDocument) throws {
+        for caption in project.captions {
+            let confidenceValues = [caption.transcriptionConfidence, caption.minimumTranscriptionConfidence].compactMap { $0 }
+            if !confidenceValues.allSatisfy({ $0.isFinite && (0...1).contains($0) }) {
+                throw TimelineError.invalidCaption(caption.id)
+            }
+        }
         if let style = project.captionStyle {
             let values = [style.fontScale, style.horizontalMarginFraction, style.bottomMarginFraction,
                           style.foreground.red, style.foreground.green, style.foreground.blue, style.foreground.alpha,
@@ -803,7 +821,9 @@ public enum EditEngine {
                     startFrame: destinationStart + caption.startFrame - range.lowerBound,
                     endFrame: destinationStart + caption.endFrame - range.lowerBound,
                     text: caption.text,
-                    isImportant: caption.isImportant
+                    isImportant: caption.isImportant,
+                    transcriptionConfidence: caption.transcriptionConfidence,
+                    minimumTranscriptionConfidence: caption.minimumTranscriptionConfidence
                 ))
             }
 

@@ -26,3 +26,7 @@
 - Use local processing only. Select models with the Mac's 16 GB unified-memory budget in mind; do not load the 9.8 GB model by default or hold multiple large models at once.
 - Use the actual Workroo documentary as the primary benchmark. Evaluate story coherence, pacing, transcript/caption alignment, B-roll relevance, audio continuity, and export quality; successful command execution alone is not an editorial pass.
 - Preserve the editing engine's established preview/export parity, project compatibility, recovery behavior, and regression suite while extending it.
+- Keep source media, sampled frames, and audio on-device. Send the local model bounded text and locally derived visual labels, never source paths or raw frames.
+- Treat Vision's sparse frame classifications as weak evidence. Do not claim a cutaway is editorially relevant until sampled footage and timeline placement are visually reviewed.
+- If a model omits optional presentation values, use bounded deterministic defaults only for non-editorial formatting such as title duration; reject invalid IDs, unsupported edits, source ranges, and stale project state.
+- A schema-valid plan is not a finished edit. Review the actual Workroo timeline and render for narrative, pacing, caption accuracy, picture/sound continuity, B-roll match, and export quality.

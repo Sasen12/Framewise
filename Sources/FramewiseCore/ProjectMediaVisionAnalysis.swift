@@ -1,0 +1,391 @@
+import AVFoundation
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import Vision
+
+/// Samples a few small frames from each local video and classifies them with
+/// Apple's on-device Vision model. It never uploads frames or reads source audio.
+public enum ProjectMediaVisionAnalyzer {
+    /// Picks a small, visually diverse subset for a local multimodal model. This is
+    /// retrieval only: the model still chooses whether a segment belongs in the edit.
+    public static func visualReviewCandidates(
+        from segments: [ProjectEditorialFootageSegment],
+        beats: [ProjectEditorialBeatContext],
+        creativeBrief: String,
+        maximumImages: Int = 10,
+        maximumPerAsset: Int = 3
+    ) -> [ProjectEditorialFootageSegment] {
+        let limit = max(0, maximumImages)
+        guard limit > 0 else { return [] }
+        func score(_ segment: ProjectEditorialFootageSegment) -> Int {
+            beats.reduce(into: 0) { total, beat in
+                if ProjectBrollGrounding.isRelevant(visualLabels: segment.context.visualLabels, to: beat.transcript) {
+                    total += 1
+                }
+            }
+        }
+        let ranked = segments.enumerated().map { ($0.offset, $0.element, score($0.element)) }
+            .filter { $0.2 > 0 }
+            .sorted {
+                if $0.2 != $1.2 { return $0.2 > $1.2 }
+                return $0.0 < $1.0
+            }
+        var counts: [UUID: Int] = [:]
+        var chosen: [(Int, ProjectEditorialFootageSegment)] = []
+        for (index, segment, _) in ranked where counts[segment.context.assetID, default: 0] < max(1, maximumPerAsset) {
+            chosen.append((index, segment))
+            counts[segment.context.assetID, default: 0] += 1
+            if chosen.count == limit { break }
+        }
+        return chosen.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    /// Chooses a small, source-diverse set for an optional local VLM pass. It
+    /// deliberately does not prefilter on coarse object labels, which may miss
+    /// useful actions or contextual shots.
+    public static func visualModelCandidates(
+        from segments: [ProjectEditorialFootageSegment],
+        maximumSegments: Int = 4,
+        maximumPerAsset: Int = 2
+    ) -> [ProjectEditorialFootageSegment] {
+        let limit = max(0, maximumSegments)
+        guard limit > 0 else { return [] }
+        let groups = Dictionary(grouping: segments.enumerated(), by: { $0.element.context.assetID })
+            .values
+            .map { $0.sorted { $0.offset < $1.offset } }
+            .sorted { ($0.first?.offset ?? 0) < ($1.first?.offset ?? 0) }
+        guard !groups.isEmpty else { return [] }
+
+        var selected: [(Int, ProjectEditorialFootageSegment)] = []
+        let firstPassCount = min(limit, groups.count)
+        for slot in 0..<firstPassCount {
+            let groupIndex = firstPassCount <= 1
+                ? 0
+                : Int((Double(slot) * Double(groups.count - 1) / Double(firstPassCount - 1)).rounded())
+            guard let first = groups[groupIndex].first else { continue }
+            selected.append((first.offset, first.element))
+        }
+        if selected.count < limit, maximumPerAsset > 1 {
+            let selectedIDs = Set(selected.map { $0.1.id })
+            for ordinal in 1..<maximumPerAsset {
+                for group in groups {
+                    guard group.count > ordinal else { continue }
+                    let candidate = group[ordinal]
+                    guard !selectedIDs.contains(candidate.element.id) else { continue }
+                    selected.append((candidate.offset, candidate.element))
+                    if selected.count == limit { break }
+                }
+                if selected.count == limit { break }
+            }
+        }
+        return selected.sorted { $0.0 < $1.0 }.map(\.1)
+    }
+
+    /// Returns three bounded JPEG samples in source order for each shot. This
+    /// gives a local model enough temporal context for cautious motion and action
+    /// suggestions without sending whole clips or source audio.
+    public static func keyframeSequencesJPEGs(
+        for segments: [ProjectEditorialFootageSegment],
+        assets: [UUID: MediaAsset],
+        projectFrameRate: FrameRate,
+        maximumSegments: Int = 4
+    ) async throws -> [String: [Data]] {
+        let bounded = Array(segments.prefix(max(0, min(8, maximumSegments))))
+        let rate = projectFrameRate.framesPerSecond
+        guard rate > 0, !bounded.isEmpty else { return [:] }
+        return try await Task.detached(priority: .utility) {
+            var result: [String: [Data]] = [:]
+            for segment in bounded {
+                try Task.checkCancellation()
+                guard let asset = assets[segment.context.assetID],
+                      FileManager.default.isReadableFile(atPath: asset.path) else { continue }
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 512, height: 512)
+                let fractions = [0.12, 0.50, 0.88]
+                var frames: [Data] = []
+                for fraction in fractions {
+                    try Task.checkCancellation()
+                    let offset = Int64((Double(max(0, segment.durationFrames - 1)) * fraction).rounded())
+                    let frameIndex = segment.sourceStartFrame + offset
+                    let requestedSeconds = Double(frameIndex) / rate
+                    let safeSeconds = min(max(0, asset.duration.seconds - 0.04), max(0, requestedSeconds))
+                    guard let frame = try? generator.copyCGImage(
+                        at: CMTime(seconds: safeSeconds, preferredTimescale: 600), actualTime: nil
+                    ) else { continue }
+                    let mutable = NSMutableData()
+                    guard let destination = CGImageDestinationCreateWithData(
+                        mutable, UTType.jpeg.identifier as CFString, 1, nil
+                    ) else { continue }
+                    CGImageDestinationAddImage(
+                        destination,
+                        frame,
+                        [kCGImageDestinationLossyCompressionQuality: 0.58] as CFDictionary
+                    )
+                    guard CGImageDestinationFinalize(destination) else { continue }
+                    frames.append(mutable as Data)
+                }
+                if !frames.isEmpty { result[segment.id] = frames }
+            }
+            return result
+        }.value
+    }
+
+    /// Extracts bounded JPEG midpoint frames for optional local multimodal review.
+    /// The returned map is transient and keyed by request-scoped segment IDs.
+    public static func keyframeJPEGs(
+        for segments: [ProjectEditorialFootageSegment],
+        assets: [UUID: MediaAsset],
+        projectFrameRate: FrameRate,
+        maximumImages: Int = 10
+    ) async throws -> [String: Data] {
+        let bounded = Array(segments.prefix(max(0, min(12, maximumImages))))
+        let rate = projectFrameRate.framesPerSecond
+        guard rate > 0, !bounded.isEmpty else { return [:] }
+        return try await Task.detached(priority: .utility) {
+            var result: [String: Data] = [:]
+            for segment in bounded {
+                try Task.checkCancellation()
+                guard let asset = assets[segment.context.assetID],
+                      FileManager.default.isReadableFile(atPath: asset.path) else { continue }
+                let seconds = Double(segment.sourceStartFrame + segment.durationFrames / 2) / rate
+                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
+                generator.appliesPreferredTrackTransform = true
+                generator.maximumSize = CGSize(width: 512, height: 512)
+                let safeSeconds = min(max(0, asset.duration.seconds - 0.04), max(0, seconds))
+                guard let frame = try? generator.copyCGImage(
+                    at: CMTime(seconds: safeSeconds, preferredTimescale: 600), actualTime: nil
+                ) else { continue }
+                let mutable = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(
+                    mutable, UTType.jpeg.identifier as CFString, 1, nil
+                ) else { continue }
+                CGImageDestinationAddImage(
+                    destination,
+                    frame,
+                    [kCGImageDestinationLossyCompressionQuality: 0.58] as CFDictionary
+                )
+                guard CGImageDestinationFinalize(destination) else { continue }
+                result[segment.id] = mutable as Data
+            }
+            return result
+        }.value
+    }
+
+    public static func analyze(
+        _ assets: [MediaAsset],
+        maximumAssets: Int = 100,
+        samplesPerAsset: Int = 3
+    ) async throws -> [ProjectMediaVisualProfile] {
+        let boundedAssets = Array(assets.filter { $0.width > 0 && $0.height > 0 }.prefix(max(0, maximumAssets)))
+        return try await Task.detached(priority: .userInitiated) {
+            var profiles: [ProjectMediaVisualProfile] = []
+            for asset in boundedAssets {
+                try Task.checkCancellation()
+                if let profile = Self.analyzeSynchronously(asset, samplesPerAsset: min(3, max(1, samplesPerAsset))) {
+                    profiles.append(profile)
+                }
+            }
+            return profiles
+        }.value
+    }
+
+    /// Builds a bounded catalogue from contiguous windows of local footage. Each
+    /// window has a stable ID and a sampled visual description; exact source frames
+    /// stay in the engine-side entry and are not included in the model context.
+    public static func analyzeEditorialSegments(
+        _ assets: [MediaAsset],
+        projectFrameRate: FrameRate,
+        excludingAssetIDs: Set<UUID> = [],
+        maximumSegmentsPerAsset: Int = 4,
+        maximumTotalSegments: Int = 128,
+        minimumUsefulDurationSeconds: Double = 1.2
+    ) async throws -> [ProjectEditorialFootageSegment] {
+        let minimumUsefulDuration = max(0.4, minimumUsefulDurationSeconds)
+        let candidates = assets.filter {
+            $0.width > 0 && $0.height > 0
+                && !excludingAssetIDs.contains($0.id)
+                && $0.duration.seconds.isFinite
+                && $0.duration.seconds >= minimumUsefulDuration
+        }
+        let perAssetLimit = max(1, maximumSegmentsPerAsset)
+        let totalLimit = max(0, maximumTotalSegments)
+        guard totalLimit > 0, !candidates.isEmpty else { return [] }
+        return try await Task.detached(priority: .utility) {
+            var segments: [ProjectEditorialFootageSegment] = []
+            let rate = projectFrameRate.framesPerSecond
+            let segmentCounts = candidates.map { asset in
+                let usefulCount = max(1, Int((asset.duration.seconds / 3.2).rounded(.down)))
+                return min(perAssetLimit, usefulCount)
+            }
+
+            // Spread a small analysis budget across the whole bin first, then add
+            // more windows per source. This avoids spending Fast mode on only the
+            // first few imported files.
+            var selectedCounts = Array(repeating: 0, count: candidates.count)
+            var remaining = min(totalLimit, segmentCounts.reduce(0, +))
+            if candidates.count > remaining {
+                for slot in 0..<remaining {
+                    let index = remaining <= 1
+                        ? 0
+                        : Int((Double(slot) * Double(candidates.count - 1) / Double(remaining - 1)).rounded())
+                    selectedCounts[index] = 1
+                }
+            } else {
+                selectedCounts = Array(repeating: 1, count: candidates.count)
+                remaining -= candidates.count
+                var madeProgress = true
+                while remaining > 0 && madeProgress {
+                    madeProgress = false
+                    for index in selectedCounts.indices where selectedCounts[index] < segmentCounts[index] {
+                        selectedCounts[index] += 1
+                        remaining -= 1
+                        madeProgress = true
+                        if remaining == 0 { break }
+                    }
+                }
+            }
+
+            for (assetIndex, asset) in candidates.enumerated() where selectedCounts[assetIndex] > 0 {
+                try Task.checkCancellation()
+                guard FileManager.default.isReadableFile(atPath: asset.path), rate > 0 else { continue }
+                let sourceFrameCount = Int64((asset.duration.seconds * rate).rounded(.down))
+                guard sourceFrameCount > 0 else { continue }
+                let windowFrames = min(sourceFrameCount, max(1, Int64((3.2 * rate).rounded(.down))))
+                let count = min(selectedCounts[assetIndex], max(1, Int(sourceFrameCount / windowFrames)))
+                let latestStart = sourceFrameCount - windowFrames
+                for ordinal in 0..<count {
+                    try Task.checkCancellation()
+                    let start = count == 1
+                        ? latestStart / 2
+                        : latestStart * Int64(ordinal) / Int64(count - 1)
+                    let length = windowFrames
+                    guard length > 0, start >= 0, start + length <= sourceFrameCount else { continue }
+                    let sampleFrame = start + length / 2
+                    let sampleSeconds = Double(sampleFrame) / rate
+                    guard let labels = Self.classifyFrame(asset: asset, seconds: sampleSeconds) else { continue }
+                    let labelText = labels.prefix(5).map(\.name).joined(separator: ", ")
+                    let description = labelText.isEmpty
+                        ? "A short local footage excerpt. Its midpoint sample could not be classified, so its subject should be checked in the viewer."
+                        : "A short local footage excerpt whose midpoint sample is classified as \(labelText). These visual categories describe the sampled frame, not every action in the excerpt."
+                    let context = ProjectEditorialSegmentContext(
+                        id: "\(asset.id.uuidString.lowercased())-segment-\(String(format: "%02d", ordinal + 1))",
+                        assetID: asset.id,
+                        sourceName: String(asset.name.prefix(120)),
+                        semanticDescription: description,
+                        availableDurationSeconds: Double(length) / rate,
+                        visualLabels: labels
+                    )
+                    segments.append(ProjectEditorialFootageSegment(
+                        context: context,
+                        sourceStartFrame: start,
+                        durationFrames: length
+                    ))
+                }
+            }
+            return segments
+        }.value
+    }
+
+    public static func visualProfiles(from segments: [ProjectEditorialFootageSegment]) -> [ProjectMediaVisualProfile] {
+        Dictionary(grouping: segments, by: { $0.context.assetID })
+            .map { assetID, sourceSegments in
+                ProjectMediaVisualProfile(
+                    assetID: assetID,
+                    sampledFrameCount: sourceSegments.count,
+                    labels: aggregate(sourceSegments.map { $0.context.visualLabels })
+                )
+            }
+            .sorted { $0.assetID.uuidString < $1.assetID.uuidString }
+    }
+
+    /// Kept pure so aggregation and evidence thresholds are covered without
+    /// depending on the operating system's changing Vision label vocabulary.
+    public static func aggregate(_ frameLabels: [[ProjectVisualLabel]], maximumLabels: Int = 8) -> [ProjectVisualLabel] {
+        struct Evidence {
+            var total: Double = 0
+            var observations = 0
+        }
+        var evidence: [String: Evidence] = [:]
+        for frame in frameLabels {
+            var bestForFrame: [String: Double] = [:]
+            for label in frame where label.confidence.isFinite && (0...1).contains(label.confidence) {
+                let name = label.name.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !name.isEmpty else { continue }
+                bestForFrame[name] = max(bestForFrame[name] ?? 0, label.confidence)
+            }
+            for (name, confidence) in bestForFrame {
+                evidence[name, default: Evidence()].total += confidence
+                evidence[name, default: Evidence()].observations += 1
+            }
+        }
+        return evidence.compactMap { name, item -> ProjectVisualLabel? in
+            let average = item.total / Double(max(1, item.observations))
+            guard item.observations > 1 || average >= 0.18 else { return nil }
+            return ProjectVisualLabel(name: name, confidence: average)
+        }
+        .sorted {
+            if $0.confidence != $1.confidence { return $0.confidence > $1.confidence }
+            return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
+        .prefix(max(0, maximumLabels))
+        .map { $0 }
+    }
+
+    private static func analyzeSynchronously(_ asset: MediaAsset, samplesPerAsset: Int) -> ProjectMediaVisualProfile? {
+        guard asset.duration.seconds.isFinite, asset.duration.seconds > 0,
+              FileManager.default.isReadableFile(atPath: asset.path) else { return nil }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 512, height: 512)
+        let duration = asset.duration.seconds
+        let frameFractions: [Double] = switch samplesPerAsset {
+        case 1: [0.5]
+        case 2: [0.25, 0.75]
+        default: [0.18, 0.5, 0.82]
+        }
+        var observations: [[ProjectVisualLabel]] = []
+        for fraction in frameFractions {
+            let seconds = min(max(0, duration - 0.04), max(0, duration * fraction))
+            do {
+                let time = CMTime(seconds: seconds, preferredTimescale: 600)
+                let image = try generator.copyCGImage(at: time, actualTime: nil)
+                let request = VNClassifyImageRequest()
+                try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                let labels = (request.results ?? []).prefix(6).map {
+                    ProjectVisualLabel(name: $0.identifier, confidence: Double($0.confidence))
+                }
+                observations.append(labels)
+            } catch {
+                continue
+            }
+        }
+        guard !observations.isEmpty else { return nil }
+        return ProjectMediaVisualProfile(
+            assetID: asset.id,
+            sampledFrameCount: observations.count,
+            labels: aggregate(observations)
+        )
+    }
+
+    private static func classifyFrame(asset: MediaAsset, seconds: Double) -> [ProjectVisualLabel]? {
+        guard asset.duration.seconds.isFinite, asset.duration.seconds > 0,
+              FileManager.default.isReadableFile(atPath: asset.path) else { return nil }
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 512, height: 512)
+        do {
+            let safeSeconds = min(max(0, asset.duration.seconds - 0.04), max(0, seconds))
+            let image = try generator.copyCGImage(at: CMTime(seconds: safeSeconds, preferredTimescale: 600), actualTime: nil)
+            let request = VNClassifyImageRequest()
+            try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+            return Array((request.results ?? []).prefix(8).map {
+                ProjectVisualLabel(name: $0.identifier, confidence: Double($0.confidence))
+            })
+        } catch {
+            return nil
+        }
+    }
+}

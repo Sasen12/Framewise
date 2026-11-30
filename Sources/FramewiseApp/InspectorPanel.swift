@@ -34,15 +34,32 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class CreativeAssistantSession {
+    enum Scope: String, CaseIterable, Identifiable {
+        case project
+        case clip
+        var id: String { rawValue }
+        var label: String { self == .project ? "Project" : "Clip" }
+    }
+
+    var scope = Scope.project
     var draft = ""
     var messages: [CreativeAssistantMessage] = []
     var models: [LocalAIModel] = []
     var selectedModel = ""
+    var selectedVisionModel = ""
     var isRefreshing = false
     var isGenerating = false
     var plan: CreativeEditPlan?
     var planRequest: CreativePlanRequest?
     var planMessageID: UUID?
+    var projectPlan: ProjectEditorialPlan?
+    var projectPlanRequest: ProjectEditorialRequest?
+    var projectPlanMessageID: UUID?
+    var projectPlanPreparedSource: ProjectDocument?
+    var projectPlanOriginalSnapshotToken: String?
+    var preparationProgress = 0.0
+    @ObservationIgnored var projectGenerationTask: Task<Void, Never>?
+    @ObservationIgnored var projectGenerationID: UUID?
     var status = "Refresh to check for installed local models."
 }
 
@@ -996,6 +1013,58 @@ struct CreativeAssistantPanel: View {
     let onClose: () -> Void
 
     private let provider = OllamaCreativePlanProvider()
+    @AppStorage("Framewise.AI.qualityPreset") private var qualityPresetRawValue = EditorialQualityPreset.balanced.rawValue
+    @AppStorage("Framewise.AI.contextWindow") private var contextWindowPreference = 0
+    @AppStorage("Framewise.AI.inferenceTokenBudget") private var inferenceTokenBudgetPreference = 0
+    @AppStorage("Framewise.AI.selectedModel") private var savedModel = ""
+    @AppStorage("Framewise.AI.selectedVisionModel") private var savedVisionModel = ""
+    @AppStorage("Framewise.AI.deepEditorialReasoning") private var deepEditorialReasoningEnabled = false
+    @State private var modelSupportsThinking = false
+
+    private var qualityPreset: EditorialQualityPreset {
+        EditorialQualityPreset(rawValue: qualityPresetRawValue) ?? .balanced
+    }
+
+    private var assistantSendButton: some View {
+        Button(action: sendOrCancel) {
+            Group {
+                if session.isGenerating && session.scope == .project {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.secondary)
+                } else if session.isGenerating {
+                    ProgressView().controlSize(.small)
+                } else {
+                    Image(systemName: "arrow.up.circle.fill")
+                        .font(.system(size: 23))
+                        .foregroundStyle(canGenerate ? Color.accentColor : Color.secondary.opacity(0.58))
+                }
+            }
+        }
+        .buttonStyle(.plain)
+        .disabled(session.isGenerating ? session.scope != .project : !canGenerate)
+        .help(session.isGenerating && session.scope == .project ? "Cancel local project analysis" : inputHint)
+        .accessibilityLabel(session.isGenerating && session.scope == .project ? "Cancel project analysis" : "Send message")
+        .padding(.trailing, 6)
+        .padding(.bottom, 5)
+    }
+
+    private var assistantStatusLine: some View {
+        HStack(alignment: .top, spacing: 5) {
+            Image(systemName: "lock.shield")
+            Text(session.status)
+                .lineLimit(3)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if session.isGenerating && session.scope == .project {
+                ProgressView(value: session.preparationProgress)
+                    .frame(width: 44)
+                    .accessibilityLabel("Project preparation progress")
+            }
+        }
+        .font(.system(size: 9))
+        .foregroundStyle(statusTone)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1024,12 +1093,23 @@ struct CreativeAssistantPanel: View {
 
             Divider()
 
+            Picker("Editing scope", selection: $session.scope) {
+                ForEach(CreativeAssistantSession.Scope.allCases) { scope in
+                    Text(scope.label).tag(scope)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(session.isGenerating)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .help("Choose a whole-project documentary edit or a focused selected-clip adjustment")
+
             HStack(spacing: 6) {
-                Label(store.selectedClip.map { clipName($0) } ?? "Select a timeline clip", systemImage: "film")
+                Label(contextLabel, systemImage: session.scope == .project ? "film.stack" : "film")
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(store.selectedClip == nil ? .secondary : .primary)
+                    .foregroundStyle(hasScopeContext ? .primary : .secondary)
                 Spacer(minLength: 2)
                 Button {
                     Task { await refreshModels() }
@@ -1067,6 +1147,10 @@ struct CreativeAssistantPanel: View {
                                     .id(message.id)
                                 if session.planMessageID == message.id {
                                     planReview
+                                        .padding(.leading, 26)
+                                }
+                                if session.projectPlanMessageID == message.id {
+                                    projectPlanReview
                                         .padding(.leading, 26)
                                 }
                             }
@@ -1111,66 +1195,142 @@ struct CreativeAssistantPanel: View {
                 .labelsHidden()
                 .disabled(session.models.isEmpty || session.isGenerating)
                 .help("Choose an already installed Ollama model")
+                .onChange(of: session.selectedModel) { _, model in
+                    Task { await refreshModelCapabilities(for: model) }
+                }
+
+                Picker("Visual review", selection: $session.selectedVisionModel) {
+                    Text("Apple Vision only").tag("")
+                    ForEach(LocalAIModelMemoryPolicy.visionModelsAvailableOnThisMac(
+                        from: session.models,
+                        hardware: .current,
+                        contextTokens: 4_096
+                    )) { model in
+                        Text(modelLabel(model)).tag(model.name)
+                    }
+                }
+                .disabled(session.isGenerating)
+                .help("Optional three-frame analysis with an already installed local vision model. This never downloads a model.")
+
+                HStack(spacing: 8) {
+                    Picker("Edit quality", selection: $qualityPresetRawValue) {
+                        ForEach(EditorialQualityPreset.allCases) { preset in
+                            Text(preset.title).tag(preset.rawValue)
+                        }
+                    }
+                    .disabled(session.isGenerating)
+                    .help("Maximum Quality adds a read-only editorial review when this Mac and model can support it.")
+                    Spacer(minLength: 0)
+                    Text("\(LocalAIHardwareProfile.current.physicalMemoryLabel) memory")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .help("Framewise adapts model recommendations and context size to this Mac.")
+                }
+
+                DisclosureGroup("Advanced performance settings") {
+                    Picker("Context window", selection: $contextWindowPreference) {
+                        Text("Automatic").tag(0)
+                        Text("8K").tag(8_192)
+                        Text("16K").tag(16_384)
+                        Text("32K").tag(32_768)
+                        Text("64K").tag(65_536)
+                        Text("128K").tag(131_072)
+                    }
+                    .disabled(session.isGenerating)
+                    Picker("Generation budget", selection: $inferenceTokenBudgetPreference) {
+                        Text("Preset default").tag(0)
+                        Text("1K tokens").tag(1_024)
+                        Text("2K tokens").tag(2_048)
+                        Text("4K tokens").tag(4_096)
+                        Text("8K tokens").tag(8_192)
+                        Text("16K tokens").tag(16_384)
+                    }
+                    .disabled(session.isGenerating)
+                    Toggle("Deeper editorial reasoning", isOn: $deepEditorialReasoningEnabled)
+                        .disabled(session.isGenerating || !modelSupportsThinking)
+                        .help(modelSupportsThinking
+                            ? "Ask this local model to reason more deeply about the story; generation may take longer."
+                            : "Choose an installed reasoning-capable local model to enable this option.")
+                    Text("Automatic settings respect detected memory and the selected model's context limit.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .font(.system(size: 10, weight: .medium))
 
                 HStack(alignment: .bottom, spacing: 8) {
-                    TextField("Ask for a change to this clip…", text: $session.draft, axis: .vertical)
+                    TextField(inputPlaceholder, text: $session.draft, axis: .vertical)
                         .lineLimit(2...5)
                         .textFieldStyle(.plain)
-                        .disabled(store.selectedClip == nil || session.isGenerating)
+                        .disabled(!hasScopeContext || session.isGenerating)
                         .onSubmit(generatePlan)
                         .accessibilityLabel("Message the local AI assistant")
                         .accessibilityHint(inputHint)
                         .padding(.vertical, 7)
                         .padding(.leading, 9)
 
-                    Button(action: generatePlan) {
-                        if session.isGenerating {
-                            ProgressView().controlSize(.small)
-                        } else {
-                            Image(systemName: "arrow.up.circle.fill")
-                                .font(.system(size: 23))
-                                .foregroundStyle(canGenerate ? Color.accentColor : Color.secondary.opacity(0.58))
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(!canGenerate)
-                    .help(inputHint)
-                    .accessibilityLabel("Send message")
-                    .padding(.trailing, 6)
-                    .padding(.bottom, 5)
+                    assistantSendButton
                 }
-                .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
+                .background {
+                    RoundedRectangle(cornerRadius: 9)
+                        .fill(Color(nsColor: .controlBackgroundColor).opacity(0.68))
+                }
                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary, lineWidth: 1))
 
-                HStack(alignment: .top, spacing: 5) {
-                    Image(systemName: "lock.shield")
-                    Text(session.status)
-                        .lineLimit(3)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                }
-                .font(.system(size: 9))
-                .foregroundStyle(statusTone)
+                assistantStatusLine
             }
             .padding(10)
         }
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.48))
+        .task { await refreshModels() }
+        .onChange(of: session.selectedModel) { _, value in savedModel = value }
+        .onChange(of: session.selectedVisionModel) { _, value in savedVisionModel = value }
         .onChange(of: store.selectedClipID) { _, _ in
             session.plan = nil
             session.planRequest = nil
             session.planMessageID = nil
         }
         .onChange(of: store.project.id) { _, _ in
+            if session.projectGenerationTask != nil {
+                session.projectGenerationTask?.cancel()
+                session.projectGenerationTask = nil
+                session.projectGenerationID = nil
+                session.isGenerating = false
+            }
             session.draft = ""
             session.messages.removeAll()
             session.plan = nil
             session.planRequest = nil
             session.planMessageID = nil
+            session.projectPlan = nil
+            session.projectPlanRequest = nil
+            session.projectPlanMessageID = nil
+            session.projectPlanPreparedSource = nil
+            session.projectPlanOriginalSnapshotToken = nil
         }
     }
 
+    private var contextLabel: String {
+        if session.scope == .project {
+            let videos = store.project.mediaAssets.filter { $0.width > 0 && $0.height > 0 }.count
+            return "\(store.project.mediaAssets.count) sources · \(videos) video · \(store.project.captions.count) transcript cues"
+        }
+        return store.selectedClip.map { clipName($0) } ?? "Select a timeline clip"
+    }
+
+    private var hasScopeContext: Bool {
+        if session.scope == .project {
+            return !store.project.mediaAssets.isEmpty
+        }
+        return store.selectedClip != nil
+    }
+
+    private var inputPlaceholder: String {
+        session.scope == .project ? "Describe the documentary you want…" : "Ask for a change to this clip…"
+    }
+
     private var canGenerate: Bool {
-        store.selectedClip != nil
+        hasScopeContext
             && !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !session.selectedModel.isEmpty
             && !session.isGenerating
@@ -1178,10 +1338,16 @@ struct CreativeAssistantPanel: View {
 
     private var inputHint: String {
         if session.isGenerating { return "Wait for the current local plan to finish." }
-        if store.selectedClip == nil { return "Select a timeline clip before asking for an edit." }
+        if session.scope == .project && store.project.mediaAssets.isEmpty { return "Import the project's source footage first." }
+        if session.scope == .project && store.project.captions.isEmpty {
+            return "Framewise will prepare a local transcript from imported video using an already installed speech language."
+        }
+        if session.scope == .clip && store.selectedClip == nil { return "Select a timeline clip before asking for an edit." }
         if session.selectedModel.isEmpty { return "Refresh the installed Ollama models, then choose one." }
-        if session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "Enter a request for the selected clip." }
-        return "Create a local edit plan for the selected clip."
+        if session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return session.scope == .project ? "Write the creative brief for the complete project." : "Enter a request for the selected clip."
+        }
+        return session.scope == .project ? "Analyse local footage and transcript, then plan a reviewable project cut." : "Create a local edit plan for the selected clip."
     }
 
     private func clipName(_ clip: TimelineClip) -> String {
@@ -1225,6 +1391,81 @@ struct CreativeAssistantPanel: View {
         }
     }
 
+    @ViewBuilder
+    private var projectPlanReview: some View {
+        if let plan = session.projectPlan {
+            VStack(alignment: .leading, spacing: 6) {
+                Label("Review project edit", systemImage: "checklist")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                Text(plan.summary)
+                    .font(.system(size: 10, weight: .medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                if let planningWarnings = plan.planningWarnings {
+                    ForEach(Array(planningWarnings.enumerated()), id: \.offset) { _, warning in
+                        Label(warning, systemImage: "exclamationmark.triangle.fill")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(7)
+                            .background(.orange.opacity(0.10), in: RoundedRectangle(cornerRadius: 5))
+                    }
+                }
+                Text("Narrative: \(plan.orderedBeatIDs.count) transcript beats")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                if let title = plan.openingTitleText {
+                    Text("Opening title: \(title)")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+                ForEach(plan.brollPlacements) { placement in
+                    Text("• \(projectBrollDescription(placement))")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let gain = plan.dialogueGainDB {
+                    Text("Dialogue gain \(String(format: "%+.1f", gain)) dB; interview sound stays linked under B-roll.")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+                if let editorialReview = plan.editorialReview {
+                    DisclosureGroup("Editorial review") {
+                        ForEach(Array(editorialReview.strengths.enumerated()), id: \.offset) { _, note in
+                            Text("• Strength: \(note)")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                        ForEach(Array(editorialReview.risks.enumerated()), id: \.offset) { _, note in
+                            Text("• Check: \(note)")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.system(size: 9, weight: .medium))
+                }
+                HStack {
+                    Button("Apply Project Edit") { applyProjectPlan() }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(session.projectPlanRequest == nil)
+                        .help("Build the transcript-led multitrack edit as one undoable change; Save opens a new project location")
+                    Button("Discard") {
+                        session.projectPlan = nil
+                        session.projectPlanRequest = nil
+                        session.projectPlanMessageID = nil
+                        session.projectPlanPreparedSource = nil
+                        session.projectPlanOriginalSnapshotToken = nil
+                        session.status = "Project edit discarded."
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(7)
+            .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 7))
+        }
+    }
+
     private func reviewCard(for reviewedPlan: CreativeEditPlan) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             Label("Review \(reviewedPlan.operations.count) proposed edits", systemImage: "checklist")
@@ -1265,24 +1506,53 @@ struct CreativeAssistantPanel: View {
             let found = try await provider.availableModels()
             session.models = found
             if !found.contains(where: { $0.name == session.selectedModel }) {
-                session.selectedModel = found.first?.name ?? ""
+                session.selectedModel = found.first(where: { $0.name == savedModel })?.name
+                    ?? LocalAIModelMemoryPolicy.recommendedModel(from: found, hardware: .current)?.name
+                    ?? ""
             }
+            let safeVisionModels = LocalAIModelMemoryPolicy.visionModelsAvailableOnThisMac(
+                from: found,
+                hardware: .current,
+                contextTokens: 4_096
+            )
+            if !safeVisionModels.contains(where: { $0.name == session.selectedVisionModel }) {
+                session.selectedVisionModel = safeVisionModels.first(where: { $0.name == savedVisionModel })?.name ?? ""
+            }
+            await refreshModelCapabilities(for: session.selectedModel)
             session.status = found.isEmpty
                 ? "Ollama is running locally, but no installed models were returned."
-                : "\(found.count) local model\(found.count == 1 ? "" : "s") found. Nothing has been downloaded."
+                : "\(found.count) local model\(found.count == 1 ? "" : "s") found. Framewise recommends a size that leaves room for macOS and the edit."
         } catch {
             session.models = []
             session.selectedModel = ""
+            modelSupportsThinking = false
             session.status = "Ollama is not reachable on this Mac: \(error.localizedDescription)"
+        }
+    }
+
+    @MainActor
+    private func refreshModelCapabilities(for model: String) async {
+        guard !model.isEmpty else {
+            modelSupportsThinking = false
+            return
+        }
+        do {
+            let capabilities = try await provider.modelCapabilities(for: model)
+            modelSupportsThinking = capabilities.supportsThinking == true
+        } catch {
+            modelSupportsThinking = false
         }
     }
 
     @MainActor
     private func generatePlan() {
         let prompt = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !prompt.isEmpty,
-              let request = store.creativePlanRequest(for: prompt),
-              !session.selectedModel.isEmpty else { return }
+        guard !prompt.isEmpty, !session.selectedModel.isEmpty else { return }
+        if session.scope == .project {
+            generateProjectPlan(prompt)
+            return
+        }
+        guard let request = store.creativePlanRequest(for: prompt) else { return }
 
         session.messages.append(CreativeAssistantMessage(role: .user, text: prompt))
         session.draft = ""
@@ -1290,6 +1560,9 @@ struct CreativeAssistantPanel: View {
         session.plan = nil
         session.planRequest = nil
         session.planMessageID = nil
+        session.projectPlan = nil
+        session.projectPlanRequest = nil
+        session.projectPlanMessageID = nil
         session.status = "Planning with \(session.selectedModel) on this Mac…"
         Task {
             defer { session.isGenerating = false }
@@ -1326,6 +1599,298 @@ struct CreativeAssistantPanel: View {
     }
 
     @MainActor
+    private func generateProjectPlan(_ prompt: String) {
+        let sourceSnapshot = store.project
+        guard !sourceSnapshot.mediaAssets.isEmpty else { return }
+        session.messages.append(CreativeAssistantMessage(role: .user, text: prompt))
+        session.draft = ""
+        session.isGenerating = true
+        session.plan = nil
+        session.planRequest = nil
+        session.planMessageID = nil
+        session.projectPlan = nil
+        session.projectPlanRequest = nil
+        session.projectPlanMessageID = nil
+        session.projectPlanPreparedSource = nil
+        session.projectPlanOriginalSnapshotToken = nil
+        session.preparationProgress = 0
+        session.status = "Preparing the project-wide footage catalogue…"
+        let generationID = UUID()
+        session.projectGenerationID = generationID
+        session.projectGenerationTask = Task {
+            defer {
+                if session.projectGenerationID == generationID {
+                    session.isGenerating = false
+                    session.projectGenerationTask = nil
+                    session.projectGenerationID = nil
+                }
+            }
+            do {
+                let originalSnapshotToken = try ProjectEditorialContextBuilder.snapshotToken(for: sourceSnapshot)
+                var planningSource = sourceSnapshot
+                var preparationSummary = ""
+                var excludedEditorialAssetIDs = Set<UUID>()
+                if sourceSnapshot.captions.isEmpty {
+                    session.status = "Checking for an installed on-device speech language…"
+                    await store.refreshSpeechLanguages()
+                    guard let language = store.selectedSpeechLanguage else { throw ProjectEditorialPreparationError.noAvailableSpeechLanguage }
+                    guard language.isInstalled else { throw ProjectEditorialPreparationError.languageNotInstalled(language.identifier) }
+                    let preparation = try await ProjectEditorialMediaPreparer().prepare(
+                        sourceSnapshot,
+                        localeIdentifier: language.identifier
+                    ) { update in
+                        Task { @MainActor in
+                            guard session.projectGenerationID == generationID else { return }
+                            session.preparationProgress = update.fractionCompleted
+                            session.status = update.message
+                        }
+                    }
+                    planningSource = preparation.project
+                    excludedEditorialAssetIDs = preparation.redundantAssetIDs
+                    var preparationNotes = ["Prepared \(preparation.transcriptCueCount) timed dialogue cues from \(preparation.transcribedSources + preparation.cacheHits) source\(preparation.transcribedSources + preparation.cacheHits == 1 ? "" : "s")"]
+                    if preparation.cacheHits > 0 {
+                        preparationNotes.append("reused \(preparation.cacheHits) saved transcript\(preparation.cacheHits == 1 ? "" : "s")")
+                    }
+                    if preparation.skippedSources > 0 {
+                        preparationNotes.append("\(preparation.skippedSources) source\(preparation.skippedSources == 1 ? "" : "s") had no readable audio or could not be transcribed")
+                    }
+                    if preparation.redundantSources > 0 {
+                        preparationNotes.append("excluded \(preparation.redundantSources) near-duplicate transcript source\(preparation.redundantSources == 1 ? "" : "s")")
+                    }
+                    preparationSummary = " \(preparationNotes.joined(separator: "; "))."
+                    session.projectPlanPreparedSource = planningSource
+                    session.projectPlanOriginalSnapshotToken = originalSnapshotToken
+                } else {
+                    session.projectPlanPreparedSource = sourceSnapshot
+                    session.projectPlanOriginalSnapshotToken = originalSnapshotToken
+                }
+                try Task.checkCancellation()
+                let capabilities = (try? await provider.modelCapabilities(for: session.selectedModel)) ?? LocalAIModelCapabilities()
+                let options = LocalAIPlanningOptions(
+                    qualityPreset: qualityPreset,
+                    contextWindowOverride: contextWindowPreference > 0 ? contextWindowPreference : nil,
+                    inferenceTokenBudgetOverride: inferenceTokenBudgetPreference > 0 ? inferenceTokenBudgetPreference : nil,
+                    deepEditorialReasoningEnabled: deepEditorialReasoningEnabled
+                )
+                let budget = options.budget(hardware: .current, modelCapabilities: capabilities)
+                let primaryTrackID = planningSource.tracks.first(where: { $0.kind == .video })?.id
+                let primaryAssetIDs = Set(planningSource.clips.compactMap { clip -> UUID? in
+                    clip.trackID == primaryTrackID ? clip.assetID : nil
+                })
+                let primaryAssets = planningSource.mediaAssets.filter { primaryAssetIDs.contains($0.id) }
+                session.status = "Sampling the interview and \(budget.maximumFootageSegments) bounded footage windows on this Mac…"
+                var footageSegments = try await ProjectMediaVisionAnalyzer.analyzeEditorialSegments(
+                    planningSource.mediaAssets,
+                    projectFrameRate: planningSource.frameRate,
+                    excludingAssetIDs: primaryAssetIDs.union(excludedEditorialAssetIDs),
+                    maximumSegmentsPerAsset: 4,
+                    maximumTotalSegments: budget.maximumFootageSegments
+                )
+                var visualAnalysisSummary = ""
+                if !session.selectedVisionModel.isEmpty {
+                    let visionModel = session.selectedVisionModel
+                    let installedVisionModel = session.models.first {
+                        $0.name == visionModel && $0.supportsVision
+                    }
+                    if let installedVisionModel {
+                        let maximumReviews: Int
+                        switch qualityPreset {
+                        case .fast: maximumReviews = 2
+                        case .balanced: maximumReviews = 4
+                        case .maximumQuality: maximumReviews = 8
+                        }
+                        let candidates = ProjectMediaVisionAnalyzer.visualModelCandidates(
+                            from: footageSegments,
+                            maximumSegments: maximumReviews
+                        )
+                        let cache = ProjectVisualSuggestionCache()
+                        let assetsByID = Dictionary(uniqueKeysWithValues: planningSource.mediaAssets.map { ($0.id, $0) })
+                        var suggestions: [String: ProjectVisualSuggestion] = [:]
+                        var keysBySegmentID: [String: ProjectVisualSuggestionCacheKey] = [:]
+                        var cacheMisses: [ProjectEditorialFootageSegment] = []
+                        var unavailableCount = 0
+                        for segment in candidates {
+                            guard let asset = assetsByID[segment.context.assetID],
+                                  let key = try? ProjectVisualSuggestionCacheKey(
+                                    mediaURL: asset.url,
+                                    segmentID: segment.id,
+                                    sourceStartFrame: segment.sourceStartFrame,
+                                    durationFrames: segment.durationFrames,
+                                    modelName: visionModel
+                                  ) else {
+                                unavailableCount += 1
+                                continue
+                            }
+                            keysBySegmentID[segment.id] = key
+                            if let cached = cache.load(for: key) {
+                                suggestions[segment.id] = cached
+                            } else {
+                                cacheMisses.append(segment)
+                            }
+                        }
+                        if !cacheMisses.isEmpty {
+                            session.status = "Preparing short frame sequences for \(visionModel)…"
+                            do {
+                                let sequences = try await ProjectMediaVisionAnalyzer.keyframeSequencesJPEGs(
+                                    for: cacheMisses,
+                                    assets: assetsByID,
+                                    projectFrameRate: planningSource.frameRate,
+                                    maximumSegments: maximumReviews
+                                )
+                                let work = cacheMisses.compactMap { segment -> (ProjectEditorialFootageSegment, [Data])? in
+                                    guard let frames = sequences[segment.id], !frames.isEmpty else { return nil }
+                                    return (segment, frames)
+                                }
+                                unavailableCount += cacheMisses.count - work.count
+                                if !work.isEmpty, visionModel != session.selectedModel {
+                                    try? await provider.unloadModel(named: session.selectedModel)
+                                }
+                                let memoryAllowsVision = visionModel == session.selectedModel
+                                    || LocalAIModelMemoryPolicy.canLoadModel(
+                                        installedVisionModel,
+                                        on: .current,
+                                        contextTokens: 4_096
+                                    )
+                                if memoryAllowsVision {
+                                    for (index, item) in work.enumerated() {
+                                        try Task.checkCancellation()
+                                        session.status = "Reviewing local frames with \(visionModel) · \(index + 1) of \(work.count)…"
+                                        do {
+                                            let suggestion = try await provider.describeVisualSegment(
+                                                segmentID: item.0.id,
+                                                chronologicalFrames: item.1,
+                                                model: visionModel,
+                                                unloadAfterRequest: index == work.count - 1
+                                            )
+                                            guard let key = keysBySegmentID[item.0.id] else { continue }
+                                            try cache.store(suggestion, for: key)
+                                            suggestions[item.0.id] = suggestion
+                                        } catch is CancellationError {
+                                            throw CancellationError()
+                                        } catch {
+                                            unavailableCount += 1
+                                        }
+                                    }
+                                } else {
+                                    unavailableCount += work.count
+                                }
+                                try? await provider.unloadModel(named: visionModel)
+                            } catch is CancellationError {
+                                throw CancellationError()
+                            } catch {
+                                unavailableCount += cacheMisses.count
+                                try? await provider.unloadModel(named: visionModel)
+                            }
+                        }
+                        footageSegments = footageSegments.map { segment in
+                            guard let suggestion = suggestions[segment.id] else { return segment }
+                            var updated = segment
+                            updated.context.visualSuggestion = suggestion
+                            return updated
+                        }
+                        visualAnalysisSummary = " Optional local visual review: \(suggestions.count) of \(candidates.count) bounded shots have cached or new, unverified descriptions from \(visionModel)."
+                        if unavailableCount > 0 {
+                            let unavailableLabel = unavailableCount == 1 ? "shot was" : "shots were"
+                            visualAnalysisSummary += " \(unavailableCount) \(unavailableLabel) unavailable; Apple Vision labels remain the only automatic relevance evidence."
+                        }
+                    } else {
+                        visualAnalysisSummary = " The selected visual model is no longer installed with vision support; Apple Vision labels were retained."
+                    }
+                }
+                let interviewProfiles = try await ProjectMediaVisionAnalyzer.analyze(primaryAssets)
+                let visualProfiles = interviewProfiles + ProjectMediaVisionAnalyzer.visualProfiles(from: footageSegments)
+                let request = try ProjectEditorialContextBuilder.request(
+                    for: prompt,
+                    in: planningSource,
+                    visualProfiles: visualProfiles,
+                    footageSegments: footageSegments,
+                    maximumFootageSegments: budget.maximumFootageSegments
+                )
+                guard !request.beats.isEmpty else { throw ProjectEditorialPlanError.missingTranscript }
+                var segmentImages: [String: Data] = [:]
+                if capabilities.supportsVision == true {
+                    let candidates = ProjectMediaVisionAnalyzer.visualReviewCandidates(
+                        from: footageSegments,
+                        beats: request.beats,
+                        creativeBrief: prompt,
+                        maximumImages: budget.maximumVisionImages
+                    )
+                    session.status = "Preparing \(candidates.count) local visual checks for \(session.selectedModel)…"
+                    segmentImages = try await ProjectMediaVisionAnalyzer.keyframeJPEGs(
+                        for: candidates,
+                        assets: Dictionary(uniqueKeysWithValues: planningSource.mediaAssets.map { ($0.id, $0) }),
+                        projectFrameRate: planningSource.frameRate,
+                        maximumImages: budget.maximumVisionImages
+                    )
+                }
+                session.status = "Building narrative and finishing plans with \(session.selectedModel)…"
+                let generated = try await provider.generateProjectPlan(
+                    for: request,
+                    model: session.selectedModel,
+                    options: options,
+                    modelCapabilities: capabilities,
+                    segmentImages: segmentImages
+                )
+                guard try ProjectEditorialContextBuilder.snapshotToken(for: store.project) == originalSnapshotToken else {
+                    throw ProjectEditorialPlanError.staleProject
+                }
+                _ = try ProjectEditorialPlanCompiler.compile(generated, for: request, in: planningSource)
+                try Task.checkCancellation()
+                session.projectPlan = generated
+                session.projectPlanRequest = request
+                session.projectPlanMessageID = UUID()
+                let sampled = visualProfiles.reduce(0) { $0 + $1.sampledFrameCount }
+                session.messages.append(CreativeAssistantMessage(
+                    id: session.projectPlanMessageID!,
+                    role: .assistant,
+                    text: "I reviewed \(request.assets.count) source items, sampled \(sampled) local frames and prepared a catalog of \(request.segments.count) bounded footage windows. The edit plan selects story beats and segment IDs; Framewise handles exact trimming, tracks and timing. Review the choices before applying.\(preparationSummary)\(visualAnalysisSummary)"
+                ))
+                session.status = "Validated against the current project. Apply creates one undoable edit and leaves the source file untouched."
+            } catch is CancellationError {
+                guard session.projectGenerationID == generationID else { return }
+                session.projectPlan = nil
+                session.projectPlanRequest = nil
+                session.projectPlanPreparedSource = nil
+                session.projectPlanOriginalSnapshotToken = nil
+                session.messages.append(CreativeAssistantMessage(role: .assistant, text: "I stopped local project preparation. No edit was applied."))
+                session.status = "Project preparation cancelled."
+            } catch {
+                guard session.projectGenerationID == generationID else { return }
+                if Task.isCancelled {
+                    session.projectPlan = nil
+                    session.projectPlanRequest = nil
+                    session.projectPlanPreparedSource = nil
+                    session.projectPlanOriginalSnapshotToken = nil
+                    session.messages.append(CreativeAssistantMessage(role: .assistant, text: "I stopped local project preparation. No edit was applied."))
+                    session.status = "Project preparation cancelled."
+                    return
+                }
+                session.messages.append(CreativeAssistantMessage(
+                    role: .assistant,
+                    text: "I couldn't prepare a project edit: \(error.localizedDescription)"
+                ))
+                session.status = "Project plan could not be used: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    @MainActor
+    private func cancelProjectGeneration() {
+        guard session.scope == .project, session.isGenerating else { return }
+        session.status = "Stopping local project preparation…"
+        session.projectGenerationTask?.cancel()
+    }
+
+    @MainActor
+    private func sendOrCancel() {
+        if session.isGenerating {
+            cancelProjectGeneration()
+        } else {
+            generatePlan()
+        }
+    }
+
+    @MainActor
     private func applyPlan() {
         guard let plan = session.plan, let planRequest = session.planRequest else { return }
         do {
@@ -1343,9 +1908,44 @@ struct CreativeAssistantPanel: View {
         }
     }
 
+    @MainActor
+    private func applyProjectPlan() {
+        guard let plan = session.projectPlan, let request = session.projectPlanRequest,
+              let preparedSource = session.projectPlanPreparedSource,
+              let originalToken = session.projectPlanOriginalSnapshotToken else { return }
+        do {
+            try store.applyProjectEditorialPlan(
+                plan, from: request, preparedSourceProject: preparedSource,
+                expectedCurrentProjectToken: originalToken
+            )
+            session.projectPlan = nil
+            session.projectPlanRequest = nil
+            session.projectPlanMessageID = nil
+            session.projectPlanPreparedSource = nil
+            session.projectPlanOriginalSnapshotToken = nil
+            session.messages.append(CreativeAssistantMessage(
+                role: .assistant,
+                text: "Built the project timeline as one undoable edit. Save writes this AI cut to a new project file, leaving your source project intact."
+            ))
+            session.status = "Project edit applied. Save As to keep the source project unchanged."
+        } catch {
+            session.status = "Project plan could not be applied: \(error.localizedDescription)"
+        }
+    }
+
     private func modelLabel(_ model: LocalAIModel) -> String {
         guard model.sizeBytes > 0 else { return model.name }
         return "\(model.name) · \(ByteCountFormatter.string(fromByteCount: model.sizeBytes, countStyle: .file))"
+    }
+
+    private func projectBrollDescription(_ placement: ProjectBrollPlacement) -> String {
+        guard let segment = session.projectPlanRequest?.segments.first(where: { $0.id == placement.segmentID }) else {
+            return "Unknown footage segment · \(placement.rationale)"
+        }
+        let suggestion = segment.visualSuggestion.map {
+            " · Unverified local visual suggestion from \($0.modelName): \($0.summary)"
+        } ?? ""
+        return "\(segment.sourceName) · \(segment.semanticDescription)\(suggestion) · \(placement.rationale)"
     }
 
     private func operationDescription(_ operation: CreativeEditOperation) -> String {

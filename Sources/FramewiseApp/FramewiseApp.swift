@@ -4,6 +4,11 @@ import UniformTypeIdentifiers
 @main
 struct FramewiseApp: App {
     @State private var store = EditorStore()
+    @State private var library = RecentProjectsLibrary()
+    @State private var showFirstRunSetup = false
+    @AppStorage("Framewise.Setup.completed") private var completedFirstRunSetup = false
+    @AppStorage("Framewise.OpenLastProject") private var openLastProject = false
+    @State private var checkedStartupRestore = false
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("Framewise.Workspace.showMediaBrowser") private var showMediaBrowser = true
     @AppStorage("Framewise.Workspace.rightPanel") private var rightPanelRawValue = WorkspaceRightPanel.inspector.rawValue
@@ -11,9 +16,37 @@ struct FramewiseApp: App {
 
     var body: some Scene {
         WindowGroup {
-            EditorWorkspace(store: store)
-                .frame(minWidth: 1_280, minHeight: 760)
+            Group {
+                if store.isInWorkspace {
+                    EditorWorkspace(store: store)
+                } else {
+                    ProjectLibraryView(store: store, library: library)
+                }
+            }
+                .frame(minWidth: store.isInWorkspace ? 1_280 : 1_000, minHeight: store.isInWorkspace ? 760 : 680)
                 .preferredColorScheme(.dark)
+                .sheet(isPresented: $showFirstRunSetup) {
+                    FirstRunSetupView(library: library) {
+                        completedFirstRunSetup = true
+                        showFirstRunSetup = false
+                    }
+                }
+                .onAppear {
+                    guard !checkedStartupRestore else { return }
+                    checkedStartupRestore = true
+                    if completedFirstRunSetup && openLastProject,
+                       let recent = library.projects.first {
+                        store.openProject(at: recent.url)
+                    } else if !completedFirstRunSetup && !store.isInWorkspace {
+                        showFirstRunSetup = true
+                    }
+                }
+                .onChange(of: store.projectURL) { _, url in
+                    if let url { library.record(url) }
+                }
+                .onOpenURL { url in
+                    store.openProject(at: url)
+                }
                 .onChange(of: scenePhase) { _, phase in
                     if phase != .active { store.writeRecoveryCheckpoint() }
                 }
@@ -23,6 +56,8 @@ struct FramewiseApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("New Project") { store.newProject() }
                     .keyboardShortcut("n", modifiers: .command)
+                Button("Close Project to Library") { store.closeProjectToLibrary() }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
                 Button("Open Project…") { openProject() }
                     .keyboardShortcut("o", modifiers: .command)
             }
@@ -106,11 +141,19 @@ struct FramewiseApp: App {
     }
 
     private func saveProject() {
-        if store.projectURL != nil { store.saveProject(); return }
+        if store.projectURL != nil {
+            store.saveProject()
+            if let url = store.projectURL { library.record(url) }
+            return
+        }
         let panel = NSSavePanel()
         panel.nameFieldStringValue = store.project.name
         panel.allowedContentTypes = [.framewiseProject]
-        if panel.runModal() == .OK, let url = panel.url { store.saveProject(to: url) }
+        panel.directoryURL = library.defaultProjectFolderURL
+        if panel.runModal() == .OK, let url = panel.url {
+            store.saveProject(to: url)
+            library.record(url)
+        }
     }
 
     private func exportFCPXML() {
@@ -119,6 +162,7 @@ struct FramewiseApp: App {
         panel.nameFieldStringValue = "\(store.project.name).fcpxml"
         panel.allowedContentTypes = [UTType(filenameExtension: "fcpxml") ?? .xml]
         panel.message = "Create an editable timeline XML and a separate SRT when captions are present. Source media stays in place."
+        panel.directoryURL = library.defaultProjectFolderURL
         if panel.runModal() == .OK, let url = panel.url { store.exportFCPXML(to: url) }
     }
 }
