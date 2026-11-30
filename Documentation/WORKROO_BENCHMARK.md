@@ -1,5 +1,124 @@
 # Workroo autonomous edit benchmark — 1 December 2026
 
+## Qwen3.5 4B phone/computer grounding follow-up — 1 December 2026
+
+This follow-up reran the current Qwen3.5 4B planner after separating specific phone, computer, and tablet grounding concepts. It reused the 12-file cached transcript (366 cues, 81 passages), the same 33 sparse visual candidates, brief, deterministic compiler, validators, and export path. The first outline prompt SHA remained `6c8b83be9b02d72f9210be19757b403bffaf6ec0943b2d299d28b79681fb5b44`. The requested context changed from 9,216 tokens in the earlier 4B run to 12,288 here, so this is not a clean A/B test of the grounding change. No images were sent and no footage was retranscribed.
+
+| Measure | Result |
+| --- | ---: |
+| `/api/chat` requests | 6 |
+| Targeted correction calls | 1 narrative; no finishing correction |
+| Sum of measured chat durations | 86.22 s |
+| Model planning stage | 86.44 s |
+| Preparation | 12/12 transcript-cache hits; 0.03 s |
+| Selected interview passages / compiled clips | 21 / 46 |
+| Rendered cutaways | 4 |
+| Timeline / rendered duration | 150.00 s / 150.00 s |
+| Raw import through finished export | 141.17 s, including a 54.33 s render |
+| Sampled runner RSS peak / lowest sampled system-free estimate | 4.92 GiB / 22% |
+| Export | 3840×2160 H.264 25 fps; stereo AAC 48 kHz; 435,451,581 bytes |
+| Full FFmpeg decode | Passed |
+
+Memory is based on 141 one-second samples, not an OS-recorded high-water mark. The output is technically valid and meets the requested runtime, but **fails editorial review**. The first selected beat is the generic line “There's basically the examples of that people are quite interested in know what's going on in their car,” not the requested brake-pad misunderstanding. The final beat is the opening question “So yes, just tell about tell about your business,” not a natural conclusion. Captions inherit clear automatic-transcript errors, including “better forbid of understanding.”
+
+Four overlays reached the render, so compilation and export did not drop them. Frame review found generic vehicle, garage, and wheel/tire pictures: the wheel shot under “she said not to touch the vehicle” does not establish the brake-pad incident, and the garage shot does not depict remote business management. The earlier specific phone-versus-computer mismatch was not repeated in this selected overlay set. A regression now verifies that a computer-only segment is excluded for phone-specific dialogue while phone and computer dialogue still accept their matching device evidence. This narrows one false-grounding path; it did not improve the story enough to pass.
+
+The final saved clip sequence follows the plan's selected narrative order; the compiler did not reorder the first beat. The opening mismatch is present in the planner's own selection, not caused by deterministic compilation. This run also fails to establish whether the remaining quality limit is primarily model reasoning, automatic transcript quality, or weak sparse visual evidence. The previous GPT reasoning control was narratively better but still began mid-thought; Qwen2 7B and Gemma4 12B also failed the brief. The current evidence supports both a model-reasoning limit and unresolved input-quality problems, not another prompt-only fix.
+
+Artifacts: `build/FramewiseWorkrooQwen35_4BPhoneGroundingVerified.frameproj`, `.mov`, `.srt`, `...Run.log`, `...Requests.jsonl`, `...Memory1s.jsonl`, `...InputManifest.json`, and the inspected `...Opening.png`, `...Broll1.png`–`...Broll4.png`, and `...Ending.png`.
+
+## Matched Qwen3.5 4B planner run — 1 December 2026
+
+This used the installed `qwen3.5:4b-q4_K_M` as the text planner through the same deterministic project planner/compiler/export harness. It held the brief, cached transcript, 81 complete passages, 33 visual candidates, sparse Apple Vision labels, segment IDs, and validators constant. The initial outline request has the same SHA-256 (`6c8b83be9b02d72f9210be19757b403bffaf6ec0943b2d299d28b79681fb5b44`) as both matched Qwen2 7B and Gemma4 12B runs. The model supports vision, but no images were sent. All 366 timed transcript cues came from 12/12 local cache hits; no source was retranscribed.
+
+| Measure | Result |
+| --- | ---: |
+| `/api/chat` planning/review requests | 6 |
+| Targeted corrections | 2: one narrative, one finishing |
+| Sum of measured chat-call durations | 97.02 s |
+| Model-planning stage | 97.28 s |
+| Compiled timeline | 141.08 s; 30 interview passages, 4 V2 cutaways |
+| Import to finished export | 150.07 s (2:30.07) |
+| Export render | 52.24 s |
+| Sampled `llama-server` RSS peak / minimum sampled system-free estimate | 4.53 GiB / 15% |
+| Export | 3840×2160 H.264, 25 fps, stereo AAC 48 kHz; 409 MB |
+| Complete FFmpeg decode | Passed |
+
+This was substantially quicker and left more sampled memory headroom than the Qwen2 7B and Gemma4 12B comparison; it also reduces the prior 17-chat benchmark to six planning/review calls. That is a performance result, not an editorial pass.
+
+**Rendered editorial result: failure.** The opening is a generic trust/transparency setup instead of the requested brake-pad misunderstanding. The independent reviewer correctly flagged the opening as off-brief, but its targeted correction put the generic “No worries” reply first; the final reviewer then called that closing line contextless. The story still jumps between themes and ends without the requested trust/good-mechanic resolution. The export contact sheet shows damaged captions, including “pregnancy” and “you’re assassinated. Thanks for all harm work.”
+
+Four cutaways are present in the rendered timeline, confirming that the compiler/render path preserved them. Exact overlay frames were inspected: the first shows a person by a computer, not holding the phone described by the model; a broad garage view is used for both interest in cars and remote work; and a rear car view is used for “valet photos” without showing any photographs. These are mixed or weak matches, not reliable evidence of the stated actions. This repeats the shared planner/visual-grounding failure at lower memory cost.
+
+Against the InVideo reference, Framewise has the correct target duration and visible overlays but still misses the incident-led opening, trustworthy captions, shot-to-dialogue relevance, and narrative close. The 4B model is a useful speed and memory candidate for further assisted-edit testing, but the current evidence does not justify presenting it as a reliable one-brief documentary editor on 16 GB hardware.
+
+Artifacts: `build/FramewiseWorkrooQwen35_4BPlanner.frameproj`, `build/FramewiseWorkrooQwen35_4BPlanner.mov`, `build/FramewiseWorkrooQwen35_4BPlannerContactSheet.png`, `build/FramewiseWorkrooQwen35_4BPlannerBrollReview.png`, `build/FramewiseWorkrooQwen35_4BPlannerRun.log`, `build/FramewiseWorkrooQwen35_4BPlannerRequests.jsonl`, and `build/FramewiseWorkrooQwen35_4BPlannerMemory1s.jsonl`.
+
+## VLM-enriched Gemma4 planning diagnostic — 1 December 2026
+
+This was a one-variable input-quality experiment after the matched planner run. It kept the Gemma4 12B QAT planner, brief, cached transcript, 81 sentence-aware passages, candidate IDs, deterministic compiler, validators and render path. Only the 33 sparse visual labels were replaced with structured descriptions generated by the installed Qwen3.5 4B VLM from three locally sampled frames per segment. The planner remained text-only; no raw frame, audio, or source path was sent to it. The transcript cache supplied all 12 source files, so this run did not retranscribe footage.
+
+| Measure | Result |
+| --- | ---: |
+| Qwen3.5 visual-description requests | 33 |
+| VLM description stage | 186.66 s (178.88 s summed request time) |
+| Gemma4 planner requests | 5 `/api/chat` |
+| Gemma4 planner time | 261.62 s |
+| Total planner + VLM chat requests | 38 |
+| Import to completed export | 505.30 s (8:25.30) |
+| Render time | 56.43 s |
+| Timeline / selected transcript passages | 150.00 s / 20 |
+| V2 cutaways / linked timeline clips | 8 / 48 |
+| Sampled peak Ollama RSS / lowest sampled system-free estimate | 5.98 GiB / 3% |
+| Export | 3840×2160 H.264, 25 fps, stereo AAC 48 kHz; 415 MiB |
+| Full FFmpeg decode | Passed |
+
+The 408 one-second memory samples are in `build/FramewiseWorkrooGemma4VLMDescriptionsMemory1s.jsonl`. This is sampled RSS and a sampled system estimate, not a kernel-recorded unified-memory high-water mark. Qwen was unloaded before Gemma loaded, but the combined run still left very little observed system headroom on the 16 GB machine. The timing includes full raw import/export orchestration; the VLM and planner request sums do not account for every part of that wall time.
+
+**Rendered editorial result: failure.** The cut begins with a generic transparency passage rather than the requested incident, jumps between customer visibility and remote-work topics, and ends on the remote-work option instead of the requested trust/good-mechanic conclusion. The final reviewer again described these problems, yet the candidate still compiled and exported. Captions retain unverified ASR corruption, including “a better forbid of understanding.”
+
+The descriptions did not provide dependable visual grounding. One described S019 as a person holding a phone while working on a tire; the rendered sample shows a person near a wheel with no phone visible. Other descriptions asserted camera motion from mostly static samples and added specific details that the frames do not establish. Model-provided confidence values were not calibrated evidence. The eight V2 clips were present in the project and render, so the compiler did not drop them; the problem was selection and unsupported visual interpretation.
+
+**Conclusion:** richer generated text alone did not improve the narrative or make cutaways trustworthy. It cost 33 additional visual calls and raised combined runtime to 8:25 while consuming nearly all measured memory headroom. Do not use this VLM output as verified footage truth or recommend Gemma4 12B as the default 16 GB planner on the strength of this run. The next diagnostic should test whether a single existing vision-capable planner can select from a small, bounded set of actual sampled frames, and separately enforce a targeted repair when the final reviewer identifies a missing required opening or ending. Measure calls, time, memory, and the rendered result before changing the broader architecture.
+
+Artifacts: `build/FramewiseWorkrooGemma4VLMDescriptions.frameproj`, `build/FramewiseWorkrooGemma4VLMDescriptions.mov`, `build/FramewiseWorkrooGemma4VLMDescriptionsBrollReview.png`, `build/FramewiseWorkrooGemma4VLMDescriptionsTimelineReview.png`, `build/FramewiseWorkrooGemma4VLMDescriptionsRun.log`, `build/FramewiseWorkrooGemma4VLMDescriptionsMemory1s.jsonl`, and `build/FramewiseWorkrooQwen35AllSegmentDescriptions.json`.
+
+## Controlled matched Qwen2 / Gemma4 planner benchmark — 1 December 2026
+
+This comparison used the same production planner/compiler/export path after rebuilding the current FramewiseCore. Both runs independently imported the same 12 Workroo sources, reused all 366 cached Apple SpeechAnalyzer cues (12/12 cache hits; zero retranscriptions), and built 81 transcript passages plus the same 33 sampled visual windows. The creative brief, durations, metadata, sparse visual labels, transcript wording, constraints, and model-facing B001 / S001–S033 candidate IDs were held constant. The raw diagnostic JSON contains fresh per-import asset UUIDs; after replacing only those 33 private UUIDs with stable S001–S033 labels, the manifests were byte-equivalent in content and had normalized SHA-256 15eb4a7cf3ff482198d17c2ef9fd9703426cea7b56ddebb07c19962788c5aa19. The first narrative request and schema hashes were also identical. Later requests naturally differ because each model is given its own prior answer for review/correction. Neither planner received frames, audio, or source paths. Both used strict model-ID validation and the deterministic timeline compiler; no plan or user project was edited by hand.
+
+| Measure | Existing Qwen2 7B | New Gemma4 12B QAT |
+| --- | ---: | ---: |
+| /api/chat inference requests | 6 | 6 |
+| Targeted narrative corrections | 1 | 2 |
+| Planner time | 140.75 s | 247.40 s |
+| Preparation / cache | 0.02 s / 12 hits | 0.02 s / 12 hits |
+| Render time | 54.77 s | 55.49 s |
+| Raw import to completed export | 195.85 s | 303.54 s |
+| Selected interview passages / linked V1+A1 clips | 22 / 22 pairs | 30 / 30 pairs |
+| Timeline duration | 150.00 s | 148.92 s |
+| V2 cutaways / opening title / burned-in captions | 6 / 0 / 85 | 6 / 1 / 89 |
+| Sampled Ollama runner RSS peak | 5.01 GiB | 8.11 GiB |
+| Lowest sampled system free-memory estimate | 19% | 10% |
+| Export | 3840×2160 H.264 25 fps; stereo AAC 48 kHz; 435 MB | 3840×2160 H.264 25 fps; stereo AAC 48 kHz; 432 MB |
+| Complete FFmpeg decode | Passed, 8.52 s | Passed, 8.52 s |
+
+Memory is a one-second sample of the Ollama runner and macOS free-memory estimate, not an OS high-water mark. Gemma4 fit the 16 GB Mac baseline, but used 3.10 GiB more sampled runner RSS and left only 10% sampled free memory. It took 108 seconds longer end-to-end, needed one more targeted correction, and did not produce an acceptable documentary. The older 17-call benchmark is reduced to six actual chat requests for each current planner, but neither model passed the editorial acceptance criteria.
+
+**Rendered editorial review:** the Qwen2 export starts on a lifted red pickup while the interview says “I want you to come and have a look … even she said not to touch the vehicle.” That is an unrelated vehicle and creates the exact specific-incident implication the brief prohibited. The opening omits the earlier brake-pad/reaction passage; the ending instead uses an unrelated early-workflow passage. It has no opening title. Gemma4 adds a clean “The Future of Local Workshops” title, but starts with a fragmented “And at the same time … chased the one who has started …” statement, omits the requested incident setup, and does not end on the good-mechanic theme. Its own final review explicitly flags the missing opening, non-sequential fragments, and weak closing, yet the pipeline still compiles and exports the plan. This shows the current post-plan review is advisory rather than an acceptance gate.
+
+Both six-cutaway exports contain the same red pickup / wheel shot under the “don't touch the vehicle” passage, falsely suggesting it depicts that customer or repair. Both also put a desktop-computer shot under dialogue about using a phone; other overlays offer general workshop context but do not consistently match their spoken lines. All six placements were present in V2 and visible in export, so this is a model-evidence/semantic-grounding problem, not B-roll being lost in compilation. Interview V1 and A1 each cover the complete timeline with no clip-placement gaps in both projects. Burned-in captions are visible, but they inherit obvious source ASR errors (for example, “And you're assassinated. Thanks for all harm work.” in the Qwen2 selection). Caption accuracy cannot be scored without a human-verified transcript; no word-error score is claimed.
+
+Both durations meet the 120–180 s request. The previous InVideo reference runs 145.72 s, opens on repair footage with a title, and has broader, more polished cutaway and caption treatment. Gemma4 is closer in runtime and title treatment, but neither Framewise export matches the InVideo narrative opening, relevance, or finish. This is a visual/editorial review, not a blinded audience score.
+
+### Separate Qwen3.5 4B visual-detail probe
+
+On the same S002 / C0035.MP4 sequence of three 512 px frames, Qwen3.5 4B returned a valid production-schema description in one /api/chat call: 10.07 s, 634 prompt / 174 generated tokens, 2,048 context, and a 384-token ceiling. Sampled runner RSS peaked at 3.30 GiB; sampled free memory reached 21%. It correctly identified a workshop, van, cars and equipment, but also asserted a high-confidence rightward pan even though the three sampled frames are nearly static and show only a small positional shift. This is promising as a low-cost source of richer object/scene descriptions, not evidence of reliable action or camera-motion interpretation. It was not fed into either planner run, so it cannot explain their matching B-roll errors.
+
+**Result and next experiment:** parameter count alone did not fix story construction; Gemma4 chose more passages and added a title but took longer, used substantially more memory, needed more corrections, and missed the central brief requirement. The shared cached transcript contains a potentially usable but garbled incident passage, and both plans ignored the safest actual opening candidate. Sparse generic labels also failed to distinguish a general wheel/vehicle shot from footage of the specific incident. Do not download another model or rewrite the planner prompt now. The next controlled run should keep one planner, transcript, candidate IDs, brief, and compiler fixed while changing only the segment descriptions to locally verified VLM observations. A second pass should treat an explicit final-review finding of “missing required opening” as a rejection/targeted repair before export; measure its cost and whether it actually fixes the render. Validate the critical incident sentence against source audio before claiming accurate captions.
+
+Artifacts: build/FramewiseWorkrooMatchedQwen2.{frameproj,mov,srt} and build/FramewiseWorkrooMatchedGemma4.{frameproj,mov,srt}; matching *Run.log, *Requests.jsonl, *Memory1s.jsonl, and *InputManifest.json; *Contact.png and *Broll1.png–*Broll6.png visual review sheets; complete decode logs *Decode.log; and build/FramewiseQwen35VLMVisualDetailRun.log plus its request/memory samples. The source media and original project remained unchanged.
+
 ## Quality-preset passage budget correction — 1 December 2026
 
 The project's 1,024-cue context limit is followed by a separate model/preset `maximumBeats` limit (36 passages for Fast, 96 for Balanced, 180 for Maximum Quality). Previously, passages beyond that second limit were sampled out silently, and a brief-matched opening or ending could be removed before anchor validation saw it. The current Workroo Balanced diagnostic has 92 passages, so it is below the 96-passage budget; this was not the cause of the existing failed benchmark.
@@ -317,10 +436,10 @@ The five-second sampler collected 105 usable observations. The Ollama runner rea
 
 ## Render verification
 
-- Disposable render: `build/FramewiseWorkrooReviewerReplacementGrouped.mov`
+- The disposable 143.32-second render was reviewed and fully decoded when produced; its 416 MB movie file was removed on 1 December 2026 to recover disk space.
 - Project: `build/FramewiseWorkrooReviewerReplacementGrouped.frameproj`
 - Contact sheet: `build/FramewiseWorkrooReviewerReplacementGroupedContactSheet.jpg`
-- The 143.32-second file is H.264, 3840×2160 at 25 fps, with stereo 48 kHz AAC. FFmpeg decoded all 3,583 video frames and the audio stream without errors.
+- The saved render was H.264, 3840×2160 at 25 fps, with stereo 48 kHz AAC. FFmpeg decoded all 3,583 video frames and the audio stream without errors before cleanup; project, contact sheet, and review measurements remain.
 - The compiled project contains 42 linked V1/A1 interview sections, 84 caption cues, zero B-roll placements, and no title. Audio clips cover the selected timeline continuously. Measured output loudness was −17.04 dBFS RMS and −0.49 dBFS peak; this does not substitute for listening to cut seams.
 - Source media and the source project were not modified. The candidate was saved only under `build/`.
 

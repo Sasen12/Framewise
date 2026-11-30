@@ -226,6 +226,12 @@ public enum ProjectBrollGrounding {
         ["brake", "pad"],
         ["engine"],
         ["wheel", "tire", "tyre", "rim"],
+        // Keep concrete device types distinct. A computer shot is not evidence
+        // for dialogue that specifically says a customer used a phone; the
+        // broad electronics family below is suitable only for generic language.
+        ["phone", "smartphone", "mobilephone"],
+        ["computer", "laptop", "desktop", "monitor", "computermonitor", "workstation"],
+        ["tablet", "ipad"],
         ["software", "website", "email", "message", "digital", "app", "platform"],
         ["invoice", "report", "record", "history", "receipt", "ledger", "logbook"]
     ]

@@ -13,6 +13,7 @@ final class LocalAISetupController {
     private(set) var isWorking = false
     private(set) var status = "Local AI is optional. Manual editing works without it."
     private(set) var progress: Double?
+    private(set) var availableDiskBytes: Int64?
     var selectedRecommendationID = ""
     private(set) var ollamaAvailable = false
     var errorMessage: String?
@@ -22,12 +23,24 @@ final class LocalAISetupController {
     var selectedRecommendation: LocalAIModelRecommendation? {
         recommendations.first(where: { $0.id == selectedRecommendationID }) ?? recommendations.first
     }
+    var availableDiskLabel: String {
+        guard let availableDiskBytes else { return "Unavailable" }
+        return ByteCountFormatter.string(fromByteCount: availableDiskBytes, countStyle: .file)
+    }
+
+    func hasEnoughDiskSpace(for recommendation: LocalAIModelRecommendation) -> Bool {
+        // An already-running Ollama service can use a custom model volume that
+        // Framewise cannot discover through Ollama's local API.
+        guard !ollamaAvailable, let availableDiskBytes else { return true }
+        return LocalAIStoragePolicy.hasRequiredFreeSpace(availableDiskBytes, for: recommendation)
+    }
 
     init() {
         selectedRecommendationID = LocalAIModelMemoryPolicy.recommendedDownload(for: .current)?.id ?? ""
     }
 
     func refresh() async {
+        refreshDiskSpace()
         do {
             models = try await provider.availableModels()
             ollamaAvailable = true
@@ -41,6 +54,16 @@ final class LocalAISetupController {
     }
 
     func setUp(_ recommendation: LocalAIModelRecommendation) async {
+        refreshDiskSpace()
+        if !ollamaAvailable,
+           let availableDiskBytes,
+           !LocalAIStoragePolicy.hasRequiredFreeSpace(availableDiskBytes, for: recommendation) {
+            let required = recommendation.estimatedSetupSpaceLabel
+            errorMessage = "This setup needs about \(required) free on your system drive; \(availableDiskLabel) is available. Free some space or continue without local AI."
+            status = "Setup paused before downloading."
+            return
+        }
+
         isWorking = true
         progress = nil
         errorMessage = nil
@@ -73,6 +96,12 @@ final class LocalAISetupController {
 
     func reuseInstalledModel(_ name: String) {
         status = name.isEmpty ? "Local AI remains optional." : "\(name) is ready to use locally."
+    }
+
+    private func refreshDiskSpace() {
+        let home = FileManager.default.homeDirectoryForCurrentUser
+        let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        availableDiskBytes = values?.volumeAvailableCapacityForImportantUsage
     }
 }
 

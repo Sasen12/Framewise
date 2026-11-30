@@ -25,9 +25,9 @@
     "semantic_hash": "3c710e68c0ceab1232f639d471c97a40"
   },
   "Sources/FramewiseCore/CreativePlanning.swift": {
-    "mtime": 1796071033.2982635,
-    "ast_hash": "9fbb9f8fe70eaed8805212cf4684141c",
-    "semantic_hash": "9fbb9f8fe70eaed8805212cf4684141c"
+    "mtime": 1796075079.671626,
+    "ast_hash": "57247622bb3a357523d3c8508b6fdf96",
+    "semantic_hash": "57247622bb3a357523d3c8508b6fdf96"
   },
   "Sources/FramewiseCore/FCPXMLExporter.swift": {
     "mtime": 1795945259.099823,
@@ -105,9 +105,9 @@
     "semantic_hash": "462d6a9e228b7b38d93a3f354a34047a"
   },
   "Documentation/ARCHITECTURE.md": {
-    "mtime": 1796071062.895167,
-    "ast_hash": "b028118239131d0f29f0d6fe1285e6e5",
-    "semantic_hash": "b028118239131d0f29f0d6fe1285e6e5"
+    "mtime": 1796079231.640074,
+    "ast_hash": "fc4da0f9defefd3f059d080e380b71af",
+    "semantic_hash": "fc4da0f9defefd3f059d080e380b71af"
   },
   "README.md": {
     "mtime": 1795967321.7754266,
@@ -115,9 +115,9 @@
     "semantic_hash": "f9910456c0f76962ff16108c4a753f27"
   },
   "guide.md": {
-    "mtime": 1796072939.0982797,
-    "ast_hash": "2596d648d58ac18ecb34085ea85b2fe0",
-    "semantic_hash": "2596d648d58ac18ecb34085ea85b2fe0"
+    "mtime": 1796082475.9630587,
+    "ast_hash": "0be4a25cd0ed03aa1e33627a83396326",
+    "semantic_hash": "0be4a25cd0ed03aa1e33627a83396326"
   },
   "project.yml": {
     "mtime": 1795959122.7439382,
@@ -165,14 +165,14 @@
     "semantic_hash": "4d70181d3b4baada2da4572f1c2fba6b"
   },
   "Sources/FramewiseApp/FirstRunSetupView.swift": {
-    "mtime": 1795970074.852435,
-    "ast_hash": "c3c67b19639f0fdcd24d522f98a31217",
-    "semantic_hash": "c3c67b19639f0fdcd24d522f98a31217"
+    "mtime": 1796079683.4540193,
+    "ast_hash": "ea24aaeab84303efbeb1c153be1b83fc",
+    "semantic_hash": "ea24aaeab84303efbeb1c153be1b83fc"
   },
   "Sources/FramewiseApp/LocalAISetup.swift": {
-    "mtime": 1795970054.2069304,
-    "ast_hash": "a3d7fa0f0b3244042e942ca0cf2e3e94",
-    "semantic_hash": "a3d7fa0f0b3244042e942ca0cf2e3e94"
+    "mtime": 1796079231.6388078,
+    "ast_hash": "2828dab9edcc2785edaba1fc41358aa6",
+    "semantic_hash": "2828dab9edcc2785edaba1fc41358aa6"
   },
   "Sources/FramewiseApp/ProjectEditorialMediaPreparer.swift": {
     "mtime": 1796038210.162288,
@@ -190,14 +190,14 @@
     "semantic_hash": "9f9f37dae1b3c22e15b42f6d8af80db8"
   },
   "Sources/FramewiseCore/LocalAIConfiguration.swift": {
-    "mtime": 1796051652.974004,
-    "ast_hash": "e6e0bba452a8480c7ee36824fc93e76c",
-    "semantic_hash": "e6e0bba452a8480c7ee36824fc93e76c"
+    "mtime": 1796079683.454512,
+    "ast_hash": "482729402321aa6b1ea8da38dadd0f88",
+    "semantic_hash": "482729402321aa6b1ea8da38dadd0f88"
   },
   "Sources/FramewiseCore/ProjectEditorialPlanning.swift": {
-    "mtime": 1796070708.001794,
-    "ast_hash": "c97ada662758c89bb2c78ba33965dd0b",
-    "semantic_hash": "c97ada662758c89bb2c78ba33965dd0b"
+    "mtime": 1796080221.8364694,
+    "ast_hash": "55d1bafadc2f5b7f47a21d74b383f866",
+    "semantic_hash": "55d1bafadc2f5b7f47a21d74b383f866"
   },
   "Sources/FramewiseCore/ProjectMediaVisionAnalysis.swift": {
     "mtime": 1796071148.7850728,
@@ -215,9 +215,9 @@
     "semantic_hash": "d2a7600b8fb691f018a37cd52bac99bf"
   },
   "Tests/FramewiseCoreTests/ProjectEditorialPlanningTests.swift": {
-    "mtime": 1796071038.6988008,
-    "ast_hash": "ec0a9f92261f343c5a9b6833b26b322b",
-    "semantic_hash": "ec0a9f92261f343c5a9b6833b26b322b"
+    "mtime": 1796081011.8146815,
+    "ast_hash": "cbc3b867062033ebe51a8dce80eb522b",
+    "semantic_hash": "cbc3b867062033ebe51a8dce80eb522b"
   },
   "Tests/FramewiseCoreTests/TranscriptCacheTests.swift": {
     "mtime": 1796038239.302787,
@@ -230,9 +230,9 @@
     "semantic_hash": "827ea4b3fc802b1f9796810d27d7a95d"
   },
   "Documentation/WORKROO_BENCHMARK.md": {
-    "mtime": 1796071217.4733162,
-    "ast_hash": "1845ba3b98a1244627ab9ed450f23d01",
-    "semantic_hash": "1845ba3b98a1244627ab9ed450f23d01"
+    "mtime": 1796081578.199309,
+    "ast_hash": "0d0ed391152fd0ec9ea7280b8c2e1a61",
+    "semantic_hash": "0d0ed391152fd0ec9ea7280b8c2e1a61"
   },
   "Sources/FramewiseCore/ProjectMediaVisionObservationCache.swift": {
     "mtime": 1796045170.3161888,

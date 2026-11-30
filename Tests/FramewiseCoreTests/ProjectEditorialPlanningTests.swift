@@ -5,6 +5,20 @@ import Testing
 @Suite("Project-wide local editorial planning", .serialized)
 struct ProjectEditorialPlanningTests {
     @Test
+    func firstRunModelSetupEstimateIncludesStorageHeadroom() {
+        let model = LocalAIModelRecommendation(
+            name: "qwen3.5:4b",
+            sizeBytes: 4_000_000_000,
+            minimumMemoryBytes: 16_000_000_000,
+            description: "Compact local model."
+        )
+
+        #expect(LocalAIStoragePolicy.requiredFreeSpaceBytes(for: model) == 7_000_000_000)
+        #expect(LocalAIStoragePolicy.hasRequiredFreeSpace(7_000_000_000, for: model))
+        #expect(!LocalAIStoragePolicy.hasRequiredFreeSpace(6_999_999_999, for: model))
+    }
+
+    @Test
     func compilesNarrativeReorderBrollTitleAndDialogueGainAsOneTimeline() throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(
@@ -1840,6 +1854,8 @@ struct ProjectEditorialPlanningTests {
         let second = try #require(try JSONSerialization.jsonObject(with: requests[1]) as? [String: Any])
         #expect(first["keep_alive"] as? String == "0")
         #expect(second["keep_alive"] as? String == "0")
+        #expect(first["think"] as? Bool == false)
+        #expect(second["think"] as? Bool == false)
         let secondMessages = try #require(second["messages"] as? [[String: Any]])
         let userMessage = try #require(secondMessages.last)
         let imagePayloads = try #require(userMessage["images"] as? [String])
@@ -1895,6 +1911,45 @@ struct ProjectEditorialPlanningTests {
         #expect(!ProjectBrollGrounding.isRelevant(
             visualLabels: wheelLabels,
             to: "The brake pad was replaced."
+        ))
+    }
+
+    @Test
+    func computerFootageDoesNotGroundPhoneSpecificDialogue() {
+        let computerLabels = [
+            ProjectVisualLabel(name: "computer", confidence: 0.95),
+            ProjectVisualLabel(name: "workshop", confidence: 0.90)
+        ]
+        let phoneLabels = [
+            ProjectVisualLabel(name: "smartphone", confidence: 0.95),
+            ProjectVisualLabel(name: "person", confidence: 0.90)
+        ]
+        let computerSegment = ProjectEditorialFootageSegment(
+            context: ProjectEditorialSegmentContext(
+                id: "computer-shot", assetID: UUID(), sourceName: "Workshop computer",
+                semanticDescription: "A computer in a workshop.", availableDurationSeconds: 3,
+                visualLabels: computerLabels
+            ),
+            sourceStartFrame: 0,
+            durationFrames: 75
+        )
+
+        #expect(!ProjectBrollGrounding.isRelevant(
+            visualLabels: computerLabels,
+            to: "She used the phone app to send photographs of the repair."
+        ))
+        #expect(ProjectBrollGrounding.rankedCandidates(
+            [computerSegment],
+            for: "She used the phone app to send photographs of the repair.",
+            limit: 1
+        ).isEmpty)
+        #expect(ProjectBrollGrounding.isRelevant(
+            visualLabels: phoneLabels,
+            to: "She used the phone app to send photographs of the repair."
+        ))
+        #expect(ProjectBrollGrounding.isRelevant(
+            visualLabels: computerLabels,
+            to: "He checked the invoice on the computer."
         ))
     }
 

@@ -514,6 +514,10 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 "model": model,
                 "stream": false,
                 "keep_alive": unloadAfterRequest ? "0" : "2m",
+                // Visual suggestions use a short JSON schema budget. Newer
+                // reasoning-capable VLMs default to thinking mode and can spend
+                // that entire budget before returning the required object.
+                "think": false,
                 "format": schema,
                 "options": ["temperature": 0, "num_ctx": 2_048, "num_predict": 384],
                 "messages": [

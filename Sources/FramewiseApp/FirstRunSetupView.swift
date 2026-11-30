@@ -84,11 +84,20 @@ struct FirstRunSetupView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
 
-                    HStack(spacing: 8) {
-                        Label("\(localAI.hardware.physicalMemoryLabel) memory", systemImage: "memorychip")
-                        Text("·")
-                        Text(localAI.ollamaAvailable ? "Local runtime ready" : "Runtime not connected")
+                    LabeledContent("Mac memory", value: localAI.hardware.physicalMemoryLabel)
+                        .font(.system(size: 10, weight: .medium))
+                    LabeledContent("Free on system drive", value: localAI.availableDiskLabel)
+                        .font(.system(size: 10, weight: .medium))
+                    if localAI.ollamaAvailable {
+                        Text("If your existing Ollama setup stores models on another drive, its available space may differ.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
+                    Label(
+                        localAI.ollamaAvailable ? "Local runtime ready" : "Runtime not connected",
+                        systemImage: localAI.ollamaAvailable ? "checkmark.circle.fill" : "circle.dashed"
+                    )
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(localAI.ollamaAvailable ? .green : .secondary)
 
@@ -115,6 +124,16 @@ struct FirstRunSetupView: View {
                         Text(recommendation.description)
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
+                        Text("Model download: about \(recommendation.downloadSizeLabel). First setup needs about \(recommendation.estimatedSetupSpaceLabel) free on the system drive.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if !localAI.hasEnoughDiskSpace(for: recommendation) {
+                            Label("Free up about \(recommendation.estimatedSetupSpaceLabel) on the system drive before setup.", systemImage: "externaldrive.badge.exclamationmark")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Button {
                             confirmsDownload = true
                         } label: {
@@ -125,7 +144,12 @@ struct FirstRunSetupView: View {
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(localAI.isWorking)
+                        .disabled(localAI.isWorking || !localAI.hasEnoughDiskSpace(for: recommendation))
+                    } else {
+                        Text("Framewise couldn't find a local model recommendation for this Mac. You can continue with manual editing and set up AI later.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
 
                     if let progress = localAI.progress {
@@ -180,7 +204,7 @@ struct FirstRunSetupView: View {
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Framewise will download the official Ollama app if needed, then download the selected model. This requires an internet connection and about the displayed model size in free disk space. Nothing downloads unless you choose Download.")
+            Text("Framewise will download the official Ollama app if needed, then download the selected model. First setup needs the estimated free space shown above on the system drive. Nothing downloads unless you choose Download.")
         }
     }
 

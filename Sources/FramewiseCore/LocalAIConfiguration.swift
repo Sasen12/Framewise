@@ -93,6 +93,33 @@ public struct LocalAIModelRecommendation: Codable, Hashable, Identifiable, Senda
     public var downloadSizeLabel: String {
         ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
     }
+
+    public var estimatedSetupSpaceLabel: String {
+        ByteCountFormatter.string(
+            fromByteCount: LocalAIStoragePolicy.requiredFreeSpaceBytes(for: self),
+            countStyle: .file
+        )
+    }
+}
+
+/// A conservative free-space estimate for installing the runtime and one model.
+/// Model package sizes are registry estimates; the extra reserve covers the
+/// runtime installer, temporary files, and Ollama metadata during first setup.
+public enum LocalAIStoragePolicy {
+    public static let setupReserveBytes: Int64 = 3_000_000_000
+
+    public static func requiredFreeSpaceBytes(for recommendation: LocalAIModelRecommendation) -> Int64 {
+        let packageBytes = max(0, recommendation.sizeBytes)
+        let (required, overflow) = packageBytes.addingReportingOverflow(setupReserveBytes)
+        return overflow ? Int64.max : required
+    }
+
+    public static func hasRequiredFreeSpace(
+        _ availableBytes: Int64,
+        for recommendation: LocalAIModelRecommendation
+    ) -> Bool {
+        availableBytes >= requiredFreeSpaceBytes(for: recommendation)
+    }
 }
 
 public enum LocalAIModelSetupDecision: Hashable, Sendable {
@@ -282,7 +309,7 @@ public enum LocalAIModelMemoryPolicy {
     }
 
     public static let downloadCatalog: [LocalAIModelRecommendation] = [
-        .init(name: "qwen3.5:4b", sizeBytes: 4_000_000_000, minimumMemoryBytes: 16_000_000_000, description: "Compact multimodal model for everyday local editing."),
+        .init(name: "qwen3.5:4b", sizeBytes: 4_000_000_000, minimumMemoryBytes: 16_000_000_000, description: "Compact multimodal model for lower-memory Macs; review its edit before applying."),
         .init(name: "gemma3:4b", sizeBytes: 3_400_000_000, minimumMemoryBytes: 16_000_000_000, description: "A smaller vision capable option for Macs with 16 GB memory."),
         .init(name: "qwen3.5:9b", sizeBytes: 7_600_000_000, minimumMemoryBytes: 32_000_000_000, description: "More headroom for narrative planning on 32 GB Macs."),
         .init(name: "gemma3:12b", sizeBytes: 8_200_000_000, minimumMemoryBytes: 32_000_000_000, description: "A larger vision capable option for 32 GB and higher."),
