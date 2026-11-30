@@ -1,5 +1,29 @@
 # Workroo autonomous edit benchmark — 1 December 2026
 
+## Caption-gap compiler correction and deterministic replay — 1 December 2026
+
+A code review of the failed Qwen2 replay exposed a shared compiler defect: editorial beats grouped subtitle cues across a short gap, but the compiler assembled only the individual caption intervals. In the earlier Qwen2 export, the opening B038 passage (303.68–312.16 s) became two linked picture/audio clips, 303.68–305.80 s and 307.48–312.16 s, dropping 1.68 seconds of source speech between captions. The subtitle cues themselves were correctly time-coded; the error was using those cue intervals as the editorial source ranges.
+
+`EditEngine.assembleTranscriptSelection(_:orderedCaptionPassages:)` now accepts explicit editorial groups and retains the complete first-cue-to-last-cue source range. Caption timing stays attached to the original cues. The project-plan compiler now measures and compiles these full spans, so the selected interview audio and picture include speech that has no subtitle cue. A regression test verifies the gap, linked source audio/video, exact duration, and unchanged cue timings.
+
+To isolate the compiler change from Qwen variability, the previous successful Qwen2 outline ranking was replayed through the updated deterministic optimizer, compiler, save, and renderer. The replay made **zero model calls** and is not scored as a new editorial benchmark.
+
+| Measure | Deterministic replay result |
+| --- | ---: |
+| Selected passages / compiled clips | 22 / 44 (22 linked V1/A1 pairs) |
+| Output duration | 150.00 s |
+| Captions / B-roll overlays | 83 / 0 (finishing decisions intentionally omitted to isolate source-range behavior) |
+| Compile/save | below 0.01 s |
+| Render / replay wall time after warm-cache preparation | 53.73 s / 53.91 s |
+| Inference requests | 0 |
+| Export | 3840×2160 H.264 at 25 fps; stereo 48 kHz AAC; full FFmpeg decode passed |
+
+The updated opening is one 8.48-second linked V1/A1 source range from 303.68 to 312.16 s, with the intervening 1.68 seconds retained. This verifies compilation and rendering of the corrected range. The inherited plan still has the previously documented fragmented narrative and unreliable automatic transcript, so this is not an editorial-quality pass and does not improve the model's decisions.
+
+The attempted fresh Qwen2 7B run did **not** produce a valid plan after the code change: its outline and one targeted correction both returned zero ranked candidates under an 11,264-token context. The harness rejected the plan because the selected pool could reach only 18.00 seconds, then stopped before compilation or rendering. Those two `/api/chat` requests took 37.83 s and 43.55 s (81.38 s combined), plus one `/api/show`; all 12 prepared transcript entries were cache hits and no new transcription or model download occurred. The run sampled Qwen2 residency at 5.1 GB in 187 `ollama ps` samples and system free memory at a low of 39% over 218 one-second samples. These are sampled readings, not system-wide peak memory. This failed inference attempt is not a post-fix documentary result; no more prompt retries were made.
+
+Artifacts: `build/FramewiseWorkrooWhisperTranscriptQwen2RangePreservedControlPlan.json`, `build/FramewiseWorkrooWhisperTranscriptQwen2RangePreservedControlRun.log`, `build/FramewiseWorkrooWhisperTranscriptQwen2RangePreserved.frameproj`, `.mov`, and `build/FramewiseWorkrooWhisperTranscriptQwen2RangePreservedDecode.log`. The failed inference log and measurements are `build/FramewiseWorkrooWhisperTranscriptQwen2RangePreservedRun.log`, `...Metrics.jsonl`, and `...MeasuredMemory.jsonl`. Source media and the user's project were not changed.
+
 ## Unpaired raw Qwen3 follow-up and opening-warning diagnosis — 1 December 2026
 
 This is a follow-up run of the shared pipeline, not a replacement for the matched Codex/Qwen table below. It used the same 12 Workroo source assets and the same 120–180 second brief, but a refreshed catalog of 97 transcript passages (51 outline-eligible), 33 visual windows, and 12 media entries. All 366 Apple SpeechAnalyzer cues were cache hits; no transcription inference or model download occurred. Qwen3 was text-only and received zero images. The model proposed decisions through Framewise's deterministic optimizer/compiler and renderer; the saved project and export are disposable under `build/`.
@@ -27,6 +51,26 @@ The single 3.2-second V2 overlay spans 56.84–60.04 seconds, using C0035 over �
 **Diagnosis:** the compiler/exporter carries accepted B-roll into the rendered picture; this run rules out silent compiler loss. Qwen3's reviewer identified material weaknesses, yet the pipeline did not convert those warnings into a failed benchmark. The opening transcript evidence is itself unsafe: the potentially matching brake-pad passage starts “So replacing…” and is marked incomplete, while another candidate is garbled. The first-opening guard correctly avoids forcing a mid-thought line, but the previous warning check treated high ASR confidence as enough even when the matching passage was incomplete. A follow-up change now uses opening-safe candidates for that warning and has a regression test; that change was not live-rebenchmarked here. Existing transcript disagreement measurements remain cross-engine disagreement, not ground-truth word error rate. Apple Vision supplied broad labels only; Qwen3 received no frames, so the local vision-description fallback has not been demonstrated in a real Workroo edit.
 
 Against the existing 145.72-second InVideo reference, meeting runtime does not make this acceptable: the requested opening is absent, cached speech text is visibly garbled, and cutaway coverage is sparse. No final editorial pass is claimed. Artifacts: `build/FramewiseWorkrooQwen3OpeningGate.frameproj`, `.mov`, `.srt`, `FramewiseWorkrooQwen3OpeningGateRun.log`, and the contact/frame paths above. The source media and user project remain unchanged.
+
+## Isolated local visual-detail diagnostic — 1 December 2026
+
+This experiment held the shot and prompt constant and evaluated only visual description. It used three 512-pixel frames from S002 / C0035.MP4 (a 3.2-second catalog segment) against the exact B044 line, “So for that, even she said not to touch the vehicle, don't do anything, leave it there, I'm gonna come and pick it up.” Existing Apple Vision labels were `machine`, `automobile`, `vehicle`, and `car`. The inspected source frame shows parked cars and equipment inside an automotive workshop, with no visible mechanic or repair action.
+
+The already-installed `gemma3n:e4b` produced a valid semantic description only after a targeted numeric-scale correction. The first structured response returned confidence `90`, and the generic targeted retry returned `95`; both violate the required 0.0–1.0 range and are rejected by Framewise. A narrowly strengthened correction that names the decimal range produced confidence `0.85`, the same general shop/vehicle description, and an empty actions array. This is an uncalibrated self-rating, not evidence of truth.
+
+| Measure | Result |
+| --- | ---: |
+| Initial warm request | 3.35 s; 1,003 prompt / 118 generated tokens |
+| Generic targeted retry | 3.41 s; 1,053 prompt / 114 generated tokens |
+| Corrected cold request | 45.12 s total; 3.87 s model load, 37.80 s prompt evaluation, 3.38 s generation |
+| Corrected request tokens | 1,092 prompt / 120 generated |
+| Corrected-run free memory | 75% before; 41% lowest one-second sample; 74% after model unload |
+| Ollama runner sample | 3.8 GB reported in a separate warm `ollama ps` sample; runner RSS/high-water mark was not captured |
+| Model downloads | None |
+
+The detailed local output and three frame samples are under `build/FramewiseWorkrooVisualDetailDiagnostic*`. This one shot confirms that the local model can describe a broad environment while correctly declining to invent an action. It did not identify a specific brake repair or provide a useful ranked alternative, so there is no measured editorial-quality gain to justify adding a VLM request to every project. The cold image-prompt cost and the initial schema failure also matter on 16 GB systems. Keep visual inference optional and cached; evaluate a small matched set of both relevant and negative shots before changing automatic retrieval.
+
+The live schema failure exposed a retry-message gap. The targeted correction now spells out that confidence is a decimal from 0.0 through 1.0, and a regression test verifies that two percentage-valued replies are rejected after one correction. The full arm64 suite passed 135 tests across five suites (`build/FramewiseVisualConfidenceRetryRegression.log`).
 
 ## Matched diagnostic after transcript and review-budget changes — 1 December 2026
 

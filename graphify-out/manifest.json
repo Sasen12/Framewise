@@ -25,9 +25,9 @@
     "semantic_hash": "3c710e68c0ceab1232f639d471c97a40"
   },
   "Sources/FramewiseCore/CreativePlanning.swift": {
-    "mtime": 1796055447.462511,
-    "ast_hash": "8cd1119b4ccd9217447d0c1a1fa6407a",
-    "semantic_hash": "8cd1119b4ccd9217447d0c1a1fa6407a"
+    "mtime": 1796062119.849323,
+    "ast_hash": "f8725e7aecf0d9370552d46afe4de599",
+    "semantic_hash": ""
   },
   "Sources/FramewiseCore/FCPXMLExporter.swift": {
     "mtime": 1795945259.099823,
@@ -70,9 +70,9 @@
     "semantic_hash": "a01debbaded87d97c3f0b55b4fecdac6"
   },
   "Sources/FramewiseCore/TimelineModels.swift": {
-    "mtime": 1795991380.192911,
-    "ast_hash": "d1cef123a7be51faf3d2f604ac73ee9b",
-    "semantic_hash": "d1cef123a7be51faf3d2f604ac73ee9b"
+    "mtime": 1796064331.2511404,
+    "ast_hash": "cb71c0cd25f3a6f6e05ef534005443d0",
+    "semantic_hash": ""
   },
   "Sources/FramewiseCore/TranscriptionWorkflow.swift": {
     "mtime": 1795991368.9377153,
@@ -105,9 +105,9 @@
     "semantic_hash": "462d6a9e228b7b38d93a3f354a34047a"
   },
   "Documentation/ARCHITECTURE.md": {
-    "mtime": 1796055807.2669182,
-    "ast_hash": "9189dd042b9bec24755db02f6953e1c7",
-    "semantic_hash": "9189dd042b9bec24755db02f6953e1c7"
+    "mtime": 1796065194.1464946,
+    "ast_hash": "9627af18c85cf4f1cc05ee3bb8da1487",
+    "semantic_hash": ""
   },
   "README.md": {
     "mtime": 1795967321.7754266,
@@ -115,9 +115,9 @@
     "semantic_hash": "f9910456c0f76962ff16108c4a753f27"
   },
   "guide.md": {
-    "mtime": 1796056939.2241788,
-    "ast_hash": "0ebb8957db5188bb8b1827f4c7b4ed8a",
-    "semantic_hash": "0ebb8957db5188bb8b1827f4c7b4ed8a"
+    "mtime": 1796065194.1482651,
+    "ast_hash": "ebd328e436ec3373bb4f8803db66d8ae",
+    "semantic_hash": ""
   },
   "project.yml": {
     "mtime": 1795959122.7439382,
@@ -195,9 +195,9 @@
     "semantic_hash": "e6e0bba452a8480c7ee36824fc93e76c"
   },
   "Sources/FramewiseCore/ProjectEditorialPlanning.swift": {
-    "mtime": 1796054144.9186242,
-    "ast_hash": "7c05ff5b219165bb6f950bb5ff214c74",
-    "semantic_hash": "7c05ff5b219165bb6f950bb5ff214c74"
+    "mtime": 1796064331.2858644,
+    "ast_hash": "4399277bd1b518dcfcaa8e1657d84056",
+    "semantic_hash": ""
   },
   "Sources/FramewiseCore/ProjectMediaVisionAnalysis.swift": {
     "mtime": 1796053206.0703123,
@@ -215,9 +215,9 @@
     "semantic_hash": "d2a7600b8fb691f018a37cd52bac99bf"
   },
   "Tests/FramewiseCoreTests/ProjectEditorialPlanningTests.swift": {
-    "mtime": 1796055730.354175,
-    "ast_hash": "e2d3eb15492f002300d2421678bdbd60",
-    "semantic_hash": "e2d3eb15492f002300d2421678bdbd60"
+    "mtime": 1796064348.5813098,
+    "ast_hash": "2a42d692f214b9d17076f6ede1998a0f",
+    "semantic_hash": ""
   },
   "Tests/FramewiseCoreTests/TranscriptCacheTests.swift": {
     "mtime": 1796038239.302787,
@@ -230,9 +230,9 @@
     "semantic_hash": "827ea4b3fc802b1f9796810d27d7a95d"
   },
   "Documentation/WORKROO_BENCHMARK.md": {
-    "mtime": 1796055837.1655009,
-    "ast_hash": "fdad2da7876e06a3d3f64e6af72732a1",
-    "semantic_hash": "fdad2da7876e06a3d3f64e6af72732a1"
+    "mtime": 1796065194.1472757,
+    "ast_hash": "3186ad1b7c5c2f7f6afdf302add3d820",
+    "semantic_hash": ""
   },
   "Sources/FramewiseCore/ProjectMediaVisionObservationCache.swift": {
     "mtime": 1796045170.3161888,

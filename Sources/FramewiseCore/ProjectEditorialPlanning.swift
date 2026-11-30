@@ -50,9 +50,9 @@ public struct ProjectEditorialBeatContext: Codable, Hashable, Sendable, Identifi
     public var speechPauseBeforeSeconds: Double? = nil
     public var transcriptionConfidence: Double? = nil
     public var minimumWordTranscriptionConfidence: Double? = nil
-    /// Exact occupied cue duration, excluding pauses between caption cues. The
-    /// compiler assembles those same cue ranges, so this is the runtime signal
-    /// used by the deterministic selector.
+    /// Exact source range retained for this editorial passage, including short
+    /// gaps between caption cues. The compiler preserves that full range so
+    /// uncaptioned words between cues are not removed from the dialogue.
     public var editorialDurationSeconds: Double? = nil
     public var isGreetingOrIntroduction: Bool = false
     public var isConclusionOrFarewell: Bool = false
@@ -205,10 +205,12 @@ public enum ProjectBrollGrounding {
 
     /// A few high-confidence, language-neutral topic families cover common
     /// vocabulary differences in local Vision labels without treating generic
-    /// framing words such as "indoor" or "person" as proof of relevance.
+    /// framing words such as "indoor" or "person" as proof of relevance. Parts
+    /// of a vehicle can support broad vehicle dialogue, while the more-specific
+    /// topic gate below still prevents a wheel shot from standing in for a brake
+    /// pad claim.
     private static let conceptFamilies: [[String]] = [
-        ["vehicle", "automobile", "car", "truck", "van", "motorcycle", "sportscar", "policecar"],
-        ["wheel", "tire", "tyre", "rim"],
+        ["vehicle", "automobile", "car", "truck", "van", "motorcycle", "sportscar", "policecar", "wheel", "tire", "tyre", "rim"],
         ["workshop", "garage", "mechanic", "technician"],
         ["computer", "laptop", "desktop", "phone", "tablet", "screen", "computermonitor", "consumerelectronics"],
         ["software", "website", "email", "message", "digital", "app", "platform"],
@@ -249,6 +251,63 @@ public enum ProjectBrollGrounding {
 
     public static func hasStrongLabelEvidence(segment: ProjectEditorialSegmentContext, to transcript: String) -> Bool {
         isRelevant(visualLabels: segment.visualLabels, to: transcript)
+    }
+
+    /// Returns a small, stable shortlist for one dialogue passage. This only
+    /// ranks segments that already pass the same conservative evidence check
+    /// used by validation; ranking never makes an otherwise unsupported shot
+    /// eligible. Exact subject words rank ahead of broad concept-family matches.
+    public static func rankedCandidates(
+        _ segments: [ProjectEditorialFootageSegment],
+        for transcript: String,
+        limit: Int
+    ) -> [ProjectEditorialFootageSegment] {
+        guard limit > 0 else { return [] }
+        let transcriptTerms = informativeTerms(in: transcript).subtracting(genericHumanTerms)
+        guard !transcriptTerms.isEmpty else { return [] }
+
+        let ranked = segments.compactMap { segment -> (segment: ProjectEditorialFootageSegment, exact: Int, family: Int, confidence: Double)? in
+            guard segment.context.availableDurationSeconds >= 0.4,
+                  isRelevant(segment: segment.context, to: transcript) else { return nil }
+            let labels = segment.context.visualLabels.filter { $0.confidence >= 0.20 }
+            var visualTerms = informativeTerms(in: labels.map(\.name).joined(separator: " "))
+                .subtracting(genericHumanTerms)
+            var confidence = labels.map(\.confidence).filter { $0.isFinite && (0...1).contains($0) }.max() ?? 0
+            if let suggestion = segment.context.visualSuggestion,
+               suggestion.segmentID == segment.id,
+               suggestion.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false,
+               suggestion.confidence.isFinite,
+               suggestion.confidence >= minimumVisionObservationConfidence,
+               suggestion.subjects.count <= 4, suggestion.actions.count <= 4,
+               (suggestion.subjects + suggestion.actions).allSatisfy({
+                   let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                   return !value.isEmpty && value.count <= 64
+               }) {
+                visualTerms.formUnion(informativeTerms(in: (suggestion.subjects + suggestion.actions).joined(separator: " ")))
+                confidence = max(confidence, suggestion.confidence)
+            }
+            let exactMatches = transcriptTerms.intersection(visualTerms).count
+            let transcriptFamilies = Set(conceptFamilies.enumerated().compactMap { index, family in
+                transcriptTerms.isDisjoint(with: Set(family)) ? nil : index
+            })
+            let visualFamilies = Set(conceptFamilies.enumerated().compactMap { index, family in
+                visualTerms.isDisjoint(with: Set(family)) ? nil : index
+            })
+            let familyMatches = transcriptFamilies.intersection(visualFamilies).count
+            return (segment, exactMatches, familyMatches, confidence)
+        }
+        return ranked.sorted { left, right in
+            if left.exact != right.exact { return left.exact > right.exact }
+            if left.family != right.family { return left.family > right.family }
+            if left.confidence != right.confidence { return left.confidence > right.confidence }
+            if left.segment.context.sourceName != right.segment.context.sourceName {
+                return left.segment.context.sourceName.localizedStandardCompare(right.segment.context.sourceName) == .orderedAscending
+            }
+            if left.segment.sourceStartFrame != right.segment.sourceStartFrame {
+                return left.segment.sourceStartFrame < right.segment.sourceStartFrame
+            }
+            return left.segment.id < right.segment.id
+        }.prefix(limit).map(\.segment)
     }
 
     /// Prefer deterministic Apple Vision labels. When those labels are too broad,
@@ -710,7 +769,7 @@ public enum ProjectEditorialContextBuilder {
                 .min()
             let pauseBefore = previousBeatEndFrame.map { max(0, Double(start - $0) / rate) }
             previousBeatEndFrame = max(previousBeatEndFrame ?? end, end)
-            let editorialDuration = Self.occupiedDurationSeconds(in: group, framesPerSecond: rate)
+            let editorialDuration = Double(end - start) / rate
             return ProjectEditorialBeatContext(
                 id: first.id, captionIDs: group.map(\.id), startSeconds: Double(start) / rate,
                 endSeconds: Double(end) / rate, cueCount: group.count,
@@ -813,24 +872,6 @@ public enum ProjectEditorialContextBuilder {
     }
 
     private static func endsCompleteSentence(_ text: String) -> Bool { isSentenceBoundary(text) }
-
-    private static func occupiedDurationSeconds(in captions: [Caption], framesPerSecond: Double) -> Double {
-        let ranges = captions.map { ($0.startFrame, $0.endFrame) }.sorted { $0.0 < $1.0 }
-        var totalFrames: Int64 = 0
-        var current: (Int64, Int64)?
-        for range in ranges {
-            guard var span = current else { current = range; continue }
-            if range.0 <= span.1 {
-                span.1 = max(span.1, range.1)
-                current = span
-            } else {
-                totalFrames += max(0, span.1 - span.0)
-                current = range
-            }
-        }
-        if let span = current { totalFrames += max(0, span.1 - span.0) }
-        return Double(totalFrames) / framesPerSecond
-    }
 
     private static func isGreetingOrIntroduction(_ text: String) -> Bool {
         let normalized = text
@@ -1126,14 +1167,10 @@ public enum ProjectEditorialPlanCompiler {
         guard safePassages.flatMap({ $0 }).count == selectedCaptionIDs.count else {
             throw ProjectEditorialPlanError.invalidPlan("the selected transcript could not be assembled safely")
         }
-        let orderedCaptionIDs = selectedBeats.flatMap { beat in
-            beat.captionIDs.sorted {
-                guard let left = sourceCaptionMap[$0], let right = sourceCaptionMap[$1] else { return $0.uuidString < $1.uuidString }
-                if left.startFrame != right.startFrame { return left.startFrame < right.startFrame }
-                return left.endFrame < right.endFrame
-            }
-        }
-        var edited = try EditEngine.assembleTranscriptSelection(working, orderedCaptionIDs: orderedCaptionIDs)
+        var edited = try EditEngine.assembleTranscriptSelection(
+            working,
+            orderedCaptionPassages: selectedBeats.map(\.captionIDs)
+        )
         // Keep this document open in the same window. The store clears its old save
         // URL when applying this new cut so Save opens a new file location.
         edited.id = sourceProject.id
@@ -1312,17 +1349,8 @@ public enum ProjectEditorialPlanCompiler {
             }
             guard let first = captions.first else { continue }
             let beatStart = destination
-            var rangeStart = first.startFrame
-            var rangeEnd = first.endFrame
-            for caption in captions.dropFirst() {
-                if caption.startFrame <= rangeEnd {
-                    rangeEnd = max(rangeEnd, caption.endFrame)
-                } else {
-                    destination += rangeEnd - rangeStart
-                    rangeStart = caption.startFrame
-                    rangeEnd = caption.endFrame
-                }
-            }
+            let rangeStart = captions.map(\.startFrame).min() ?? first.startFrame
+            let rangeEnd = captions.map(\.endFrame).max() ?? first.endFrame
             destination += rangeEnd - rangeStart
             ranges[beat.id] = beatStart...destination
         }

@@ -509,7 +509,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         for attempt in 0...1 {
             let correction = attempt == 0
                 ? ""
-                : "\n\nTargeted correction for this visual segment only: the previous structured result was invalid (\(lastError.localizedDescription)). Return one complete object matching the schema, keep every observation concise, and do not add explanation outside JSON."
+                : "\n\nTargeted correction for this visual segment only: the previous structured result was invalid (\(lastError.localizedDescription)). The confidence field must be a decimal from 0.0 through 1.0 (for example, 0.72), never a percentage such as 72. Return one complete object matching the schema, keep every observation concise, and do not add explanation outside JSON."
             let body: [String: Any] = [
                 "model": model,
                 "stream": false,
@@ -955,18 +955,22 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         } else {
             primaryAssetIDs = Set([outline.primaryAssetID].compactMap { $0 })
         }
-        let selectedBeatsForFinishing = boundedRequest.beats.filter { selectedIDs.contains($0.id) }
-        let eligibleSegments = boundedRequest.segments.filter { segment in
-            !primaryAssetIDs.contains(segment.assetID)
-                && selectedBeatsForFinishing.contains {
-                    ProjectBrollGrounding.isRelevant(segment: segment, to: $0.transcript)
-                }
+        let beatsByID = Dictionary(uniqueKeysWithValues: boundedRequest.beats.map { ($0.id, $0) })
+        let selectedBeatsForFinishing = outline.orderedBeatIDs.compactMap { beatsByID[$0] }
+        let availableFinishingSegments = boundedRequest.segmentCatalog.filter {
+            !primaryAssetIDs.contains($0.context.assetID)
         }
-        let eligibleSegmentIDs = Set(eligibleSegments.map(\.id))
+        let initialCandidateSelection = Self.rankedFinishingCandidates(
+            beats: selectedBeatsForFinishing,
+            catalog: availableFinishingSegments,
+            ids: ids,
+            maximumCandidatesPerBeat: 3
+        )
+        var eligibleSegmentIDs = Set(initialCandidateSelection.segmentContexts.map(\.id))
         var finishingRequest = boundedRequest
-        finishingRequest.segments = eligibleSegments
+        finishingRequest.segments = initialCandidateSelection.segmentContexts
         finishingRequest.segmentCatalog = boundedRequest.segmentCatalog.filter { eligibleSegmentIDs.contains($0.id) }
-        let finishingSegmentTokens = finishingRequest.segments.compactMap { ids.segmentTokensByID[$0.id] }
+        let finishingSegmentTokens = initialCandidateSelection.segmentTokens
         let visionEnabled = modelCapabilities.supportsVision == true
         var finishingImages: [Data] = []
         var imageNumberBySegmentID: [String: Int] = [:]
@@ -980,12 +984,13 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         let finishingContext = ProjectFinishingContext(
             creativeBrief: boundedRequest.creativeBrief,
             selectedBeats: selectedBeatsForFinishing.map { ids.beatPrompt($0) },
-            segments: finishingRequest.segments.compactMap {
+            segments: initialCandidateSelection.segmentContexts.compactMap {
                 ids.segmentPrompt($0, imageNumber: imageNumberBySegmentID[$0.id])
-            }
+            },
+            candidateGroups: initialCandidateSelection.groups
         )
         let finishingJSON = String(decoding: try JSONEncoder.sorted.encode(finishingContext), as: UTF8.self)
-        let finishingUser = "Validated narrative outline and safe segment catalogue (JSON). Select only the exact short segment and beat IDs shown. Never calculate timing. An optional attached midpoint image is identified by its imageNumber; it shows only one frame from that segment. Anchor every cutaway to the dialogue it covers. Prefer Apple Vision labels that connect concretely to the dialogue; if those labels are broad, the separate unverified local vision suggestion may guide retrieval only through a specific subject or action that directly matches the line. Ignore its summary, composition, lighting, quality, and generic subjects as relevance evidence. A visible image overrides any conflicting model description. If evidence is weak or unrelated, omit the cutaway. Keep rationale about editorial purpose, not an unverified action or incident. Do not claim a person, action or incident is shown unless the sampled image directly supports it.\n\(finishingJSON)"
+        let finishingUser = "Validated narrative outline and per-passage ranked footage candidates (JSON). `candidateGroups` pairs each selected dialogue beat with up to three segments ranked by direct visual-label evidence; choose only an exact segment/beat pair from those groups. Never calculate timing. An optional attached midpoint image is identified by its imageNumber; it shows only one frame from that segment. Anchor every cutaway to the dialogue it covers. Prefer Apple Vision labels that connect concretely to the dialogue; if those labels are broad, the separate unverified local vision suggestion may guide retrieval only through a specific subject or action that directly matches the line. Ignore its summary, composition, lighting, quality, and generic subjects as relevance evidence. A visible image overrides any conflicting model description. If evidence is weak or unrelated, omit the cutaway. Keep rationale about editorial purpose, not an unverified action or incident. Do not claim a person, action or incident is shown unless the sampled image directly supports it.\n\(finishingJSON)"
         var finishingChoice: ProjectEditorialFinishingChoice = try await generateValidated(
             stage: "finishing plan",
             model: model,
@@ -993,7 +998,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             user: finishingUser,
             schema: Self.finishingSchema(
                 allowedSegmentTokens: finishingSegmentTokens,
-                allowedBeatTokens: outline.orderedBeatIDs.compactMap { ids.beatTokensByID[$0] }
+                allowedBeatTokens: initialCandidateSelection.groups.map(\.anchorBeatID)
             ),
             keepAlive: budget.includesEditorialReview ? "2m" : "0",
             maximumTokens: budget.finishingOutputTokens,
@@ -1011,7 +1016,8 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             outline: outline,
             request: finishingRequest,
             excludedAssetIDs: primaryAssetIDs,
-            ids: ids
+            ids: ids,
+            permittedPairs: initialCandidateSelection.pairs
         )
         finishingChoice.brollPlacements = initialFinishingValidation.acceptedPlacements
         var rejectedFinishingDecisions = initialFinishingValidation.rejectedPlacements
@@ -1033,15 +1039,26 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             while retryCount < budget.targetedFinishingRetries,
                   (!rejectedFinishingDecisions.isEmpty || titleCorrectionNeeded || gainCorrectionNeeded) {
                 let acceptedSegmentIDs = Set(finishingChoice.brollPlacements.map(\.segmentID))
-                let correctionSegments = finishingRequest.segments.filter { segment in
-                    guard let segmentToken = ids.segmentTokensByID[segment.id] else { return false }
-                    return !acceptedSegmentIDs.contains(segmentToken)
-                        && selectedBeatsForFinishing.contains { beat in
-                            ProjectBrollGrounding.isRelevant(segment: segment, to: beat.transcript)
-                        }
-                }
-                let correctionSegmentTokens = correctionSegments.compactMap { ids.segmentTokensByID[$0.id] }
-                let correctionAnchorTokens = selectedBeatsForFinishing.compactMap { ids.beatTokensByID[$0.id] }
+                let acceptedAnchorTokens = Set(finishingChoice.brollPlacements.map(\.anchorBeatID))
+                let unsupportedPairs = Set(rejectedFinishingDecisions.compactMap { rejection -> FinishingCandidatePair? in
+                    guard rejection.reason.contains("does not support") else { return nil }
+                    return FinishingCandidatePair(
+                        segmentID: rejection.placement.segmentID,
+                        anchorBeatID: rejection.placement.anchorBeatID
+                    )
+                })
+                let correctionSelection = Self.rankedFinishingCandidates(
+                    beats: selectedBeatsForFinishing,
+                    catalog: availableFinishingSegments,
+                    ids: ids,
+                    maximumCandidatesPerBeat: 3,
+                    excludedSegmentTokens: acceptedSegmentIDs,
+                    excludedAnchorTokens: acceptedAnchorTokens,
+                    excludedPairs: unsupportedPairs
+                )
+                let correctionSegments = correctionSelection.segmentContexts
+                let correctionSegmentTokens = correctionSelection.segmentTokens
+                let correctionAnchorTokens = correctionSelection.groups.map(\.anchorBeatID)
                 let correctionMaximumPlacements = correctionSegmentTokens.isEmpty ? 0 : min(
                     max(0, 8 - finishingChoice.brollPlacements.count),
                     rejectedFinishingDecisions.count
@@ -1060,6 +1077,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                         request: boundedRequest,
                         beats: selectedBeatsForFinishing,
                         segments: correctionSegments,
+                    candidateGroups: correctionSelection.groups,
                         ids: ids
                     ),
                     schema: Self.finishingSchema(
@@ -1077,12 +1095,21 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 )
                 retryCount += 1
 
+                let correctionSegmentIDs = Set(correctionSegments.map(\.id))
+                let missingCorrectionIDs = correctionSegmentIDs.subtracting(eligibleSegmentIDs)
+                if !missingCorrectionIDs.isEmpty {
+                    finishingRequest.segments.append(contentsOf: correctionSegments.filter { missingCorrectionIDs.contains($0.id) })
+                    finishingRequest.segmentCatalog.append(contentsOf: availableFinishingSegments.filter { missingCorrectionIDs.contains($0.id) })
+                    eligibleSegmentIDs.formUnion(missingCorrectionIDs)
+                }
+
                 let retryValidation = Self.inspectFinishing(
                     correction,
                     outline: outline,
                     request: finishingRequest,
                     excludedAssetIDs: primaryAssetIDs,
-                    ids: ids
+                    ids: ids,
+                    permittedPairs: correctionSelection.pairs
                 )
                 var newAccepted = retryValidation.acceptedPlacements.filter {
                     !acceptedSegmentIDs.contains($0.segmentID)
@@ -1593,7 +1620,11 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         }
         if request.requestedDuration != nil {
             let selectedIDs = orderedBeatTokens.compactMap { ids.beatIDsByToken[$0] }
-            let requiredIDs = Set((requiredOpeningTokens + requiredClosingTokens).compactMap { ids.beatIDsByToken[$0] })
+            // An explicit opening may match several eligible transcript passages.
+            // The model must choose one of them; requiring every alternative makes
+            // otherwise valid plans fail deterministic runtime selection.
+            let selectedOpeningTokens = outline.openingBeatID.map { [$0] } ?? []
+            let requiredIDs = Set((selectedOpeningTokens + requiredClosingTokens).compactMap { ids.beatIDsByToken[$0] })
             // Check that the model-ranked pool can support the requested runtime
             // while it is still inside generateValidated's targeted-retry loop.
             // Otherwise a weak correction can pass schema checks and fail later,
@@ -1920,12 +1951,84 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         var gainRejection: String?
     }
 
+    private struct FinishingCandidatePair: Hashable {
+        var segmentID: String
+        var anchorBeatID: String
+    }
+
+    private struct ProjectFinishingCandidateGroup: Codable {
+        var anchorBeatID: String
+        var segmentIDs: [String]
+    }
+
+    private struct FinishingCandidateSelection {
+        var groups: [ProjectFinishingCandidateGroup]
+        var pairs: Set<FinishingCandidatePair>
+        var segmentTokens: [String]
+        var segmentContexts: [ProjectEditorialSegmentContext]
+    }
+
+    private static func rankedFinishingCandidates(
+        beats: [ProjectEditorialBeatContext],
+        catalog: [ProjectEditorialFootageSegment],
+        ids: ProjectEditorialModelIDs,
+        maximumCandidatesPerBeat: Int,
+        excludedSegmentTokens: Set<String> = [],
+        excludedAnchorTokens: Set<String> = [],
+        excludedPairs: Set<FinishingCandidatePair> = []
+    ) -> FinishingCandidateSelection {
+        let limit = max(0, maximumCandidatesPerBeat)
+        guard limit > 0 else {
+            return FinishingCandidateSelection(groups: [], pairs: [], segmentTokens: [], segmentContexts: [])
+        }
+        var groups = [ProjectFinishingCandidateGroup]()
+        var pairs = Set<FinishingCandidatePair>()
+        var segmentTokens = [String]()
+        var seenSegmentTokens = Set<String>()
+        var segmentContexts = [ProjectEditorialSegmentContext]()
+        var seenSegmentIDs = Set<String>()
+
+        for beat in beats {
+            guard let beatToken = ids.beatTokensByID[beat.id],
+                  !excludedAnchorTokens.contains(beatToken) else { continue }
+            let ranked = ProjectBrollGrounding.rankedCandidates(
+                catalog, for: beat.transcript, limit: catalog.count
+            )
+            var beatSegmentTokens = [String]()
+            for segment in ranked {
+                guard let segmentToken = ids.segmentTokensByID[segment.id],
+                      !excludedSegmentTokens.contains(segmentToken) else { continue }
+                let pair = FinishingCandidatePair(segmentID: segmentToken, anchorBeatID: beatToken)
+                guard !excludedPairs.contains(pair) else { continue }
+                beatSegmentTokens.append(segmentToken)
+                pairs.insert(pair)
+                if seenSegmentTokens.insert(segmentToken).inserted {
+                    segmentTokens.append(segmentToken)
+                }
+                if seenSegmentIDs.insert(segment.id).inserted {
+                    segmentContexts.append(segment.context)
+                }
+                if beatSegmentTokens.count >= limit { break }
+            }
+            if !beatSegmentTokens.isEmpty {
+                groups.append(ProjectFinishingCandidateGroup(anchorBeatID: beatToken, segmentIDs: beatSegmentTokens))
+            }
+        }
+        return FinishingCandidateSelection(
+            groups: groups,
+            pairs: pairs,
+            segmentTokens: segmentTokens,
+            segmentContexts: segmentContexts
+        )
+    }
+
     private static func inspectFinishing(
         _ finishing: ProjectEditorialFinishingChoice,
         outline: ProjectEditorialOutline,
         request: ProjectEditorialRequest,
         excludedAssetIDs: Set<UUID>,
-        ids: ProjectEditorialModelIDs
+        ids: ProjectEditorialModelIDs,
+        permittedPairs: Set<FinishingCandidatePair>? = nil
     ) -> ProjectEditorialFinishingInspection {
         let allowedSegments = Dictionary(uniqueKeysWithValues: request.segments
             .filter { !excludedAssetIDs.contains($0.assetID) }
@@ -1964,12 +2067,20 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                         reason = "the selection needs a usable segment and a concise editorial reason"
                     } else if !acceptedAnchorBeatIDs.insert(anchorBeatID).inserted {
                         reason = "the selected passage already has an accepted cutaway; choose a different passage"
+                    } else if let permittedPairs,
+                              !permittedPairs.contains(FinishingCandidatePair(
+                                segmentID: placement.segmentID,
+                                anchorBeatID: placement.anchorBeatID
+                              )) {
+                        reason = "this segment was not retrieved for the selected dialogue passage; choose a listed segment/beat candidate pair"
                     } else {
                         reason = nil
                     }
                 } else {
                     reason = "the anchor is not in the selected narrative"
                 }
+            } else if ids.segmentIDsByToken[placement.segmentID] != nil {
+                reason = "this valid segment ID was outside the ranked candidate shortlist; choose a listed S### segment"
             } else {
                 reason = "unknown footage segment ID \(placement.segmentID); choose a supplied S### ID"
             }
@@ -2030,6 +2141,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         request: ProjectEditorialRequest,
         beats: [ProjectEditorialBeatContext],
         segments: [ProjectEditorialSegmentContext],
+        candidateGroups: [ProjectFinishingCandidateGroup],
         ids: ProjectEditorialModelIDs
     ) -> String {
         let rejectedPrompts = rejected.map { item in
@@ -2046,11 +2158,12 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             correctOpeningTitle: titleCorrectionNeeded,
             correctDialogueGain: gainCorrectionNeeded,
             selectedBeats: beats.map { ids.beatPrompt($0) },
-            candidateSegments: segments.compactMap { ids.segmentPrompt($0) }
+            candidateSegments: segments.compactMap { ids.segmentPrompt($0) },
+            candidateGroups: candidateGroups
         )
         let json = String(decoding: (try? JSONEncoder.sorted.encode(context)) ?? Data("{}".utf8), as: UTF8.self)
         return """
-        Correct only the listed rejected finishing decisions. The narrative outline and all validated placements are already fixed and must be preserved. Return replacement B-roll placements only for the rejected choices, using only the supplied candidate segment and selected beat IDs. Never repeat an already preserved segment. A cutaway must pass the same concrete visual-label-to-dialogue check; if no candidate is suitable, omit it. Do not invent footage details or timing. Only correct the title or dialogue gain when the corresponding correction flag is true. Return the exact fields allowed by the schema.
+        Correct only the listed rejected finishing decisions. The narrative outline and all validated placements are already fixed and must be preserved. Return replacement B-roll placements only for the rejected choices, using only an exact segment/beat pair in `candidateGroups`. Never repeat an already preserved segment. A cutaway must pass the same concrete visual-label-to-dialogue check; if no candidate is suitable, omit it. Do not invent footage details or timing. Only correct the title or dialogue gain when the corresponding correction flag is true. Return the exact fields allowed by the schema.
         \(json)
         """
     }
@@ -2605,6 +2718,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         var correctDialogueGain: Bool
         var selectedBeats: [ProjectEditorialBeatPromptContext]
         var candidateSegments: [ProjectEditorialSegmentPromptContext]
+        var candidateGroups: [ProjectFinishingCandidateGroup]
     }
 
     private struct ProjectOutlineContext: Codable {
@@ -2627,6 +2741,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         var creativeBrief: String
         var selectedBeats: [ProjectEditorialBeatPromptContext]
         var segments: [ProjectEditorialSegmentPromptContext]
+        var candidateGroups: [ProjectFinishingCandidateGroup]
     }
 
     private struct ProjectReviewContext: Codable {

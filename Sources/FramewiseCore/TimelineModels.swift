@@ -748,6 +748,95 @@ public enum EditEngine {
         }
         let passages = orderedPassageIndices.map { sourcePassages[$0] }
 
+        return try assembleTranscriptPassages(project, passages: passages)
+    }
+
+    /// Builds a gapless edit from explicitly grouped editorial passages. Captions
+    /// inside one group may be separated by short uncaptioned gaps; the complete
+    /// source range between the first and last cue is retained so words between
+    /// cues are not silently removed from the interview audio.
+    public static func assembleTranscriptSelection(
+        _ project: ProjectDocument,
+        orderedCaptionPassages: [[UUID]]
+    ) throws -> ProjectDocument {
+        try validate(project)
+        guard let captionTrackID = project.captionTrack?.id,
+              !orderedCaptionPassages.isEmpty,
+              orderedCaptionPassages.allSatisfy({ !$0.isEmpty }) else {
+            throw TimelineError.invalidTranscriptSelection
+        }
+
+        let captionsByID = Dictionary(uniqueKeysWithValues: project.captions.map { ($0.id, $0) })
+        let flattenedIDs = orderedCaptionPassages.flatMap { $0 }
+        guard Set(flattenedIDs).count == flattenedIDs.count else {
+            throw TimelineError.invalidTranscriptSelection
+        }
+
+        var passages = [TranscriptAssemblyPassage]()
+        for captionIDs in orderedCaptionPassages {
+            let captions = captionIDs.compactMap { captionsByID[$0] }
+            guard captions.count == captionIDs.count,
+                  captions.allSatisfy({
+                      $0.trackID == captionTrackID
+                          && $0.startFrame >= 0
+                          && $0.endFrame > $0.startFrame
+                          && $0.endFrame <= project.durationFrames
+                          && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                  }) else {
+                throw TimelineError.invalidTranscriptSelection
+            }
+            let chronological = captions.sorted {
+                if $0.startFrame != $1.startFrame { return $0.startFrame < $1.startFrame }
+                return $0.endFrame < $1.endFrame
+            }
+            guard chronological.map(\.id) == captionIDs,
+                  let first = chronological.first,
+                  let last = chronological.last else {
+                throw TimelineError.invalidTranscriptSelection
+            }
+
+            let range = first.startFrame..<last.endFrame
+            let overlappingCaptions = project.captions
+                .filter {
+                    $0.trackID == captionTrackID
+                        && $0.startFrame < range.upperBound
+                        && $0.endFrame > range.lowerBound
+                }
+            guard overlappingCaptions.allSatisfy({
+                $0.startFrame >= range.lowerBound && $0.endFrame <= range.upperBound
+            }) else {
+                throw TimelineError.invalidTranscriptSelection
+            }
+            let passageCaptions = overlappingCaptions
+                .sorted {
+                    if $0.startFrame != $1.startFrame { return $0.startFrame < $1.startFrame }
+                    return $0.endFrame < $1.endFrame
+                }
+            guard Set(captionIDs).isSubset(of: Set(passageCaptions.map(\.id))) else {
+                throw TimelineError.invalidTranscriptSelection
+            }
+            passages.append(TranscriptAssemblyPassage(range: range, captions: passageCaptions))
+        }
+
+        let sourceOrderedRanges = passages.map(\.range).sorted { $0.lowerBound < $1.lowerBound }
+        guard zip(sourceOrderedRanges, sourceOrderedRanges.dropFirst()).allSatisfy({ $0.0.upperBound <= $0.1.lowerBound }) else {
+            throw TimelineError.invalidTranscriptSelection
+        }
+        let visibleVideoTrackIDs = Set(project.tracks
+            .filter { $0.kind == .video && !$0.isHidden }
+            .map(\.id))
+        guard passages.allSatisfy({ hasVisibleVideoCoverage(in: $0.range, project: project, trackIDs: visibleVideoTrackIDs) }) else {
+            throw TimelineError.invalidTranscriptSelection
+        }
+
+        return try assembleTranscriptPassages(project, passages: passages)
+    }
+
+    private static func assembleTranscriptPassages(
+        _ project: ProjectDocument,
+        passages: [TranscriptAssemblyPassage]
+    ) throws -> ProjectDocument {
+
         var assembled = project
         assembled.id = UUID()
         assembled.name = "\(project.name) Transcript Assembly"

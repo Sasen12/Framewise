@@ -57,6 +57,62 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func compilerPreservesSpeechBetweenCaptionsGroupedIntoOneEditorialPassage() throws {
+        var fixture = makeFixture()
+        fixture.project.captions[0].startFrame = 10
+        fixture.project.captions[0].endFrame = 35
+        fixture.project.captions[0].text = "The brake pad began to fail as soon as I"
+        fixture.project.captions[1].startFrame = 60
+        fixture.project.captions[1].endFrame = 85
+        fixture.project.captions[1].text = "called her and explained the problem."
+        fixture.project.captions[2].startFrame = 100
+        fixture.project.captions[2].endFrame = 125
+        fixture.project.captions[2].text = "We kept the repair record."
+
+        let request = try ProjectEditorialContextBuilder.request(
+            for: "Tell a clear story about the repair.",
+            in: fixture.project,
+            beatGapSeconds: 0.5
+        )
+        #expect(request.beats.count == 2)
+        let groupedOpening = try #require(request.beats.first)
+        #expect(groupedOpening.captionIDs == [fixture.firstCaptionID, fixture.secondCaptionID])
+        #expect(groupedOpening.availableDurationSeconds == 3.0)
+
+        let plan = ProjectEditorialPlan(
+            intent: "Explain the problem and its resolution.",
+            summary: "Open with the full customer incident, then resolve the repair story.",
+            primaryAssetID: fixture.interviewAssetID,
+            orderedBeatIDs: request.beats.map(\.id)
+        )
+        let compiled = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: fixture.project)
+        let videoClips = compiled.clips
+            .filter { $0.trackID == fixture.videoTrackID }
+            .sorted { $0.timelineStartFrame < $1.timelineStartFrame }
+        let audioClips = compiled.clips
+            .filter { clip in compiled.tracks.first(where: { $0.id == clip.trackID })?.kind == .audio }
+
+        #expect(compiled.durationFrames == 100)
+        #expect(videoClips.count == 2)
+        #expect(videoClips[0].timelineStartFrame == 0)
+        #expect(videoClips[0].durationFrames == 75)
+        #expect(videoClips[0].sourceIn.seconds == 10.0 / 25.0)
+        #expect(videoClips[1].timelineStartFrame == 75)
+        #expect(videoClips[1].durationFrames == 25)
+        #expect(audioClips.count == 2)
+        #expect(audioClips[0].timelineStartFrame == 0)
+        #expect(audioClips[0].durationFrames == 75)
+        #expect(audioClips[0].linkedGroupID == videoClips[0].linkedGroupID)
+        #expect(compiled.captions.map(\.text) == [
+            "The brake pad began to fail as soon as I",
+            "called her and explained the problem.",
+            "We kept the repair record."
+        ])
+        #expect(compiled.captions[1].startFrame == 50)
+        #expect(compiled.captions[2].startFrame == 75)
+    }
+
+    @Test
     func compiledPlanRejectsStaleProjectAndOutOfContextBeat() throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
@@ -515,7 +571,7 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
-    func editorialBeatDurationExcludesSilenceBetweenItsCaptionCues() throws {
+    func editorialBeatDurationIncludesRetainedSourceGapBetweenCaptionCues() throws {
         var fixture = makeFixture()
         fixture.project.captions = [
             Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 25, text: "Because we can"),
@@ -525,7 +581,7 @@ struct ProjectEditorialPlanningTests {
         let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
 
         #expect(request.beats.count == 1)
-        #expect(abs(request.beats[0].availableDurationSeconds - 2) < 0.000_001)
+        #expect(abs(request.beats[0].availableDurationSeconds - 3) < 0.000_001)
         #expect(abs(request.beats[0].endSeconds - request.beats[0].startSeconds - 3) < 0.000_001)
     }
 
@@ -857,6 +913,73 @@ struct ProjectEditorialPlanningTests {
         #expect(prompt.contains("Framewise deterministically keeps the strongest-ranked candidates"))
         #expect(prompt.contains("then chooses an exact-runtime subsequence"))
         #expect(!prompt.contains("Framewise will ask for additional unique passages"))
+    }
+
+    @Test
+    func runtimeValidationTreatsSupportedOpeningCandidatesAsAlternatives() async throws {
+        var fixture = makeFixture()
+        fixture.project.captions = [
+            Caption(
+                trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 25,
+                text: "The brake-pad misunderstanding caused the customer's furious reaction."
+            ),
+            Caption(
+                trackID: fixture.project.captionTrack!.id, startFrame: 100, endFrame: 125,
+                text: "The customer's furious reaction followed the brake-pad misunderstanding."
+            ),
+            Caption(
+                trackID: fixture.project.captionTrack!.id, startFrame: 200, endFrame: 225,
+                text: "Clear progress updates help customers understand the work."
+            ),
+            Caption(
+                trackID: fixture.project.captionTrack!.id, startFrame: 300, endFrame: 325,
+                text: "Trust is essential when a customer chooses a mechanic."
+            ),
+            Caption(
+                trackID: fixture.project.captionTrack!.id, startFrame: 400, endFrame: 425,
+                text: "Honest advice helps people find a mechanic they trust."
+            )
+        ]
+        var request = try ProjectEditorialContextBuilder.request(
+            for: "Open with the brake-pad misunderstanding and the customer's reaction. Tell a concise story in 3 to 4 seconds.",
+            in: fixture.project
+        )
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 3, maximumSeconds: 4)
+
+        let outline = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Open on the customer's reaction, then show why clear communication builds trust.",
+            "summary": "Begin with the brake-pad misunderstanding and the customer's reaction, then connect clearer service updates to the trust customers place in a mechanic.",
+            "primaryAssetID": "A001",
+            "openingBeatID": "B002",
+            "candidateRanks": ["B003": 1, "B004": 2, "B005": 3],
+            "closingBeatIDs": []
+        ])
+        let finishing = try responseJSON([
+            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [outline, finishing])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(
+            for: request, model: "small-local-model",
+            options: LocalAIPlanningOptions(qualityPreset: .balanced)
+        )
+
+        #expect(plan.orderedBeatIDs.first == request.beats[1].id)
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+        #expect(captured.count == 2)
+        let body = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
+        let schema = try #require(body["format"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let opening = try #require(properties["openingBeatID"] as? [String: Any])
+        #expect(opening["enum"] as? [String] == ["B001", "B002"])
+        let ranks = try #require(properties["candidateRanks"] as? [String: Any])
+        #expect(Set((ranks["properties"] as? [String: Any] ?? [:]).keys) == Set(["B003", "B004", "B005"]))
     }
 
     @Test
@@ -1596,6 +1719,88 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func visionSuggestionRejectsPercentageConfidenceAfterOneTargetedRetry() async throws {
+        let invalidPercent = #"{"confidence":90,"summary":"A workshop with parked vehicles.","subjects":["vehicles"],"actions":[],"shotComposition":"wide shot","cameraMovement":"uncertain","lighting":"overhead","technicalQuality":"clear","backgroundActivity":[]}"#
+        let invalidRetry = #"{"confidence":95,"summary":"A workshop with parked vehicles.","subjects":["vehicles"],"actions":[],"shotComposition":"wide shot","cameraMovement":"uncertain","lighting":"overhead","technicalQuality":"clear","backgroundActivity":[]}"#
+        ProjectEditorialURLProtocol.configure(contents: [invalidPercent, invalidRetry])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        var rejected = false
+        do {
+            _ = try await provider.describeVisualSegment(
+                segmentID: "S002",
+                chronologicalFrames: [Data([1]), Data([2]), Data([3])],
+                model: "installed-local-vision-model",
+                unloadAfterRequest: true
+            )
+        } catch {
+            rejected = true
+        }
+
+        #expect(rejected)
+        let requests = ProjectEditorialURLProtocol.capturedRequests()
+        #expect(requests.count == 2)
+        let retry = try #require(try JSONSerialization.jsonObject(with: requests[1]) as? [String: Any])
+        let messages = try #require(retry["messages"] as? [[String: Any]])
+        let prompt = messages.last?["content"] as? String ?? ""
+        #expect(prompt.contains("decimal from 0.0 through 1.0"))
+        #expect(prompt.contains("never a percentage"))
+    }
+
+    @Test
+    func wheelFootageCanSupportBroadVehicleDialogueButNotBrakePadClaims() {
+        let wheelLabels = [
+            ProjectVisualLabel(name: "wheel", confidence: 0.81),
+            ProjectVisualLabel(name: "tire", confidence: 0.81),
+            ProjectVisualLabel(name: "rim", confidence: 0.72)
+        ]
+
+        #expect(ProjectBrollGrounding.isRelevant(
+            visualLabels: wheelLabels,
+            to: "She said not to touch the vehicle."
+        ))
+        #expect(!ProjectBrollGrounding.isRelevant(
+            visualLabels: wheelLabels,
+            to: "The brake pad was replaced."
+        ))
+    }
+
+    @Test
+    func brollRetrievalRanksDirectVehicleEvidenceAheadOfRelatedParts() {
+        let vehicle = ProjectEditorialFootageSegment(
+            context: ProjectEditorialSegmentContext(
+                id: "direct-vehicle", assetID: UUID(), sourceName: "Vehicle on lift",
+                semanticDescription: "A vehicle is raised on a lift.", availableDurationSeconds: 3,
+                visualLabels: [ProjectVisualLabel(name: "vehicle", confidence: 0.74)]
+            ),
+            sourceStartFrame: 100,
+            durationFrames: 75
+        )
+        let wheel = ProjectEditorialFootageSegment(
+            context: ProjectEditorialSegmentContext(
+                id: "related-wheel", assetID: UUID(), sourceName: "Wheel detail",
+                semanticDescription: "A wheel and tire are visible.", availableDurationSeconds: 3,
+                visualLabels: [ProjectVisualLabel(name: "wheel", confidence: 0.98)]
+            ),
+            sourceStartFrame: 0,
+            durationFrames: 75
+        )
+
+        let ranked = ProjectBrollGrounding.rankedCandidates(
+            [wheel, vehicle], for: "She said not to touch the vehicle.", limit: 2
+        )
+
+        #expect(ranked.map(\.id) == ["direct-vehicle", "related-wheel"])
+        #expect(ProjectBrollGrounding.rankedCandidates(
+            [wheel, vehicle], for: "The brake pad was replaced.", limit: 2
+        ).isEmpty)
+    }
+
+    @Test
     func visualSuggestionCacheIsBoundToSourceModelAndAnalysisRevision() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "FramewiseVisualCache-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -1882,6 +2087,17 @@ struct ProjectEditorialPlanningTests {
         #expect(!secondContext.contains(fixture.brollSegment.id))
         #expect(!secondContext.contains("sourceStartFrame"))
         #expect(!secondContext.contains("sourceInSeconds"))
+        let contextJSON = try #require(secondContext.components(separatedBy: "\n").last)
+        let context = try #require(try JSONSerialization.jsonObject(with: Data(contextJSON.utf8)) as? [String: Any])
+        let selectedBeats = try #require(context["selectedBeats"] as? [[String: Any]])
+        #expect(selectedBeats.compactMap { $0["text"] as? String } == [
+            "Third thought about outdoor work.", "First thought about outdoor work."
+        ])
+        let candidateGroups = try #require(context["candidateGroups"] as? [[String: Any]])
+        #expect(candidateGroups.contains {
+            $0["anchorBeatID"] as? String == "B001"
+                && ($0["segmentIDs"] as? [String] ?? []).contains("S001")
+        })
     }
 
     @Test
@@ -1979,7 +2195,7 @@ struct ProjectEditorialPlanningTests {
         let item = try #require(placementSchema["items"] as? [String: Any])
         let itemProperties = try #require(item["properties"] as? [String: Any])
         let anchorSchema = try #require(itemProperties["anchorBeatID"] as? [String: Any])
-        #expect(anchorSchema["enum"] as? [String] == ["B001", "B002", "B003"])
+        #expect(anchorSchema["enum"] as? [String] == ["B001"])
     }
 
     @Test
