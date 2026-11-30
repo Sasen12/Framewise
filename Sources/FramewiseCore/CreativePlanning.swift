@@ -813,6 +813,11 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         )
         var outline = try ids.outline(from: outlineChoice)
         var planningWarnings: [String] = []
+        if boundedRequest.omittedTranscriptCueCount > 0 {
+            planningWarnings.append(
+                "Framewise left \(boundedRequest.omittedTranscriptCueCount) transcript cue(s) out of the AI context as complete passages to fit its context budget. The full captions remain in the project for manual review."
+            )
+        }
         if !withheldLowConfidenceBeatTokens.isEmpty {
             planningWarnings.append(
                 "Framewise withheld \(withheldLowConfidenceBeatTokens.count) transcript passage(s) with a minimum word confidence below 0.20 from automated selection. Their captions remain available for manual review; uncertain wording is not protected solely because it resembles a brief anchor."
@@ -1065,34 +1070,43 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 )
                 let shouldRetryBroll = !rejectedFinishingDecisions.isEmpty && correctionMaximumPlacements > 0
                 guard shouldRetryBroll || titleCorrectionNeeded || gainCorrectionNeeded else { break }
-                let correction = try await generateValidated(
-                    stage: "finishing decision correction \(retryCount + 1)",
-                    model: model,
-                    system: Self.projectFinishingCorrectionPrompt,
-                    user: Self.finishingCorrection(
-                        rejected: rejectedFinishingDecisions,
-                        accepted: finishingChoice.brollPlacements,
-                        titleCorrectionNeeded: titleCorrectionNeeded,
-                        gainCorrectionNeeded: gainCorrectionNeeded,
-                        request: boundedRequest,
-                        beats: selectedBeatsForFinishing,
-                        segments: correctionSegments,
-                    candidateGroups: correctionSelection.groups,
-                        ids: ids
-                    ),
-                    schema: Self.finishingSchema(
-                        allowedSegmentTokens: correctionSegmentTokens,
-                        allowedBeatTokens: correctionAnchorTokens,
-                        maximumPlacements: correctionMaximumPlacements,
-                        includeTitle: titleCorrectionNeeded,
-                        includeGain: gainCorrectionNeeded
-                    ),
-                    keepAlive: budget.includesEditorialReview ? "2m" : "0",
-                    maximumTokens: budget.finishingOutputTokens,
-                    contextTokens: budget.contextTokens,
-                    think: budget.usesDeepReasoning,
-                    validate: { (_: ProjectEditorialFinishingChoice) in }
-                )
+                let correction: ProjectEditorialFinishingChoice
+                do {
+                    correction = try await generateValidated(
+                        stage: "finishing decision correction \(retryCount + 1)",
+                        model: model,
+                        system: Self.projectFinishingCorrectionPrompt,
+                        user: Self.finishingCorrection(
+                            rejected: rejectedFinishingDecisions,
+                            accepted: finishingChoice.brollPlacements,
+                            titleCorrectionNeeded: titleCorrectionNeeded,
+                            gainCorrectionNeeded: gainCorrectionNeeded,
+                            request: boundedRequest,
+                            beats: selectedBeatsForFinishing,
+                            segments: correctionSegments,
+                            candidateGroups: correctionSelection.groups,
+                            ids: ids
+                        ),
+                        schema: Self.finishingSchema(
+                            allowedSegmentTokens: correctionSegmentTokens,
+                            allowedBeatTokens: correctionAnchorTokens,
+                            maximumPlacements: correctionMaximumPlacements,
+                            includeTitle: titleCorrectionNeeded,
+                            includeGain: gainCorrectionNeeded
+                        ),
+                        keepAlive: budget.includesEditorialReview ? "2m" : "0",
+                        maximumTokens: budget.finishingOutputTokens,
+                        contextTokens: budget.contextTokens,
+                        think: budget.usesDeepReasoning,
+                        validate: { (_: ProjectEditorialFinishingChoice) in }
+                    )
+                } catch {
+                    let detail = String(error.localizedDescription.prefix(240))
+                    finishingFieldWarnings.append(
+                        "Framewise stopped the optional finishing correction after an inference error: \(detail). The \(finishingChoice.brollPlacements.count) previously validated cutaway(s) and any accepted title or dialogue adjustment remain in the plan."
+                    )
+                    break
+                }
                 retryCount += 1
 
                 let correctionSegmentIDs = Set(correctionSegments.map(\.id))

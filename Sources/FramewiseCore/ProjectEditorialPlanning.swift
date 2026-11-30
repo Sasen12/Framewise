@@ -377,6 +377,9 @@ public struct ProjectEditorialRequest: Hashable, Sendable {
     public var assets: [ProjectEditorialAssetContext]
     public var clips: [ProjectEditorialClipContext]
     public var beats: [ProjectEditorialBeatContext]
+    /// Number of transcript cues excluded only because the context builder's
+    /// complete-passage budget was reached. Those cues remain in the project.
+    public var omittedTranscriptCueCount: Int = 0
     public var segments: [ProjectEditorialSegmentContext]
     public var segmentCatalog: [ProjectEditorialFootageSegment]
     public var primaryVideoAssetIDs: Set<UUID>
@@ -647,7 +650,7 @@ public enum ProjectEditorialContextBuilder {
         visualProfiles: [ProjectMediaVisualProfile] = [],
         maximumAssets: Int = 100,
         maximumClips: Int = 160,
-        maximumCaptionCues: Int = 320,
+        maximumCaptionCues: Int = 1_024,
         footageSegments: [ProjectEditorialFootageSegment] = [],
         maximumFootageSegments: Int = 128,
         beatGapSeconds: Double = 0.5
@@ -683,32 +686,13 @@ public enum ProjectEditorialContextBuilder {
             }
 
         let captionTrackID = project.captionTrack?.id
-        var captions = project.captions
+        let captions = project.captions
             .filter { captionTrackID == nil || $0.trackID == captionTrackID }
             .sorted {
                 if $0.startFrame != $1.startFrame { return $0.startFrame < $1.startFrame }
                 if $0.endFrame != $1.endFrame { return $0.endFrame < $1.endFrame }
                 return $0.id.uuidString < $1.id.uuidString
             }
-        if captions.count > max(0, maximumCaptionCues) {
-            let limit = max(0, maximumCaptionCues)
-            let selectedImportant = Array(captions.filter(\.isImportant).prefix(limit))
-            let room = max(0, limit - selectedImportant.count)
-            let ordinary = captions.filter { !$0.isImportant }
-            let sampled: [Caption]
-            if room == 0 || ordinary.isEmpty {
-                sampled = []
-            } else if ordinary.count <= room {
-                sampled = ordinary
-            } else {
-                sampled = (0..<room).map { index in
-                    let position = Double(index) * Double(ordinary.count - 1) / Double(max(1, room - 1))
-                    return ordinary[min(ordinary.count - 1, Int(position.rounded()))]
-                }
-            }
-            let retainedIDs = Set((selectedImportant + sampled).map(\.id))
-            captions = captions.filter { retainedIDs.contains($0.id) }
-        }
 
         let maxGapFrames = Int64((max(0, beatGapSeconds) * rate).rounded(.down))
         let continuationGapFrames = Int64((2.25 * rate).rounded(.down))
@@ -717,8 +701,13 @@ public enum ProjectEditorialContextBuilder {
         var groups: [[Caption]] = []
         for caption in captions {
             let cueDuration = caption.endFrame - caption.startFrame
-            if !caption.isImportant, cueDuration <= Int64((0.8 * rate).rounded(.up)),
+            if !caption.isImportant,
+               cueDuration <= Int64((0.8 * rate).rounded(.up)),
                Self.isMicroAcknowledgement(caption.text) {
+                // Keep the cue as a whole candidate unit until passage grouping
+                // finishes, then omit that unit. Dropping it here would make the
+                // context cap count a different set of cues from the compiler.
+                groups.append([caption])
                 continue
             }
             guard let last = groups.indices.last else {
@@ -756,6 +745,18 @@ public enum ProjectEditorialContextBuilder {
                 groups.append([caption])
             }
         }
+        groups.removeAll { group in
+            guard !group.contains(where: \.isImportant),
+                  let first = group.first, let last = group.last else { return false }
+            let duration = last.endFrame - first.startFrame
+            let maximumAcknowledgementFrames = Int64((0.8 * rate).rounded(.up))
+            let text = group.map(\.text).joined(separator: " ")
+            return duration <= maximumAcknowledgementFrames && Self.isMicroAcknowledgement(text)
+        }
+        let availableGroupedCueCount = groups.reduce(0) { $0 + $1.count }
+        groups = Self.boundedCaptionGroups(groups, maximumCueCount: max(0, maximumCaptionCues))
+        let retainedGroupedCueCount = groups.reduce(0) { $0 + $1.count }
+        let omittedTranscriptCueCount = max(0, availableGroupedCueCount - retainedGroupedCueCount)
         var previousBeatEndFrame: Int64?
         var beats = groups.compactMap { group -> ProjectEditorialBeatContext? in
             guard let first = group.first, let start = group.map(\.startFrame).min(), let end = group.map(\.endFrame).max() else { return nil }
@@ -851,9 +852,75 @@ public enum ProjectEditorialContextBuilder {
                 project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
             },
             assets: assets, clips: clips, beats: beats,
+            omittedTranscriptCueCount: omittedTranscriptCueCount,
             segments: segmentCatalog.map(\.context), segmentCatalog: segmentCatalog,
             primaryVideoAssetIDs: primaryVideoAssetIDs
         )
+    }
+
+    /// Applies the context-size guard only after sentence/passage grouping.
+    /// Evenly samples complete groups across source order; it never removes a
+    /// subtitle cue from inside a passage the model is allowed to select.
+    private static func boundedCaptionGroups(
+        _ groups: [[Caption]],
+        maximumCueCount: Int
+    ) -> [[Caption]] {
+        guard maximumCueCount >= 0 else { return [] }
+        let totalCueCount = groups.reduce(0) { $0 + $1.count }
+        guard totalCueCount > maximumCueCount else { return groups }
+        guard maximumCueCount > 0 else { return [] }
+
+        let importantIndices = groups.indices.filter { groups[$0].contains(where: \.isImportant) }
+        let ordinaryIndices = groups.indices.filter { !groups[$0].contains(where: \.isImportant) }
+        let importantCueCount = importantIndices.reduce(0) { $0 + groups[$1].count }
+        let selectedImportant = importantCueCount <= maximumCueCount
+            ? importantIndices
+            : balancedCaptionGroupIndices(importantIndices, groups: groups, cueBudget: maximumCueCount)
+        let selectedImportantCueCount = selectedImportant.reduce(0) { $0 + groups[$1].count }
+        let remainingCueBudget = max(0, maximumCueCount - selectedImportantCueCount)
+        let selectedOrdinary = balancedCaptionGroupIndices(
+            ordinaryIndices, groups: groups, cueBudget: remainingCueBudget
+        )
+        let selectedIndices = Set(selectedImportant + selectedOrdinary)
+        return groups.enumerated().compactMap { selectedIndices.contains($0.offset) ? $0.element : nil }
+    }
+
+    private static func balancedCaptionGroupIndices(
+        _ candidateIndices: [Int],
+        groups: [[Caption]],
+        cueBudget: Int
+    ) -> [Int] {
+        guard cueBudget > 0, !candidateIndices.isEmpty else { return [] }
+        let total = candidateIndices.reduce(0) { $0 + groups[$1].count }
+        guard total > cueBudget else { return candidateIndices }
+        var targetCount = min(candidateIndices.count, max(1, Int(
+            ceil(Double(candidateIndices.count) * Double(cueBudget) / Double(total))
+        )))
+
+        while targetCount > 0 {
+            var sampled = [Int]()
+            for slot in 0..<targetCount {
+                let position = targetCount == 1
+                    ? (candidateIndices.count - 1) / 2
+                    : Int((Double(slot) * Double(candidateIndices.count - 1) / Double(targetCount - 1)).rounded())
+                let index = candidateIndices[position]
+                if sampled.last != index { sampled.append(index) }
+            }
+            let sampledCueCount = sampled.reduce(0) { $0 + groups[$1].count }
+            if sampledCueCount <= cueBudget { return sampled }
+            targetCount -= 1
+        }
+
+        let positions = Dictionary(uniqueKeysWithValues: candidateIndices.enumerated().map { ($0.element, $0.offset) })
+        let center = Double(candidateIndices.count - 1) / 2
+        guard let nearestFitting = candidateIndices
+            .filter({ groups[$0].count <= cueBudget })
+            .min(by: {
+                abs(Double(positions[$0] ?? 0) - center) < abs(Double(positions[$1] ?? 0) - center)
+            }) else {
+            return []
+        }
+        return [nearestFitting]
     }
 
     private static func isSentenceBoundary(_ text: String) -> Bool {

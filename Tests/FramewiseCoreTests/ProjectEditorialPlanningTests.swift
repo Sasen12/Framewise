@@ -113,6 +113,35 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func transcriptContextBudgetRetainsAndCompilesCompleteCaptionPassages() throws {
+        var fixture = makeFixture()
+        let trackID = fixture.project.captionTrack!.id
+        let first = Caption(trackID: trackID, startFrame: 10, endFrame: 25, text: "The first part is")
+        let continuation = Caption(trackID: trackID, startFrame: 28, endFrame: 43, text: "the complete thought.")
+        let omittedPassage = Caption(trackID: trackID, startFrame: 100, endFrame: 125, text: "A middle passage outside this context sample.")
+        let final = Caption(trackID: trackID, startFrame: 200, endFrame: 225, text: "The final thought is still represented.")
+        fixture.project.captions = [first, continuation, omittedPassage, final]
+
+        let request = try ProjectEditorialContextBuilder.request(
+            for: "Tell the story clearly.", in: fixture.project, maximumCaptionCues: 3
+        )
+
+        #expect(request.omittedTranscriptCueCount == 1)
+        #expect(request.beats.map(\.captionIDs) == [[first.id, continuation.id], [final.id]])
+        #expect(request.beats.first?.transcript == "The first part is the complete thought.")
+
+        let plan = ProjectEditorialPlan(
+            intent: "Use complete statements.", summary: "Keep each selected passage intact.",
+            primaryAssetID: fixture.interviewAssetID, orderedBeatIDs: request.beats.map(\.id)
+        )
+        let compiled = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: fixture.project)
+
+        #expect(compiled.captions.map(\.text) == [first.text, continuation.text, final.text])
+        #expect(compiled.durationFrames == 58)
+        #expect(compiled.clips.first(where: { $0.trackID == fixture.videoTrackID })?.durationFrames == 33)
+    }
+
+    @Test
     func compiledPlanRejectsStaleProjectAndOutOfContextBeat() throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
@@ -800,6 +829,7 @@ struct ProjectEditorialPlanningTests {
             )
         ]
         var request = try ProjectEditorialContextBuilder.request(for: "Tell the interview story.", in: fixture.project)
+        request.omittedTranscriptCueCount = 2
         request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 2, maximumSeconds: 4)
         let initial = try responseJSON([
             "schemaVersion": 1,
@@ -856,6 +886,9 @@ struct ProjectEditorialPlanningTests {
         let initialPrompt = (initialMessages.last?["content"] as? String) ?? ""
         #expect(!initialPrompt.contains("An uncertain phrase from the interview."))
         #expect(plan.planningWarnings?.contains(where: { $0.contains("withheld 1 transcript passage") }) == true)
+        #expect(plan.planningWarnings?.contains(where: {
+            $0.contains("left 2 transcript cue(s) out of the AI context as complete passages")
+        }) == true)
     }
 
     @Test
@@ -2255,6 +2288,55 @@ struct ProjectEditorialPlanningTests {
         #expect(segmentSchema["enum"] as? [String] == ["S002"])
         #expect(properties["openingTitleText"] == nil)
         #expect(properties["dialogueGainDB"] == nil)
+    }
+
+    @Test
+    func failedBrollCorrectionKeepsPreviouslyValidatedFinishingDecisions() async throws {
+        let fixture = makeFixture()
+        var rejectedCandidate = fixture.brollSegment
+        rejectedCandidate.context.id = "broll-segment-rejected-after-retry"
+        rejectedCandidate.context.sourceName = "Second outdoor cutaway"
+        rejectedCandidate.sourceStartFrame = 20
+        let request = try ProjectEditorialContextBuilder.request(
+            for: "Tell the outdoor-work story.", in: fixture.project,
+            footageSegments: [fixture.brollSegment, rejectedCandidate]
+        )
+        let outlineJSON = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Keep the story easy to follow.",
+            "summary": "Select complete thoughts in order and finish with a resolved point.",
+            "primaryAssetID": "A001",
+            "orderedBeatIDs": ["B001", "B002", "B003"]
+        ])
+        let initialFinishing = try responseJSON([
+            "brollPlacements": [
+                ["segmentID": "S001", "anchorBeatID": "B001", "rationale": "A supported outdoor cutaway."],
+                ["segmentID": "S002", "anchorBeatID": "B002", "rationale": ""]
+            ],
+            "openingTitleText": "Workroo",
+            "dialogueGainDB": -2
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [
+            outlineJSON, initialFinishing, "not valid JSON", "still not valid JSON"
+        ])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(for: request, model: "arbitrary-local-model")
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+
+        #expect(captured.count == 4)
+        #expect(plan.brollPlacements.map(\.segmentID) == [fixture.brollSegment.id])
+        #expect(plan.openingTitleText == "Workroo")
+        #expect(plan.dialogueGainDB == -2)
+        #expect(plan.planningWarnings?.contains(where: { $0.contains("concise editorial reason") }) == true)
+        #expect(plan.planningWarnings?.contains(where: {
+            $0.contains("stopped the optional finishing correction after an inference error")
+                && $0.contains("previously validated cutaway(s)")
+        }) == true)
     }
 
     @Test
