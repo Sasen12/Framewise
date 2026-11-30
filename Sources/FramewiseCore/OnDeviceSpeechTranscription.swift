@@ -2,7 +2,7 @@ import AVFoundation
 import Foundation
 import Speech
 
-public struct OnDeviceSpeechLanguage: Identifiable, Hashable, Sendable {
+public struct SpeechTranscriptionLanguage: Identifiable, Hashable, Sendable {
     public var identifier: String
     public var name: String
     public var isInstalled: Bool
@@ -14,6 +14,9 @@ public struct OnDeviceSpeechLanguage: Identifiable, Hashable, Sendable {
         self.isInstalled = isInstalled
     }
 }
+
+/// Compatibility name for projects and callers that used the original Apple-only type.
+public typealias OnDeviceSpeechLanguage = SpeechTranscriptionLanguage
 
 public struct SpeechTranscriptionProgress: Hashable, Sendable {
     public var fractionCompleted: Double
@@ -82,8 +85,30 @@ public enum SpeechTranscriptionError: Error, LocalizedError, Equatable {
     }
 }
 
+/// Engine boundary shared by on-device transcription providers. Cache revisions
+/// are provider-owned so changing engines never reuses transcripts produced by a
+/// different recognizer, while the existing Apple cache key remains stable.
+public protocol SpeechTranscriptionEngine: Sendable {
+    var identifier: String { get }
+    var cacheRevision: String { get }
+    var isAvailable: Bool { get }
+
+    func supportedLanguages() async -> [SpeechTranscriptionLanguage]
+    func prepareLanguage(
+        identifier: String,
+        progress onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws
+    func transcribe(
+        _ request: SpeechTranscriptionRequest,
+        progress onProgress: @escaping @Sendable (SpeechTranscriptionProgress) -> Void
+    ) async throws -> SpeechTranscriptionResult
+}
+
 /// Uses Apple's on-device SpeechAnalyzer. Language assets are installed only after the user requests it.
-public struct OnDeviceSpeechTranscriptionService: Sendable {
+public struct OnDeviceSpeechTranscriptionService: SpeechTranscriptionEngine, Sendable {
+    public let identifier = "apple-speech-analyzer"
+    public let cacheRevision = "speech-analyzer-v2-confidence"
+
     public init() {}
 
     public var isAvailable: Bool {
@@ -91,7 +116,7 @@ public struct OnDeviceSpeechTranscriptionService: Sendable {
         return false
     }
 
-    public func supportedLanguages() async -> [OnDeviceSpeechLanguage] {
+    public func supportedLanguages() async -> [SpeechTranscriptionLanguage] {
         guard #available(macOS 26.0, *) else { return [] }
         let supported = await SpeechTranscriber.supportedLocales
         let installed = Set((await SpeechTranscriber.installedLocales).map(Self.canonicalIdentifier))
@@ -100,7 +125,7 @@ public struct OnDeviceSpeechTranscriptionService: Sendable {
             let name = Locale.current.localizedString(forIdentifier: locale.identifier)
                 ?? locale.localizedString(forIdentifier: identifier)
                 ?? identifier
-            return OnDeviceSpeechLanguage(
+            return SpeechTranscriptionLanguage(
                 identifier: identifier,
                 name: name,
                 isInstalled: installed.contains(identifier)
@@ -109,7 +134,7 @@ public struct OnDeviceSpeechTranscriptionService: Sendable {
         .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
-    public func installLanguage(
+    public func prepareLanguage(
         identifier: String,
         progress onProgress: @escaping @Sendable (Double) -> Void
     ) async throws {
@@ -136,6 +161,14 @@ public struct OnDeviceSpeechTranscriptionService: Sendable {
         defer { watcher.cancel() }
         try await request.downloadAndInstall()
         onProgress(1)
+    }
+
+    /// Preserved for existing Apple-specific callers.
+    public func installLanguage(
+        identifier: String,
+        progress onProgress: @escaping @Sendable (Double) -> Void
+    ) async throws {
+        try await prepareLanguage(identifier: identifier, progress: onProgress)
     }
 
     public func transcribe(

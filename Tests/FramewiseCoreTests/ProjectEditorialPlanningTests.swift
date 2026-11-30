@@ -148,6 +148,44 @@ struct ProjectEditorialPlanningTests {
             visualLabels: [ProjectVisualLabel(name: "headphones", confidence: 0.96)],
             to: "The car's brake pads need attention."
         ))
+        #expect(!ProjectBrollGrounding.isRelevant(
+            visualLabels: [
+                ProjectVisualLabel(name: "people", confidence: 0.93),
+                ProjectVisualLabel(name: "adult", confidence: 0.88)
+            ],
+            to: "People need a good mechanic and someone they can trust."
+        ))
+        #expect(!ProjectBrollGrounding.isRelevant(
+            visualLabels: [ProjectVisualLabel(name: "person", confidence: 0.94)],
+            to: "A customer needs advice about their car."
+        ))
+    }
+
+    @Test
+    func compilerRejectsMultipleCutawaysOnOneSelectedPassage() throws {
+        let fixture = makeFixture()
+        var secondSegment = fixture.brollSegment
+        secondSegment.context.id = "second-outdoor-cutaway"
+        secondSegment.sourceStartFrame = 0
+        let request = try ProjectEditorialContextBuilder.request(
+            for: "Tell the outdoor-work story.", in: fixture.project,
+            footageSegments: [fixture.brollSegment, secondSegment]
+        )
+        let plan = ProjectEditorialPlan(
+            intent: "Keep the interview clear.",
+            summary: "Use one relevant outdoor image over the first selected thought.",
+            primaryAssetID: fixture.interviewAssetID,
+            orderedBeatIDs: [fixture.firstCaptionID, fixture.secondCaptionID, fixture.thirdCaptionID],
+            brollPlacements: [
+                ProjectBrollPlacement(segmentID: fixture.brollSegment.id, anchorBeatID: fixture.firstCaptionID, rationale: "Show the exterior."),
+                ProjectBrollPlacement(segmentID: secondSegment.id, anchorBeatID: fixture.firstCaptionID, rationale: "Show another exterior.")
+            ]
+        )
+
+        #expect(throws: ProjectEditorialPlanError.self) {
+            try ProjectEditorialPlanCompiler.compile(plan, for: request, in: fixture.project)
+        }
+        #expect(fixture.project.clips.isEmpty)
     }
 
     @Test
@@ -210,7 +248,7 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
-    func editorialBeatBuilderSplitsCompleteSentencesAndRepairsShortDanglingCueEdges() throws {
+    func editorialBeatBuilderGroupsCompactStatementsAndRepairsDanglingCueEdges() throws {
         var fixture = makeFixture()
         fixture.project.captions = [
             Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 20, text: "The customer can read this."),
@@ -221,11 +259,131 @@ struct ProjectEditorialPlanningTests {
 
         let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
 
-        #expect(request.beats.count == 3)
-        #expect(request.beats[0].transcript == "The customer can read this.")
-        #expect(request.beats[1].transcript == "The mechanic explained the next step.")
-        #expect(request.beats[2].transcript == "We invited her to look at the inspection together.")
-        #expect(request.beats[2].cueCount == 2)
+        #expect(request.beats.count == 1)
+        #expect(request.beats[0].transcript == "The customer can read this. The mechanic explained the next step. We invited her to look at the inspection together.")
+        #expect(request.beats[0].cueCount == 4)
+    }
+
+    @Test
+    func editorialBeatBuilderSeparatesPunctuatedLowercaseLeadInFromFollowingThought() throws {
+        var fixture = makeFixture()
+        let falseStart = Caption(
+            trackID: fixture.project.captionTrack!.id,
+            startFrame: 0,
+            endFrame: 60,
+            text: "test, then they will actually read this.",
+            transcriptionConfidence: 0.40,
+            minimumTranscriptionConfidence: 0.08
+        )
+        let brakePadCaptions = [
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 60, endFrame: 122, text: "So replacing the brake pad, as soon as I"),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 122, endFrame: 161, text: "ran her, and when I said that the brake"),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 161, endFrame: 237, text: "pad is going to be replaced, she was furious about it.")
+        ]
+        fixture.project.captions = [falseStart] + brakePadCaptions
+        fixture.project.clips = [TimelineClip(
+            assetID: fixture.interviewAssetID,
+            trackID: fixture.videoTrackID,
+            timelineStartFrame: 0,
+            durationFrames: 250
+        )]
+
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell a clear story about earning trust.", in: fixture.project)
+
+        #expect(request.beats.count == 2)
+        #expect(request.beats[0].captionIDs == [falseStart.id])
+        #expect(request.beats[0].transcript == falseStart.text)
+        #expect(request.beats[1].captionIDs == brakePadCaptions.map(\.id))
+        #expect(request.beats[1].transcript == brakePadCaptions.map(\.text).joined(separator: " "))
+
+        // The selected later thought remains a legal unit even though its first
+        // caption touches the omitted fragment in source time.
+        let selectedPassages = try EditEngine.transcriptAssemblyPassageIDs(
+            in: fixture.project,
+            captionIDs: Set(request.beats[1].captionIDs)
+        )
+        #expect(selectedPassages == [brakePadCaptions.map(\.id)])
+    }
+
+    @Test
+    func editorialBeatBuilderKeepsUnfinishedThoughtsTogetherPastCompactPassageLimit() throws {
+        var fixture = makeFixture()
+        fixture.project.captions = [
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 180, text: "We ended up"),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 180, endFrame: 240, text: "having a conversation about the work,"),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 240, endFrame: 350, text: "which helped us understand the issue."),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 360, endFrame: 410, text: "That helped later.")
+        ]
+
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
+
+        #expect(request.beats.count == 2)
+        #expect(request.beats[0].transcript == "We ended up having a conversation about the work, which helped us understand the issue.")
+        #expect(request.beats[0].cueCount == 3)
+        #expect(request.beats[1].transcript == "That helped later.")
+    }
+
+    @Test
+    func editorialBeatsDoNotSplitSourceContiguousAssemblyPassages() throws {
+        var fixture = makeFixture()
+        fixture.project.clips = [TimelineClip(
+            assetID: fixture.interviewAssetID,
+            trackID: fixture.videoTrackID,
+            timelineStartFrame: 0,
+            durationFrames: 750
+        )]
+        fixture.project.captions = [
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 180, text: "The first complete statement explains the customer's concern."),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 180, endFrame: 400, text: "The second complete statement gives the workshop's answer."),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 410, endFrame: 460, text: "A separate short conclusion.")
+        ]
+
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
+        let selectedCaptionIDs = Set(request.beats.flatMap(\.captionIDs))
+        let safePassages = try EditEngine.transcriptAssemblyPassageIDs(
+            in: fixture.project,
+            captionIDs: selectedCaptionIDs
+        )
+
+        #expect(request.beats.count == 2)
+        #expect(request.beats[0].cueCount == 2)
+        #expect(request.beats[0].availableDurationSeconds == 16)
+        #expect(safePassages == request.beats.map(\.captionIDs))
+    }
+
+    @Test
+    func editorialBeatDurationExcludesSilenceBetweenItsCaptionCues() throws {
+        var fixture = makeFixture()
+        fixture.project.captions = [
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 25, text: "Because we can"),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 50, endFrame: 75, text: "explain every step clearly.")
+        ]
+
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
+
+        #expect(request.beats.count == 1)
+        #expect(abs(request.beats[0].availableDurationSeconds - 2) < 0.000_001)
+        #expect(abs(request.beats[0].endSeconds - request.beats[0].startSeconds - 3) < 0.000_001)
+    }
+
+    @Test
+    func editorialBeatMarksGenericIntroductionsConclusionsAndRepeatedStatements() throws {
+        var fixture = makeFixture()
+        let repeated = "This complete explanation helps every person understand the process and the important next step."
+        fixture.project.captions = [
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 60, text: "Hello everyone, I am Alex."),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 80, endFrame: 150, text: repeated),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 180, endFrame: 250, text: repeated),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 280, endFrame: 340, text: "Thanks for watching.")
+        ]
+
+        let request = try ProjectEditorialContextBuilder.request(for: "Make a short profile.", in: fixture.project)
+
+        #expect(request.beats.count == 4)
+        #expect(request.beats[0].isGreetingOrIntroduction)
+        #expect(!request.beats[1].isRepeatedStatement)
+        #expect(request.beats[2].isRepeatedStatement)
+        #expect(request.beats[3].isConclusionOrFarewell)
     }
 
     @Test
@@ -244,6 +402,41 @@ struct ProjectEditorialPlanningTests {
         #expect(abs((request.beats[1].speechPauseBeforeSeconds ?? 0) - 1.0) < 0.001)
         #expect(request.beats[1].transcript == "So the customer needed to look at the")
         #expect(request.beats[1].mayEndMidThought)
+    }
+
+    @Test
+    func runtimeOptimizerPreservesProtectedAnchorsAndNarrativeOrder() throws {
+        var fixture = makeFixture()
+        fixture.project.captions = [
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 50, text: "A supported opening statement."),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 70, endFrame: 120, text: "A complete middle detail."),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 140, endFrame: 190, text: "A supported closing statement.")
+        ]
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a four-second story.", in: fixture.project)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 4, maximumSeconds: 4)
+        let ids = request.beats.map(\.id)
+
+        let selected = try ProjectEditorialRuntimeOptimizer.select(
+            orderedBeatIDs: ids,
+            requiredBeatIDs: Set([ids[0], ids[2]]),
+            request: request
+        )
+
+        #expect(selected == [ids[0], ids[2]])
+        #expect(abs(selected.compactMap { id in request.beats.first(where: { $0.id == id })?.availableDurationSeconds }.reduce(0, +) - 4) < 0.000_001)
+    }
+
+    @Test
+    func runtimeOptimizerRejectsPoolsThatCannotMeetTheExactRange() throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 5, maximumSeconds: 5)
+
+        #expect(throws: ProjectEditorialPlanError.self) {
+            try ProjectEditorialRuntimeOptimizer.select(
+                orderedBeatIDs: request.beats.map(\.id), request: request
+            )
+        }
     }
 
     @Test
@@ -321,9 +514,10 @@ struct ProjectEditorialPlanningTests {
         let retry = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
         let schema = try #require(retry["format"] as? [String: Any])
         let properties = try #require(schema["properties"] as? [String: Any])
-        let orderedBeatIDs = try #require(properties["orderedBeatIDs"] as? [String: Any])
-        let itemSchema = try #require(orderedBeatIDs["items"] as? [String: Any])
-        #expect(itemSchema["enum"] as? [String] == ["B002", "B003"])
+        let candidateRanks = try #require(properties["candidateRanks"] as? [String: Any])
+        let rankProperties = try #require(candidateRanks["properties"] as? [String: Any])
+        #expect(Set(rankProperties.keys) == Set(["B002", "B003"]))
+        #expect(candidateRanks["required"] as? [String] == ["B002", "B003"])
         let messages = try #require(retry["messages"] as? [[String: Any]])
         let correction = messages.last?["content"] as? String ?? ""
         #expect(correction.contains("not offered as eligible candidates"))
@@ -333,8 +527,8 @@ struct ProjectEditorialPlanningTests {
         let initialRequestBody = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
         let initialSchema = try #require(initialRequestBody["format"] as? [String: Any])
         let initialProperties = try #require(initialSchema["properties"] as? [String: Any])
-        let initialBeatList = try #require(initialProperties["orderedBeatIDs"] as? [String: Any])
-        #expect((initialBeatList["items"] as? [String: Any])?["enum"] as? [String] == ["B002", "B003"])
+        let initialRanks = try #require(initialProperties["candidateRanks"] as? [String: Any])
+        #expect(Set((initialRanks["properties"] as? [String: Any] ?? [:]).keys) == Set(["B002", "B003"]))
         let initialMessages = try #require(initialRequestBody["messages"] as? [[String: Any]])
         let initialPrompt = (initialMessages.last?["content"] as? String) ?? ""
         #expect(!initialPrompt.contains("An uncertain phrase from the interview."))
@@ -342,276 +536,60 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
-    func runtimeCorrectionAddsOnlyNewPassagesToValidatedOutline() async throws {
-        let fixture = makeFixture()
-        var request = try ProjectEditorialContextBuilder.request(for: "Tell the interview story clearly.", in: fixture.project)
-        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 2, maximumSeconds: 4)
-        let initial = try responseJSON([
+    func onePassNarrativePoolUsesDeterministicRuntimeSelection() async throws {
+        var fixture = makeFixture()
+        fixture.project.captions = [
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 50, text: "The opening idea is complete."),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 70, endFrame: 120, text: "A supporting detail is clear."),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 140, endFrame: 190, text: "The final thought resolves the story.")
+        ]
+        var request = try ProjectEditorialContextBuilder.request(
+            for: "Tell a concise story in 3 to 4 seconds.", in: fixture.project
+        )
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 3, maximumSeconds: 4)
+        let outline = try responseJSON([
             "schemaVersion": 1,
-            "intent": "Open with the first complete thought.",
+            "intent": "Choose a clear, complete story sequence.",
             "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
             "primaryAssetID": "A001",
             "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B001"],
+            "candidateRanks": ["B001": 1, "B002": 2, "B003": 3],
             "closingBeatIDs": []
-        ])
-        let extensionChoice = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Add the next relevant thought after the opening passage.",
-            "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": NSNull(),
-            "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B002"],
-            "closingBeatIDs": [],
-            "insertAfterBeatID": "B001"
         ])
         let finishing = try responseJSON([
             "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
         ])
-        ProjectEditorialURLProtocol.configure(contents: [initial, extensionChoice, finishing])
+        ProjectEditorialURLProtocol.configure(contents: [outline, finishing])
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
 
-        let plan = try await provider.generateProjectPlan(for: request, model: "small-local-model")
-
-        #expect(plan.orderedBeatIDs == [fixture.firstCaptionID, fixture.secondCaptionID])
-        let captured = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(captured.count == 3)
-        let extensionRequest = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
-        let extensionSchema = try #require(extensionRequest["format"] as? [String: Any])
-        let extensionProperties = try #require(extensionSchema["properties"] as? [String: Any])
-        let candidateIDs = try #require(extensionProperties["orderedBeatIDs"] as? [String: Any])
-        let candidateSchema = try #require(candidateIDs["items"] as? [String: Any])
-        #expect(candidateSchema["enum"] as? [String] == ["B002", "B003"])
-        let messages = try #require(extensionRequest["messages"] as? [[String: Any]])
-        let extensionPrompt = messages.last?["content"] as? String ?? ""
-        #expect(extensionPrompt.contains("do not regenerate them"))
-        #expect(extensionPrompt.contains("Retained outline evidence"))
-        #expect(extensionPrompt.contains("insertAfterBeatID"))
-    }
-
-    @Test
-    func repeatedRuntimeExtensionIDGetsAFocusedSchemaCorrection() async throws {
-        let fixture = makeFixture()
-        var request = try ProjectEditorialContextBuilder.request(
-            for: "Tell a concise interview story.", in: fixture.project
-        )
-        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 3, maximumSeconds: 4)
-
-        let outline = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Start with the clearest complete thought.",
-            "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": "A001",
-            "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B001"],
-            "closingBeatIDs": []
-        ])
-        let extensionResponse = { (beatID: String, insertionID: String) throws -> String in
-            try responseJSON([
-                "schemaVersion": 1,
-                "intent": "Add the next complete idea in the interview.",
-                "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-                "primaryAssetID": NSNull(),
-                "openingBeatID": NSNull(),
-                "orderedBeatIDs": [beatID],
-                "closingBeatIDs": [],
-                "insertAfterBeatID": insertionID
-            ])
-        }
-        let finishing = try responseJSON([
-            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
-        ])
-        ProjectEditorialURLProtocol.configure(contents: [
-            outline,
-            try extensionResponse("B002", "B001"),
-            try extensionResponse("B002", "B002"), // ignored provider constraint: already retained
-            try extensionResponse("B003", "B002"),
-            finishing
-        ])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(
-            baseURL: URL(string: "http://127.0.0.1:11434")!, session: session
-        )
-
         let plan = try await provider.generateProjectPlan(
-            for: request,
-            model: "small-local-model",
+            for: request, model: "small-local-model",
             options: LocalAIPlanningOptions(qualityPreset: .balanced)
         )
 
+        #expect(plan.orderedBeatIDs == Array(request.beats.prefix(2).map { $0.id }))
         let captured = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(captured.count == 5)
-        #expect(plan.orderedBeatIDs == [fixture.firstCaptionID, fixture.secondCaptionID, fixture.thirdCaptionID])
-        let focusedRetry = try #require(try JSONSerialization.jsonObject(with: captured[3]) as? [String: Any])
-        let schema = try #require(focusedRetry["format"] as? [String: Any])
+        #expect(captured.count == 2)
+        let outlineBody = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
+        let schema = try #require(outlineBody["format"] as? [String: Any])
         let properties = try #require(schema["properties"] as? [String: Any])
-        let beatArray = try #require(properties["orderedBeatIDs"] as? [String: Any])
-        let itemSchema = try #require(beatArray["items"] as? [String: Any])
-        #expect(itemSchema["enum"] as? [String] == ["B003"])
-        #expect(beatArray["maxItems"] as? Int == 1)
-        let messages = try #require(focusedRetry["messages"] as? [[String: Any]])
-        let correction = messages.last?["content"] as? String ?? ""
-        #expect(correction.contains("previous extension was rejected"))
-        #expect(correction.contains("already retained"))
-    }
-
-    @Test
-    func runtimeExtensionCapsEachCorrectionAtFourDistinctPassages() async throws {
-        var fixture = makeFixture()
-        fixture.project.mediaAssets[0].duration = RationalTime(value: 180, timescale: 1)
-        fixture.project.captions = (0..<6).map { index in
-            Caption(
-                trackID: fixture.project.captionTrack!.id,
-                startFrame: Int64(index) * 750,
-                endFrame: Int64(index + 1) * 750,
-                text: "Complete documentary passage number \(index + 1)."
-            )
-        }
-        var request = try ProjectEditorialContextBuilder.request(
-            for: "Tell a concise story.", in: fixture.project
-        )
-        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 120, maximumSeconds: 180)
-        let outline = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Open with the first complete passage.",
-            "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": "A001",
-            "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B001"],
-            "closingBeatIDs": []
-        ])
-        let extensionChoice = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Add four distinct passages that develop the story.",
-            "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": NSNull(),
-            "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B002", "B003", "B004", "B005"],
-            "closingBeatIDs": [],
-            "insertAfterBeatID": "B001"
-        ])
-        let noNarrativeIssues = try responseJSON(["issues": []])
-        let finishing = try responseJSON([
-            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
-        ])
-        let review = try responseJSON(["strengths": [], "risks": []])
-        ProjectEditorialURLProtocol.configure(contents: [outline, extensionChoice, noNarrativeIssues, finishing, review])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-
-        let plan = try await provider.generateProjectPlan(
-            for: request,
-            model: "small-local-model",
-            options: LocalAIPlanningOptions(qualityPreset: .maximumQuality)
-        )
-
-        #expect(plan.orderedBeatIDs.count == 5)
-        let captured = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(captured.count == 5)
-        let extensionRequest = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
-        let extensionSchema = try #require(extensionRequest["format"] as? [String: Any])
-        let properties = try #require(extensionSchema["properties"] as? [String: Any])
-        let beatIDs = try #require(properties["orderedBeatIDs"] as? [String: Any])
-        #expect(beatIDs["maxItems"] as? Int == 4)
-        #expect(beatIDs["minItems"] as? Int == 2)
-        let messages = try #require(extensionRequest["messages"] as? [[String: Any]])
-        let extensionPrompt = messages.last?["content"] as? String ?? ""
-        #expect(extensionPrompt.contains("Add no more than 4 distinct passages"))
-        #expect(extensionPrompt.contains("another bounded extension"))
-        #expect(extensionPrompt.contains("pauseBeforeSeconds"))
-        #expect(extensionPrompt.contains("possibleIncompleteEnding"))
-    }
-
-    @Test
-    func runtimeOverflowExcludesOnlyFailedAdditionAndRetriesTheExtension() async throws {
-        var fixture = makeFixture()
-        fixture.project.captions.append(Caption(
-            trackID: fixture.project.captionTrack!.id,
-            startFrame: 150,
-            endFrame: 175,
-            text: "A fourth complete interview thought."
-        ))
-        var request = try ProjectEditorialContextBuilder.request(for: "Make a concise interview cut.", in: fixture.project)
-        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 2, maximumSeconds: 4)
-        request.beats[0].startSeconds = 0
-        request.beats[0].endSeconds = 1
-        request.beats[1].startSeconds = 1
-        request.beats[1].endSeconds = 6
-        request.beats[2].startSeconds = 6
-        request.beats[2].endSeconds = 7
-        request.beats[3].startSeconds = 7
-        request.beats[3].endSeconds = 8
-        let outline = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Open with the first complete interview thought.",
-            "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": "A001",
-            "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B001"],
-            "closingBeatIDs": []
-        ])
-        let tooLongExtension = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Add the longer second thought.",
-            "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": NSNull(),
-            "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B002"],
-            "closingBeatIDs": [],
-            "insertAfterBeatID": "B001"
-        ])
-        let correctedExtension = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Add a concise distinct follow-up thought.",
-            "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": NSNull(),
-            "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B003"],
-            "closingBeatIDs": [],
-            "insertAfterBeatID": "B001"
-        ])
-        let finishing = try responseJSON([
-            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
-        ])
-        let noNarrativeIssues = try responseJSON(["issues": []])
-        let review = try responseJSON(["strengths": [], "risks": []])
-        ProjectEditorialURLProtocol.configure(contents: [outline, tooLongExtension, correctedExtension, noNarrativeIssues, finishing, review])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-
-        let plan = try await provider.generateProjectPlan(
-            for: request,
-            model: "small-local-model",
-            options: LocalAIPlanningOptions(qualityPreset: .maximumQuality)
-        )
-
-        #expect(plan.orderedBeatIDs == [fixture.firstCaptionID, fixture.thirdCaptionID])
-        let captured = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(captured.count == 6)
-        let retryRequest = try #require(try JSONSerialization.jsonObject(with: captured[2]) as? [String: Any])
-        let retrySchema = try #require(retryRequest["format"] as? [String: Any])
-        let retryProperties = try #require(retrySchema["properties"] as? [String: Any])
-        let candidateList = try #require(retryProperties["orderedBeatIDs"] as? [String: Any])
-        let candidateSchema = try #require(candidateList["items"] as? [String: Any])
-        #expect(candidateSchema["enum"] as? [String] == ["B003", "B004"])
-        let messages = try #require(retryRequest["messages"] as? [[String: Any]])
-        let retryPrompt = messages.last?["content"] as? String ?? ""
-        #expect(retryPrompt.contains("above the 4-second maximum"))
-        #expect(retryPrompt.contains("only new complete passages"))
-        #expect(retryProperties["insertAfterBeatID"] != nil)
+        let ranks = try #require(properties["candidateRanks"] as? [String: Any])
+        let rankProperties = try #require(ranks["properties"] as? [String: Any])
+        #expect(Set(rankProperties.keys) == Set(["B001", "B002", "B003"]))
+        #expect(ranks["required"] as? [String] == ["B001", "B002", "B003"])
+        #expect((rankProperties["B001"] as? [String: Any])?["minimum"] as? Int == 0)
+        #expect((rankProperties["B001"] as? [String: Any])?["maximum"] as? Int == 3)
+        let messages = try #require(outlineBody["messages"] as? [[String: Any]])
+        let prompt = messages.last?["content"] as? String ?? ""
+        #expect(prompt.contains("candidateRanks"))
+        #expect(prompt.contains("Each supplied candidate ID appears as exactly one object key"))
+        #expect(prompt.contains("Framewise deterministically keeps the strongest-ranked candidates"))
+        #expect(prompt.contains("then chooses an exact-runtime subsequence"))
+        #expect(!prompt.contains("Framewise will ask for additional unique passages"))
     }
 
     @Test
@@ -637,192 +615,6 @@ struct ProjectEditorialPlanningTests {
         #expect(request.beats.contains(where: { $0.captionIDs.contains(shortMeaningfulLineID) }))
         #expect(request.beats.contains(where: { $0.captionIDs.contains(shortQuestionID) }))
         #expect(!request.beats.contains(where: { $0.captionIDs.contains(acknowledgementID) }))
-    }
-
-    @Test
-    func runtimeMissRetriesOnlyTheNarrativeOutline() async throws {
-        let fixture = makeFixture()
-        let request = try ProjectEditorialContextBuilder.request(
-            for: "Make a concise 1–2 second cut.", in: fixture.project
-        )
-        let tooLongOutline = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Tell the complete small story.",
-            "summary": "Select every available thought despite the requested short documentary runtime.",
-            "primaryAssetID": "A001",
-            "orderedBeatIDs": ["B001", "B002", "B003"]
-        ])
-        let correctedOutline = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Keep the essential point.",
-            "summary": "Keep two complete interview thoughts within the requested short runtime.",
-            "primaryAssetID": "A001",
-            "orderedBeatIDs": ["B001", "B003"]
-        ])
-        let finishingJSON = try responseJSON([
-            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
-        ])
-        ProjectEditorialURLProtocol.configure(contents: [tooLongOutline, correctedOutline, finishingJSON])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-
-        let plan = try await provider.generateProjectPlan(for: request, model: "small-local-model")
-        let captured = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(captured.count == 3)
-        #expect(plan.orderedBeatIDs == [fixture.firstCaptionID, fixture.thirdCaptionID])
-        let correctionBody = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
-        let correctionSchema = try #require(correctionBody["format"] as? [String: Any])
-        let correctionProperties = try #require(correctionSchema["properties"] as? [String: Any])
-        let correctedBeatLimit = try #require(correctionProperties["orderedBeatIDs"] as? [String: Any])
-        #expect(correctedBeatLimit["maxItems"] as? Int == 2)
-        #expect(correctedBeatLimit["items"] as? [String: Any] != nil)
-        let beatIDSchema = try #require(correctedBeatLimit["items"] as? [String: Any])
-        #expect(beatIDSchema["enum"] as? [String] == ["B001", "B003"])
-        let correctionMessages = try #require(correctionBody["messages"] as? [[String: Any]])
-        let correction = correctionMessages.last?["content"] as? String ?? ""
-        #expect(correction.contains("3.00 seconds"))
-        #expect(correction.contains("inside the requested 1–2 range"))
-        #expect(correction.contains("permits at most 2 beat IDs"))
-        #expect(correction.contains("excluded from the retry schema"))
-        #expect(correction.contains("B002"))
-        let outlineBody = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
-        let schema = try #require(outlineBody["format"] as? [String: Any])
-        let properties = try #require(schema["properties"] as? [String: Any])
-        let beatsSchema = try #require(properties["orderedBeatIDs"] as? [String: Any])
-        #expect(beatsSchema["maxItems"] as? Int == 3)
-        let openingSchema = try #require(properties["openingBeatID"] as? [String: Any])
-        #expect(openingSchema["type"] as? String == "null")
-        #expect(properties["closingBeatID"] == nil)
-        #expect((beatsSchema["maxItems"] as? Int ?? 0) <= LocalAIPlanningOptions().budget(hardware: .current).maximumBeats)
-        #expect(correction.contains("Targeted correction for the narrative outline only"))
-        #expect(correction.contains("Available transcript candidates"))
-    }
-
-    @Test
-    func runtimeShortfallCorrectionReportsTheMeasuredGapWithoutAskingModelForTiming() async throws {
-        let fixture = makeFixture()
-        var request = try ProjectEditorialContextBuilder.request(
-            for: "Make a 2–3-minute documentary.", in: fixture.project
-        )
-        request.beats[0].startSeconds = 0
-        request.beats[0].endSeconds = 60
-        request.beats[1].startSeconds = 60
-        request.beats[1].endSeconds = 119.6
-        request.beats[2].startSeconds = 119.6
-        request.beats[2].endSeconds = 149.6
-        let shortOutline = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Introduce the idea clearly.",
-            "summary": "Use two complete statements that establish the situation and the main consequence.",
-            "primaryAssetID": "A001",
-            "orderedBeatIDs": ["B001", "B002"]
-        ])
-        let runtimeExtension = try responseJSON([
-            "schemaVersion": 1,
-            "intent": "Add the complete closing thought after the retained passages.",
-            "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": NSNull(),
-            "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B003"],
-            "closingBeatIDs": [],
-            "insertAfterBeatID": "B002"
-        ])
-        let finishing = try responseJSON([
-            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
-        ])
-        ProjectEditorialURLProtocol.configure(contents: [shortOutline, runtimeExtension, finishing])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-
-        let plan = try await provider.generateProjectPlan(for: request, model: "small-local-model")
-        let captured = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(captured.count == 3)
-        #expect(plan.orderedBeatIDs.count == 3)
-        let correction = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
-        let messages = try #require(correction["messages"] as? [[String: Any]])
-        let text = messages.last?["content"] as? String ?? ""
-        #expect(text.contains("119.60 seconds"))
-        #expect(text.contains("0.40 seconds below the 120-second minimum"))
-        #expect(text.contains("Aim near 150 seconds"))
-        #expect(text.contains("do not regenerate them"))
-        #expect(text.contains("Retained outline evidence"))
-        #expect(text.contains("do not calculate durations or timestamps"))
-        let schema = try #require(correction["format"] as? [String: Any])
-        let properties = try #require(schema["properties"] as? [String: Any])
-        let beatList = try #require(properties["orderedBeatIDs"] as? [String: Any])
-        #expect(beatList["minItems"] as? Int == 1)
-        #expect(beatList["maxItems"] as? Int == 1)
-        let beatIDs = try #require(beatList["items"] as? [String: Any])
-        #expect(beatIDs["enum"] as? [String] == ["B003"])
-    }
-
-    @Test
-    func documentaryRuntimeCorrectionLeavesRoomBelowTheUpperLimit() async throws {
-        var fixture = makeFixture()
-        fixture.project.mediaAssets[0].duration = RationalTime(value: 400, timescale: 1)
-        var request = try ProjectEditorialContextBuilder.request(
-            for: "Make a 2–3-minute documentary.", in: fixture.project
-        )
-        let seed = try #require(request.beats.first)
-        request.beats = (0..<10).map { index in
-            var beat = seed
-            beat.id = UUID()
-            beat.startSeconds = Double(index) * 40
-            beat.endSeconds = beat.startSeconds + 40
-            beat.transcript = "Complete interview thought number \(index + 1) with enough context for the viewer."
-            return beat
-        }
-        let outline = { (beatIDs: [String], summary: String) throws -> String in
-            try responseJSON([
-                "schemaVersion": 1,
-                "intent": "Keep the complete documentary story clear.",
-                "summary": summary,
-                "primaryAssetID": "A001",
-                "orderedBeatIDs": beatIDs
-            ])
-        }
-        let finishing = try responseJSON([
-            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
-        ])
-        ProjectEditorialURLProtocol.configure(contents: [
-            try outline((1...5).map { String(format: "B%03d", $0) }, "The five long interview thoughts exceed the requested documentary runtime by a clear margin."),
-            try outline((2...5).map { String(format: "B%03d", $0) }, "Four complete thoughts retain the central idea within a measured documentary runtime."),
-            finishing
-        ])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-
-        let plan = try await provider.generateProjectPlan(
-            for: request,
-            model: "small-local-model",
-            options: LocalAIPlanningOptions(qualityPreset: .balanced)
-        )
-
-        let captured = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(captured.count == 3)
-        #expect(plan.orderedBeatIDs.count == 4)
-        let retry = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
-        let retrySchema = try #require(retry["format"] as? [String: Any])
-        let properties = try #require(retrySchema["properties"] as? [String: Any])
-        let beatList = try #require(properties["orderedBeatIDs"] as? [String: Any])
-        #expect(beatList["maxItems"] as? Int == 4)
-        let beatIDSchema = try #require(beatList["items"] as? [String: Any])
-        #expect(!(beatIDSchema["enum"] as? [String] ?? []).contains("B001"))
-        let correctionMessages = try #require(retry["messages"] as? [[String: Any]])
-        let correction = correctionMessages.last?["content"] as? String ?? ""
-        #expect(correction.contains("200.00 seconds"))
-        #expect(correction.contains("20.00 seconds above the 180-second maximum"))
-        #expect(correction.contains("aim near 150 seconds"))
-        #expect(correction.contains("Do not calculate durations or timestamps"))
     }
 
     @Test
@@ -932,8 +724,10 @@ struct ProjectEditorialPlanningTests {
         let properties = try #require(schema["properties"] as? [String: Any])
         let primaryAssetSchema = try #require(properties["primaryAssetID"] as? [String: Any])
         #expect(primaryAssetSchema["type"] as? String == "null")
-        let orderedSchema = try #require(properties["orderedBeatIDs"] as? [String: Any])
-        #expect(orderedSchema["uniqueItems"] as? Bool == true)
+        let rankSchema = try #require(properties["candidateRanks"] as? [String: Any])
+        #expect(rankSchema["type"] as? String == "object")
+        #expect(rankSchema["additionalProperties"] as? Bool == false)
+        #expect(rankSchema["required"] as? [String] == ["B001", "B002", "B003"])
     }
 
     @Test
@@ -975,14 +769,13 @@ struct ProjectEditorialPlanningTests {
         let retry = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
         let schema = try #require(retry["format"] as? [String: Any])
         let properties = try #require(schema["properties"] as? [String: Any])
-        let beatList = try #require(properties["orderedBeatIDs"] as? [String: Any])
-        #expect(beatList["maxItems"] as? Int == 2)
-        let itemSchema = try #require(beatList["items"] as? [String: Any])
-        #expect(itemSchema["enum"] as? [String] == ["B002", "B003"])
+        let candidateRanks = try #require(properties["candidateRanks"] as? [String: Any])
+        #expect(candidateRanks["required"] as? [String] == ["B002", "B003"])
+        #expect(Set((candidateRanks["properties"] as? [String: Any] ?? [:]).keys) == Set(["B002", "B003"]))
         let messages = try #require(retry["messages"] as? [[String: Any]])
         let correction = messages.last?["content"] as? String ?? ""
         #expect(correction.contains("repeated transcript beat IDs"))
-        #expect(correction.contains("The schema excludes B001"))
+        #expect(correction.contains("These IDs repeated and are excluded: B001"))
     }
 
     @Test
@@ -1026,7 +819,7 @@ struct ProjectEditorialPlanningTests {
         let correction = messages.last?["content"] as? String ?? ""
         #expect(correction.contains("summary must contain 45–700 non-whitespace characters"))
         #expect(correction.contains("the previous summary had 10"))
-        #expect(correction.contains("Correct only the invalid outline decisions"))
+        #expect(correction.contains("fix the validation issue"))
     }
 
     @Test
@@ -1151,68 +944,6 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
-    func maximumQualityCanTightenAnOutlineAcrossTwoTargetedRuntimeRetries() async throws {
-        let fixture = makeFixture()
-        var request = try ProjectEditorialContextBuilder.request(
-            for: "Make a concise 2–4 second cut.", in: fixture.project
-        )
-        let seed = try #require(request.beats.first)
-        request.beats = (0..<10).map { index in
-            var beat = seed
-            beat.id = UUID()
-            beat.transcript = "Complete thought \(index + 1)."
-            beat.startSeconds = Double(index) * 4
-            beat.endSeconds = beat.startSeconds + (index < 3 ? 1 : 2.5)
-            return beat
-        }
-        let outline = { (ids: [String], summary: String) throws -> String in
-            try responseJSON([
-                "schemaVersion": 1,
-                "intent": "Keep the central thought.",
-                "summary": summary,
-                "primaryAssetID": "A001",
-                "orderedBeatIDs": ids
-            ])
-        }
-        let finishingJSON = try responseJSON([
-            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
-        ])
-        ProjectEditorialURLProtocol.configure(contents: [
-            try outline(["B001", "B004", "B005"], "Select the strongest complete ideas from the full interview."),
-            try outline(["B005", "B006"], "Keep two complete ideas that explain the issue clearly."),
-            try outline(["B006"], "Keep the clearest complete idea with enough context."),
-            try responseJSON(["issues": []]),
-            finishingJSON,
-            try responseJSON(["strengths": [], "risks": []])
-        ])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-
-        let plan = try await provider.generateProjectPlan(
-            for: request,
-            model: "small-local-model",
-            options: LocalAIPlanningOptions(qualityPreset: .maximumQuality)
-        )
-        let captured = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(captured.count == 6)
-        #expect(plan.orderedBeatIDs == [request.beats[5].id])
-        for (requestIndex, expectedLimit) in [(1, 2), (2, 1)] {
-            let body = try #require(try JSONSerialization.jsonObject(with: captured[requestIndex]) as? [String: Any])
-            let schema = try #require(body["format"] as? [String: Any])
-            let properties = try #require(schema["properties"] as? [String: Any])
-            let beatArray = try #require(properties["orderedBeatIDs"] as? [String: Any])
-            #expect(beatArray["maxItems"] as? Int == expectedLimit)
-            let beatIDSchema = try #require(beatArray["items"] as? [String: Any])
-            let excluded = beatIDSchema["enum"] as? [String] ?? []
-            #expect(!excluded.contains("B004"))
-            if requestIndex == 2 { #expect(!excluded.contains("B005")) }
-        }
-    }
-
-    @Test
     func independentNarrativeReviewTriggersOnlyTargetedOutlineCorrection() async throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(
@@ -1268,13 +999,14 @@ struct ProjectEditorialPlanningTests {
         let messages = try #require(correctionBody["messages"] as? [[String: Any]])
         let correction = messages.last?["content"] as? String ?? ""
         #expect(correction.contains("B002"))
-        #expect(correction.contains("complete, transcript-supported passages"))
+        #expect(correction.contains("complete transcript evidence"))
         #expect(correction.contains("calculate timestamps"))
         let correctionSchema = try #require(correctionBody["format"] as? [String: Any])
         let correctionProperties = try #require(correctionSchema["properties"] as? [String: Any])
-        let orderedBeatIDs = try #require(correctionProperties["orderedBeatIDs"] as? [String: Any])
-        let allowed = try #require(orderedBeatIDs["items"] as? [String: Any])
-        #expect(!(allowed["enum"] as? [String] ?? []).contains("B002"))
+        let candidateRanks = try #require(correctionProperties["candidateRanks"] as? [String: Any])
+        let allowed = try #require(candidateRanks["properties"] as? [String: Any])
+        #expect(Set(allowed.keys) == Set(["B001", "B003"]))
+        #expect(!(candidateRanks["required"] as? [String] ?? []).contains("B002"))
         #expect(plan.planningWarnings?.first?.contains("independent narrative review flagged 1 passage") == true)
     }
 
@@ -1285,9 +1017,9 @@ struct ProjectEditorialPlanningTests {
         let trackID = fixture.project.captionTrack!.id
         fixture.project.captions = [
             Caption(id: fixture.firstCaptionID, trackID: trackID, startFrame: 0, endFrame: 1_500, text: "The workshop has served this neighborhood for years."),
-            Caption(id: fixture.secondCaptionID, trackID: trackID, startFrame: 1_500, endFrame: 3_000, text: "An unrelated passage about an old television."),
-            Caption(id: fixture.thirdCaptionID, trackID: trackID, startFrame: 3_000, endFrame: 4_500, text: "Customers come back because they can trust the mechanic."),
-            Caption(id: fourthCaptionID, trackID: trackID, startFrame: 4_500, endFrame: 6_000, text: "Clear progress photos help customers understand the repair.")
+            Caption(id: fixture.secondCaptionID, trackID: trackID, startFrame: 1_501, endFrame: 3_000, text: "An unrelated passage about an old television."),
+            Caption(id: fixture.thirdCaptionID, trackID: trackID, startFrame: 3_001, endFrame: 4_500, text: "Customers come back because they can trust the mechanic."),
+            Caption(id: fourthCaptionID, trackID: trackID, startFrame: 4_501, endFrame: 6_000, text: "Clear progress photos help customers understand the repair.")
         ]
         var request = try ProjectEditorialContextBuilder.request(
             for: "Make a concise 2–3-minute profile of the workshop and how it builds customer trust.",
@@ -1308,11 +1040,10 @@ struct ProjectEditorialPlanningTests {
             "schemaVersion": 1,
             "intent": "Keep the workshop context and trust ending, replacing only the irrelevant passage with useful process detail.",
             "summary": "Synopsis withheld; the editor uses only the brief and supplied transcript evidence.",
-            "primaryAssetID": NSNull(),
+            "primaryAssetID": "A001",
             "openingBeatID": NSNull(),
-            "orderedBeatIDs": ["B004"],
-            "closingBeatIDs": [],
-            "insertAfterBeatID": "B001"
+            "orderedBeatIDs": ["B001", "B004", "B003"],
+            "closingBeatIDs": []
         ])
         let finishing = try responseJSON([
             "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
@@ -1344,12 +1075,13 @@ struct ProjectEditorialPlanningTests {
         let correctionBody = try #require(try JSONSerialization.jsonObject(with: captured[2]) as? [String: Any])
         let correctionSchema = try #require(correctionBody["format"] as? [String: Any])
         let correctionProperties = try #require(correctionSchema["properties"] as? [String: Any])
-        let orderedBeatIDs = try #require(correctionProperties["orderedBeatIDs"] as? [String: Any])
-        #expect((orderedBeatIDs["items"] as? [String: Any])?["enum"] as? [String] == ["B004"])
+        let candidateRanks = try #require(correctionProperties["candidateRanks"] as? [String: Any])
+        #expect(Set((candidateRanks["properties"] as? [String: Any] ?? [:]).keys) == Set(["B001", "B003", "B004"]))
+        #expect(candidateRanks["required"] as? [String] == ["B001", "B003", "B004"])
         let messages = try #require(correctionBody["messages"] as? [[String: Any]])
         let correctionText = (messages.last?["content"] as? String) ?? ""
-        #expect(correctionText.contains("marked these passages for replacement: B002"))
-        #expect(correctionText.contains("retained narrative"))
+        #expect(correctionText.contains("The independent reviewer flagged B002 for replacement"))
+        #expect(correctionText.contains("complete, transcript-supported passages"))
         #expect(correctionText.contains("The workshop has served this neighborhood for years."))
         #expect(!correctionText.contains("An unrelated passage about an old television."))
     }
@@ -1383,6 +1115,7 @@ struct ProjectEditorialPlanningTests {
             beat.transcript = "Editorial beat \(index + 1)"
             beat.startSeconds = Double(index) * 14
             beat.endSeconds = beat.startSeconds + 14
+            beat.editorialDurationSeconds = 14
             return beat
         }
 
@@ -1537,49 +1270,22 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
-    func runtimeExtensionSelectionCapacityScalesWithThePlanningBudget() {
-        #expect(OllamaCreativePlanProvider.maximumRuntimeExtensionBeatCount(outputTokenBudget: 768, contextTokens: 4_096) == 4)
-        #expect(OllamaCreativePlanProvider.maximumRuntimeExtensionBeatCount(outputTokenBudget: 2_048, contextTokens: 8_192) == 4)
-        #expect(OllamaCreativePlanProvider.maximumRuntimeExtensionBeatCount(outputTokenBudget: 4_096, contextTokens: 8_192) == 4)
-        #expect(OllamaCreativePlanProvider.maximumRuntimeExtensionBeatCount(outputTokenBudget: 4_096, contextTokens: 32_768) == 12)
-    }
-
-    @Test
     func initialOutlineCapacityScalesWithContextAndOutputBudget() {
         #expect(OllamaCreativePlanProvider.maximumInitialOutlineBeatCount(
             maximumTotalBeats: 180, contextTokens: 4_096, outputTokenBudget: 768
-        ) == 4)
+        ) == 32)
         #expect(OllamaCreativePlanProvider.maximumInitialOutlineBeatCount(
             maximumTotalBeats: 180, contextTokens: 8_192, outputTokenBudget: 4_096
-        ) == 4)
+        ) == 64)
         #expect(OllamaCreativePlanProvider.maximumInitialOutlineBeatCount(
             maximumTotalBeats: 180, contextTokens: 11_264, outputTokenBudget: 4_096
-        ) == 5)
+        ) == 64)
         #expect(OllamaCreativePlanProvider.maximumInitialOutlineBeatCount(
             maximumTotalBeats: 180, contextTokens: 32_768, outputTokenBudget: 4_096
-        ) == 16)
+        ) == 64)
         #expect(OllamaCreativePlanProvider.maximumInitialOutlineBeatCount(
             maximumTotalBeats: 5, contextTokens: 32_768, outputTokenBudget: 4_096
         ) == 5)
-    }
-
-    @Test
-    func runtimeExtensionRetryAllowanceIncludesBoundedCorrectionHeadroom() {
-        #expect(OllamaCreativePlanProvider.maximumRuntimeExtensionRetryCount(
-            maximumTotalBeats: 3, initialBeatCount: 3, maximumGroupSize: 8
-        ) == 6)
-        #expect(OllamaCreativePlanProvider.maximumRuntimeExtensionRetryCount(
-            maximumTotalBeats: 40, initialBeatCount: 8, maximumGroupSize: 12
-        ) == 7)
-        #expect(OllamaCreativePlanProvider.maximumRuntimeExtensionRetryCount(
-            maximumTotalBeats: 180, initialBeatCount: 8, maximumGroupSize: 4
-        ) == 12)
-        #expect(OllamaCreativePlanProvider.maximumTotalTargetedRetryCount(
-            maximumRuntimeExtensionRounds: 12, baseTargetedRetries: 6
-        ) == 18)
-        #expect(OllamaCreativePlanProvider.maximumTotalTargetedRetryCount(
-            maximumRuntimeExtensionRounds: 4, baseTargetedRetries: 1
-        ) == 16)
     }
 
     @Test
@@ -1836,7 +1542,7 @@ struct ProjectEditorialPlanningTests {
         let correctionBody = try #require(try JSONSerialization.jsonObject(with: captured[2]) as? [String: Any])
         let messages = try #require(correctionBody["messages"] as? [[String: Any]])
         let correction = messages.last?["content"] as? String ?? ""
-        #expect(correction.contains("Targeted correction for the finishing plan"))
+        #expect(correction.contains("Correct only the listed rejected finishing decisions"))
         #expect(correction.contains("does not support the anchored dialogue"))
         #expect(correction.contains("wheel"))
         #expect(correction.contains("fresh air"))
@@ -1844,7 +1550,128 @@ struct ProjectEditorialPlanningTests {
         let correctionSchema = try #require(correctionBody["format"] as? [String: Any])
         let correctionProperties = try #require(correctionSchema["properties"] as? [String: Any])
         let placementSchema = try #require(correctionProperties["brollPlacements"] as? [String: Any])
-        #expect(placementSchema["maxItems"] as? Int == 0)
+        #expect(placementSchema["maxItems"] as? Int == 1)
+        let item = try #require(placementSchema["items"] as? [String: Any])
+        let itemProperties = try #require(item["properties"] as? [String: Any])
+        let anchorSchema = try #require(itemProperties["anchorBeatID"] as? [String: Any])
+        #expect(anchorSchema["enum"] as? [String] == ["B001", "B002", "B003"])
+    }
+
+    @Test
+    func invalidBrollDecisionCannotEraseValidCutawayTitleOrGain() async throws {
+        let fixture = makeFixture()
+        var rejectedCandidate = fixture.brollSegment
+        rejectedCandidate.context.id = "broll-segment-rejected"
+        rejectedCandidate.context.sourceName = "Second outdoor cutaway"
+        rejectedCandidate.sourceStartFrame = 20
+        let request = try ProjectEditorialContextBuilder.request(
+            for: "Tell the outdoor-work story.", in: fixture.project,
+            footageSegments: [fixture.brollSegment, rejectedCandidate]
+        )
+        let outlineJSON = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Keep the story easy to follow.",
+            "summary": "Select the three complete thoughts in a clear sequence and finish with a resolved point.",
+            "primaryAssetID": "A001",
+            "orderedBeatIDs": ["B001", "B002", "B003"]
+        ])
+        let initialFinishing = try responseJSON([
+            "brollPlacements": [
+                ["segmentID": "S001", "anchorBeatID": "B001", "rationale": "A supported outdoor cutaway."],
+                ["segmentID": "S002", "anchorBeatID": "B002", "rationale": ""]
+            ],
+            "openingTitleText": "Workroo",
+            "dialogueGainDB": -2
+        ])
+        let correctedFinishing = try responseJSON([
+            "brollPlacements": [[
+                "segmentID": "S002", "anchorBeatID": "B002", "rationale": "A supported exterior cutaway."
+            ]]
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [outlineJSON, initialFinishing, correctedFinishing])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(for: request, model: "arbitrary-local-model")
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+
+        #expect(captured.count == 3)
+        #expect(plan.brollPlacements.map(\.segmentID) == [fixture.brollSegment.id, rejectedCandidate.id])
+        #expect(plan.openingTitleText == "Workroo")
+        #expect(plan.dialogueGainDB == -2)
+        #expect(plan.planningWarnings?.contains(where: { $0.contains("concise editorial reason") }) == true)
+        let correctionBody = try #require(try JSONSerialization.jsonObject(with: captured[2]) as? [String: Any])
+        let schema = try #require(correctionBody["format"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let placements = try #require(properties["brollPlacements"] as? [String: Any])
+        #expect(placements["maxItems"] as? Int == 1)
+        let placementItems = try #require(placements["items"] as? [String: Any])
+        let placementProperties = try #require(placementItems["properties"] as? [String: Any])
+        let segmentSchema = try #require(placementProperties["segmentID"] as? [String: Any])
+        #expect(segmentSchema["enum"] as? [String] == ["S002"])
+        #expect(properties["openingTitleText"] == nil)
+        #expect(properties["dialogueGainDB"] == nil)
+    }
+
+    @Test
+    func duplicateCutawayAnchorRetriesOnlyRejectedPlacementAndKeepsFinishingValues() async throws {
+        let fixture = makeFixture()
+        var secondSegment = fixture.brollSegment
+        secondSegment.context.id = "second-outdoor-cutaway"
+        secondSegment.sourceStartFrame = 0
+        let request = try ProjectEditorialContextBuilder.request(
+            for: "Tell the outdoor-work story.", in: fixture.project,
+            footageSegments: [fixture.brollSegment, secondSegment]
+        )
+        let outlineJSON = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Keep the story easy to follow.",
+            "summary": "Select the three complete thoughts in a clear sequence.",
+            "primaryAssetID": "A001",
+            "orderedBeatIDs": ["B001", "B002", "B003"]
+        ])
+        let duplicateAnchorFinishing = try responseJSON([
+            "brollPlacements": [
+                ["segmentID": "S001", "anchorBeatID": "B001", "rationale": "Show one exterior."],
+                ["segmentID": "S002", "anchorBeatID": "B001", "rationale": "Show a second exterior."]
+            ],
+            "openingTitleText": "Workroo",
+            "dialogueGainDB": -2
+        ])
+        let correctedFinishing = try responseJSON([
+            "brollPlacements": [[
+                "segmentID": "S002", "anchorBeatID": "B002", "rationale": "Use this exterior over the next thought."
+            ]]
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [outlineJSON, duplicateAnchorFinishing, correctedFinishing])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(for: request, model: "arbitrary-local-model")
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+
+        #expect(captured.count == 3)
+        #expect(plan.brollPlacements.map(\.segmentID) == [fixture.brollSegment.id, secondSegment.id])
+        #expect(plan.brollPlacements.map(\.anchorBeatID) == [fixture.firstCaptionID, fixture.secondCaptionID])
+        #expect(plan.openingTitleText == "Workroo")
+        #expect(plan.dialogueGainDB == -2)
+        #expect(plan.planningWarnings?.contains(where: { $0.contains("already has an accepted cutaway") }) == true)
+        let correctionBody = try #require(try JSONSerialization.jsonObject(with: captured[2]) as? [String: Any])
+        let schema = try #require(correctionBody["format"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let placements = try #require(properties["brollPlacements"] as? [String: Any])
+        let placementItems = try #require(placements["items"] as? [String: Any])
+        let placementProperties = try #require(placementItems["properties"] as? [String: Any])
+        let segmentSchema = try #require(placementProperties["segmentID"] as? [String: Any])
+        #expect(segmentSchema["enum"] as? [String] == ["S002"])
+        #expect(properties["openingTitleText"] == nil)
+        #expect(properties["dialogueGainDB"] == nil)
     }
 
     @Test
@@ -1905,8 +1732,8 @@ struct ProjectEditorialPlanningTests {
         #expect(captured.count == 6)
         #expect(plan.orderedBeatIDs.count == 3)
         #expect(plan.brollPlacements.isEmpty)
-        #expect(plan.planningWarnings?.first?.contains("optional B-roll") == true)
-        #expect(plan.planningWarnings?.first?.contains(fixture.brollSegment.context.sourceName) == true)
+        #expect(plan.planningWarnings?.first?.contains("rejected") == true)
+        #expect(plan.planningWarnings?.first?.contains("sampled visual evidence does not support") == true)
         let lastCorrection = try #require(try JSONSerialization.jsonObject(with: captured[4]) as? [String: Any])
         let messages = try #require(lastCorrection["messages"] as? [[String: Any]])
         let correction = messages.last?[
@@ -1923,7 +1750,7 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
-    func maximumQualityUsesAnotherFinishingOnlyRetryAfterRepeatedSegmentIDs() async throws {
+    func maximumQualityKeepsFirstValidCutawayWhenLaterDecisionDuplicatesIt() async throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(
             for: "Tell the outdoor-work story.", in: fixture.project, footageSegments: [fixture.brollSegment]
@@ -1942,13 +1769,10 @@ struct ProjectEditorialPlanningTests {
             ],
             "openingTitleText": "Workroo", "dialogueGainDB": -2
         ])
-        let correctedFinishing = try responseJSON([
-            "brollPlacements": [], "openingTitleText": "Workroo", "dialogueGainDB": -2
-        ])
         let review = try JSONEncoder().encode(ProjectEditorialReview(strengths: [], risks: []))
+        let audit = try responseJSON(["issues": []])
         ProjectEditorialURLProtocol.configure(contents: [
-            outlineJSON, try responseJSON(["issues": []]), duplicateFinishing, duplicateFinishing, correctedFinishing,
-            String(decoding: review, as: UTF8.self)
+            outlineJSON, audit, duplicateFinishing, String(decoding: review, as: UTF8.self)
         ])
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
@@ -1964,23 +1788,11 @@ struct ProjectEditorialPlanningTests {
         )
         let captured = ProjectEditorialURLProtocol.capturedRequests()
 
-        #expect(captured.count == 6)
-        #expect(plan.brollPlacements.isEmpty)
+        #expect(captured.count == 4)
+        #expect(plan.brollPlacements.map(\.segmentID) == [fixture.brollSegment.id])
         #expect(plan.openingTitleText == "Workroo")
-        let retrySchema = try #require(try JSONSerialization.jsonObject(with: captured[3]) as? [String: Any])
-        let firstCorrectionMessages = try #require(retrySchema["messages"] as? [[String: Any]])
-        let firstCorrection = firstCorrectionMessages.last?["content"] as? String ?? ""
-        #expect(firstCorrection.contains("same segment ID was selected more than once"))
-        let schema = try #require(retrySchema["format"] as? [String: Any])
-        let properties = try #require(schema["properties"] as? [String: Any])
-        let placements = try #require(properties["brollPlacements"] as? [String: Any])
-        #expect(placements["maxItems"] as? Int == 0)
-        let retryBody = try #require(try JSONSerialization.jsonObject(with: captured[4]) as? [String: Any])
-        let retryMessages = try #require(retryBody["messages"] as? [[String: Any]])
-        let correction = retryMessages.last?["content"] as? String ?? ""
-        #expect(correction.contains("Targeted correction for the finishing plan only"))
-        #expect(correction.contains("unknown footage segment ID S001"))
-        #expect(correction.contains("Original validated context and allowed IDs"))
+        #expect(plan.dialogueGainDB == -2)
+        #expect(plan.planningWarnings?.contains(where: { $0.contains("selected more than once") }) == true)
     }
 
     @Test
@@ -2028,7 +1840,7 @@ struct ProjectEditorialPlanningTests {
         #expect(plan.brollPlacements.map(\.segmentID) == [fixture.brollSegment.id])
         let retryBody = try #require(try JSONSerialization.jsonObject(with: captured[2]) as? [String: Any])
         let retryMessages = try #require(retryBody["messages"] as? [[String: Any]])
-        #expect((retryMessages.last?["content"] as? String)?.contains("Targeted correction for the finishing plan") == true)
+        #expect((retryMessages.last?["content"] as? String)?.contains("Correct only the listed rejected finishing decisions") == true)
     }
 
     @Test

@@ -65,7 +65,7 @@ final class EditorStore {
     private(set) var recoveryCandidate: ProjectDocument?
     private(set) var hasPendingProjectAction = false
     private(set) var fcpxmlExportReport: FCPXMLExportReport?
-    private(set) var speechLanguages: [OnDeviceSpeechLanguage] = []
+    private(set) var speechLanguages: [SpeechTranscriptionLanguage] = []
     private(set) var transcriptDraft: [TranscriptCueDraft] = []
     private(set) var transcriptTimedSpans: [TranscriptionTimedSpan] = []
     private(set) var transcriptWordsMatchDraft = false
@@ -123,7 +123,7 @@ final class EditorStore {
     @ObservationIgnored private var previewAudioMeter: AudioMeterState?
     @ObservationIgnored private var timeObserverToken: Any?
     @ObservationIgnored private var pendingProjectAction: PendingProjectAction?
-    @ObservationIgnored private let speechTranscriptionService = OnDeviceSpeechTranscriptionService()
+    @ObservationIgnored let speechTranscriptionService: any SpeechTranscriptionEngine
     @ObservationIgnored private var speechInstallTask: Task<Void, Never>?
     @ObservationIgnored private var speechTranscriptionTask: Task<Void, Never>?
     @ObservationIgnored private var speechTranscriptionTaskID: UUID?
@@ -141,7 +141,7 @@ final class EditorStore {
         guard let caption = selectedCaption else { return false }
         return EditEngine.canRippleDelete(project, from: caption.startFrame, to: caption.endFrame)
     }
-    var selectedSpeechLanguage: OnDeviceSpeechLanguage? {
+    var selectedSpeechLanguage: SpeechTranscriptionLanguage? {
         speechLanguages.first(where: { $0.identifier == selectedSpeechLanguageIdentifier })
     }
     var canApplyTranscriptDraft: Bool {
@@ -182,7 +182,8 @@ final class EditorStore {
     var canJumpToPreviousMarker: Bool { (project.markers ?? []).contains { $0.frame < playheadFrame } }
     var canJumpToNextMarker: Bool { (project.markers ?? []).contains { $0.frame > playheadFrame } }
 
-    init() {
+    init(speechTranscriptionService: any SpeechTranscriptionEngine = OnDeviceSpeechTranscriptionService()) {
+        self.speechTranscriptionService = speechTranscriptionService
         do {
             recoveryCandidate = try ProjectRecoveryRepository.load()
             isInWorkspace = recoveryCandidate != nil
@@ -1488,7 +1489,7 @@ final class EditorStore {
                 speechInstallTask = nil
             }
             do {
-                try await speechTranscriptionService.installLanguage(identifier: identifier) { [weak self] fraction in
+                try await speechTranscriptionService.prepareLanguage(identifier: identifier) { [weak self] fraction in
                     Task { @MainActor [weak self] in
                         self?.speechProgress = fraction
                         self?.speechStatus = fraction >= 1 ? "Speech language installed." : "Downloading on-device speech language…"

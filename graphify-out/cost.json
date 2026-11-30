@@ -13,6 +13,14 @@
       "output_tokens": 0,
       "mode": "incremental",
       "path": "."
+    },
+    {
+      "date": "2026-11-30T12:56:49.000503+00:00",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "mode": "incremental",
+      "path": ".",
+      "note": "usage unmetered by collaboration tool"
     }
   ],
   "total_input_tokens": 0,

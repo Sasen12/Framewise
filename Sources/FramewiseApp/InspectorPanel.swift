@@ -1635,7 +1635,7 @@ struct CreativeAssistantPanel: View {
                     await store.refreshSpeechLanguages()
                     guard let language = store.selectedSpeechLanguage else { throw ProjectEditorialPreparationError.noAvailableSpeechLanguage }
                     guard language.isInstalled else { throw ProjectEditorialPreparationError.languageNotInstalled(language.identifier) }
-                    let preparation = try await ProjectEditorialMediaPreparer().prepare(
+                    let preparation = try await ProjectEditorialMediaPreparer(speech: store.speechTranscriptionService).prepare(
                         sourceSnapshot,
                         localeIdentifier: language.identifier
                     ) { update in

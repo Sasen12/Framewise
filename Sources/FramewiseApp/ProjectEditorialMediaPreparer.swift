@@ -39,10 +39,14 @@ enum ProjectEditorialPreparationError: Error, LocalizedError {
 /// Produces a read-only working copy for the editor's deterministic transcript
 /// compiler. Sources are processed serially and transcripts are cached locally.
 actor ProjectEditorialMediaPreparer {
-    private let speech = OnDeviceSpeechTranscriptionService()
+    private let speech: any SpeechTranscriptionEngine
     private let cache: LocalTranscriptCache
 
-    init(cache: LocalTranscriptCache = LocalTranscriptCache()) {
+    init(
+        speech: any SpeechTranscriptionEngine = OnDeviceSpeechTranscriptionService(),
+        cache: LocalTranscriptCache = LocalTranscriptCache()
+    ) {
+        self.speech = speech
         self.cache = cache
     }
 
@@ -96,7 +100,11 @@ actor ProjectEditorialMediaPreparer {
                 continue
             }
             let exactDuration = source.frameRate.time(forFrame: sourceFrameCount).seconds
-            let cacheKey = try? TranscriptCacheKey(mediaURL: asset.url, localeIdentifier: localeIdentifier)
+            let cacheKey = try? TranscriptCacheKey(
+                mediaURL: asset.url,
+                localeIdentifier: localeIdentifier,
+                engineRevision: speech.cacheRevision
+            )
             if let cacheKey, let cached = cache.load(for: cacheKey) {
                 spansByAsset[asset.id] = cached
                 cacheHits += 1

@@ -38,4 +38,27 @@ final class TranscriptCacheTests: XCTestCase {
         XCTAssertNotEqual(updatedKey, originalKey)
         XCTAssertNil(cache.load(for: updatedKey))
     }
+
+    func testTranscriptionEngineRevisionSeparatesCacheWithoutChangingAppleCacheKey() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FramewiseTranscriptEngineCache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let media = root.appending(path: "interview.mov")
+        try Data(repeating: 4, count: 32).write(to: media)
+
+        let existingKey = try TranscriptCacheKey(mediaURL: media, localeIdentifier: "en-AU")
+        let appleEngineKey = try TranscriptCacheKey(
+            mediaURL: media,
+            localeIdentifier: "en-AU",
+            engineRevision: OnDeviceSpeechTranscriptionService().cacheRevision
+        )
+        let alternateEngineKey = try TranscriptCacheKey(
+            mediaURL: media,
+            localeIdentifier: "en-AU",
+            engineRevision: "whisper.cpp-small.en-v1"
+        )
+
+        XCTAssertEqual(existingKey, appleEngineKey, "The engine boundary must retain existing Apple transcript cache hits.")
+        XCTAssertNotEqual(existingKey, alternateEngineKey, "A different transcription engine must not reuse cached recognition text.")
+    }
 }

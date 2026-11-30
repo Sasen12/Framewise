@@ -1,5 +1,133 @@
 # Workroo autonomous edit benchmark — 30 November 2026
 
+## Controlled stronger-model and shared-pipeline diagnostic — 30 November 2026
+
+### Latest matched retest after B-roll validation changes — 30 November 2026
+
+This is the current result and supersedes the earlier control/Qwen measurements below. The Codex GPT-session control and both installed Ollama models received the same current snapshot: the same brief, 106 transcript passages (57 outline-eligible), 33 visual windows, 12 media entries, available durations, labels, and structured-output constraints. Transcript preparation reused 366 timed cues; no transcription inference was needed. The GPT control plan was sent through the same deterministic runtime optimizer, compiler, project save, and renderer. It was not hand-edited. The GPT plan itself used Codex reasoning and has no callable or metered Luna endpoint; its reasoning calls, duration, and memory are unavailable, so the GPT row is not comparable as an inference-performance measurement.
+
+| Measure | Codex GPT control | Qwen3 abliterated 8B Q4_K_M | Qwen2 7B Q4_0 |
+| --- | ---: | ---: | ---: |
+| Ollama chat calls (+ `/api/show`) | Not applicable / not metered | 7 (+1) | 7 (+1) |
+| Measured chat inference duration | Not available | 261.09 s | 222.95 s |
+| Targeted correction/retry calls | Not available | 3 | 3 |
+| Deterministic compile/save + render | 44.38 s render | 61.15 s render | 57.66 s render |
+| End-to-end harness | 46.48 s | 324.68 s | 283.18 s |
+| Peak memory measure | 596 MiB process RSS; 1.44 GiB peak footprint | 6,904 MiB sampled Ollama runner RSS | 6,573 MiB sampled Ollama runner RSS |
+| Lowest sampled available/reclaimable estimate | Not measured | 0.77 GiB | 0.92 GiB |
+| Compiled runtime | 122.04 s | 150.00 s | 150.00 s |
+| Main interview sections / source jumps | 27 / 24 | 58 / 55 | 58 / 53 |
+| Median section length / sections under 1 s | 4.24 s / not counted | 2.02 s / 16 | 2.04 s / 13 |
+| Visible B-roll / title / captions | 1 / 1 / 68 | 2 / 1 / 101 | 0 / 1 / 101 |
+
+Memory values are not directly comparable: GPT values come from `/usr/bin/time -l` for the harness, while Qwen values are five-second samples of the separate Ollama runner. System available-memory figures are sampled estimates, not OS high-water marks. No model was downloaded.
+
+**What the control isolates:** the stronger Codex-generated narrative plan produced a clearer incident → customer trust → workshop process arc than either local Qwen edit. One grounded workshop/car cutaway and an opening title survived compilation and export. This is evidence that planning intelligence contributes materially. It does not establish that the whole pipeline is fixed: the first caption is still a clipped sentence fragment (“So replacing the brake pad, as soon as I”), and cutaway coverage is sparse. The render is therefore still not commercially acceptable.
+
+**What the local comparison shows:** Qwen3 now places two distinct visible workshop cutaways over relevant dialogue; the stricter one-cutaway-per-passage rule prevents overlays from masking each other. Qwen2's proposals still fail evidence grounding, so the compiler correctly emits no cutaways. Qwen3's cut remains very choppy (55 source jumps and 16 sub-second sections), while Qwen2 also has 53 jumps and 13 sub-second sections. Both retain 101 captions from the same cached transcript, including the clipped opening; caption correctness has not been human-scored. Both exports have continuous interview audio coverage and fully decoded, but no listening sign-off is claimed.
+
+**Shared pipeline diagnosis:** the prior all-or-nothing finishing behavior and generic-person false grounding are fixed and covered by regression tests. The new compiler rejects multiple cutaways on one beat, while the planner retries only rejected decisions and retains valid placements, title, and gain. The successful GPT and Qwen3 overlays show the renderer/compiler can carry supported B-roll through export. Qwen2's zero overlays are now attributable to its unsupported candidate matches under available labels, rather than silent loss in the compiler. Inputs remain a separate bottleneck: all three runs inherit the same uncorrected cached ASR, and the visible clipped opening demonstrates that the current transcript quality and segmentation do not guarantee complete spoken statements.
+
+**Comparison against InVideo:** the 145.72-second InVideo reference still opens on repair footage with a title and uses broader, more polished cutaway/reframed coverage and styled captions. The GPT control is closer in narrative arc but less visually covered; Qwen3 has two relevant cutaways but substantially choppier pacing. All Framewise candidates remain behind the reference in overall production quality.
+
+**Next direction:** stop rewriting prompts for the same Qwen models. The evidence points to multiple contributors: model reasoning limits narrative order and visual matching; the shared cached transcript produces a defective opening; sparse automatic labels make conservative B-roll grounding hard; and the prior finishing/grounding defects have now been corrected. The next isolated experiment should measure transcript quality and richer visual evidence separately on a small manually verified sample, without changing the editing architecture. Any new model trial still requires the user's permission before download. Do not claim a commercially useful autonomous edit until the rendered result passes narrative, pacing, caption, B-roll, and audio review.
+
+Current artifacts: `build/FramewiseWorkrooGPTControlBrollFixed.frameproj` and `.mov`; `build/FramewiseWorkrooQwen3BrollFixed.frameproj` and `.mov`; `build/FramewiseWorkrooQwen2BrollFixed.frameproj` and `.mov`. Frame/contact review assets, metrics, memory samples and run logs use the matching `FramewiseWorkroo*BrollFixed` / `FramewiseBrollFixed*` names under `build/`. The current full regression log is `build/FramewiseFullRegressionAfterBrollValidation.log`.
+
+### Matched GPT-session control
+
+The control used the exact same brief, 94 transcript passages (47 outline-eligible), 33 visual windows, 12 media entries, available durations, labels, and structured-output contract as the local planner. It received only bounded text and the same sparse automatic labels; it did not inspect source paths or frames. The plan was sent through the production runtime optimizer, strict compiler, project save, and video exporter without hand-editing the resulting timeline. This was generated by the reasoning capability of this Codex GPT-6 session. A separately callable GPT-6 Luna endpoint was not available, so this is **not** a metered Luna model run.
+
+| Measure | GPT-session control |
+| --- | ---: |
+| Planning/model inference calls | 0 Ollama calls; assistant reasoning calls and duration are not exposed as a meter |
+| Runtime optimization + compile/save | 0.00 s measured for the deterministic compiler/save stage |
+| Render | 45.86 s |
+| End-to-end control harness | 48.10 s (48.37 s process wall time) |
+| Peak process RSS / footprint | 377,881,000 bytes / 1,576,552,000 bytes |
+| Selected passages / compiled clips | 21 / 58 |
+| Output duration | 124.52 s, inside the 120–180 s brief |
+| B-roll overlays / opening titles | 2 / 1 |
+| Speech caption cues | 67; 7 contain a word below 0.25 confidence |
+| Export | 4K H.264 25 fps with AAC stereo; complete decode was verified for the original control export |
+
+The timeline preserves an overall incident → customer trust → workshop process/system arc and keeps interview audio continuous beneath its two silent overlays. The garage exterior from C0042 covers a general workshop line; a wheel/vehicle view from C0038 covers the car-status passage. The opening still starts with the poor ASR fragment “test, then they will actually read this.” Later passages include fragments and awkward automatic captions. The control is a **technical pass but an editorial failure**, not a commercially acceptable documentary. It improves over the two Qwen cuts by retaining two grounded cutaways and a title, but remains behind the 145.72-second InVideo reference, which opens on repair footage with a title. The Framewise control opens on the interview, and its story and captions still need substantial improvement. No human caption-accuracy percentage is claimed.
+
+The same control plan was recompiled and rendered after the granular finishing change: 21 beats, 58 clips, two overlays, 124.52 seconds, 45.86-second render, and 48.10-second harness time. This confirms that individually accepted cutaways still reach the existing deterministic compiler/export path after the finishing validation change. Process memory is from `/usr/bin/time -l`; it excludes any separate operating-system speech services and cannot be compared directly with the sampled Ollama-runner RSS in the Qwen results.
+
+### B-roll rejection root cause and regression
+
+The earlier local runs recorded 17 Qwen3 cutaway proposals with none accepted, and 24 Qwen2 proposals with two individually grounded S013→B011 proposals but no final overlays. Sparse generic labels and a text-only planner explain many unsupported suggestions, but the final loss was also caused by Framewise's finishing path: a repeated or unrelated proposal could make validation reject the whole finishing response, discarding valid cutaways, title, and gain together. Validation has now been split by decision. Valid placements, title, and gain survive unrelated rejected proposals; only rejected B-roll decisions are eligible for targeted correction, and all retained decisions still pass final strict validation before compilation.
+
+The new regression exposed a second defect in the correction candidate filter: it compared model-facing IDs (`S001`) to internal segment IDs, so an already-preserved valid cutaway remained in the retry candidates and could be proposed a second time. Filtering now maps the segment back to its model token before excluding it. Focused project-planning tests pass 53/53, including mixed valid/invalid finishing, title/gain preservation, duplicate handling, correction schema restriction, and exhausted-retry omission. The validator was not weakened. The same compiler/exporter successfully rendered both control overlays, so neither is the root cause.
+
+### Transcription engine diagnostic and local Whisper availability
+
+`SpeechTranscriptionEngine` now separates editor/preparer code from the Apple recognizer. Its engine-specific cache revision preserves the existing Apple cache key exactly; a future Whisper engine will get a different cache namespace and use the same timed-span/caption boundary. Build-for-testing succeeded after the protocol, dependency injection, and cache-key changes.
+
+On this M5 Mac, Apple SpeechTranscriber is available and its en-AU language asset is already installed. A fresh 60-second C0046.MP4 sample produced 174 time-coded recognition runs and 25 caption cues in 1.94 seconds wall time (30.9× real time). `/usr/bin/time -l` measured 37.1 MB maximum RSS and 13.9 MB peak process footprint. Speech analysis runs in system services, so these process-only values do **not** represent total model or system memory. Against the supplied, explicitly unverified SRT over the same 0–60 s window, the new output had 36 token edits across 182 SRT tokens (19.8% disagreement). That is an agreement comparison between two automatic transcripts, not Word Error Rate against verified speech. Apple supplied punctuation and word-level audio ranges, but there is no human-ground-truth timing or punctuation score yet.
+
+`whisper-cli` from whisper.cpp is installed and initializes its M5 Metal backend, but no compatible `ggml` model file is installed. A 461 MiB `faster-whisper-small.en` CTranslate2 model file is cached, but the `faster_whisper` and `ctranslate2` Python runtimes are not available in the active environment. Neither local Whisper variant could therefore be run without adding software or model files, and nothing was downloaded. Official documentation describes Apple's timed transcription preset, Whisper.cpp's Apple Silicon/Metal/Core ML and quantized execution paths, and faster-whisper's CTranslate2 implementation and word timestamps; these are research claims, not Framewise measurements: [Apple SpeechTranscriber preset](https://developer.apple.com/documentation/speech/speechtranscriber/preset/timeindexedtranscriptionwithalternatives), [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [faster-whisper](https://github.com/SYSTRAN/faster-whisper), and [OpenAI Whisper model sizes](https://github.com/openai/whisper#available-models-and-languages).
+
+### Current decisions
+
+- The shared correction filter is fixed and regression-covered; keep invalid edits rejected and retain independent valid decisions.
+- The Apple provider contract now permits a future local Whisper adapter without touching the edit engine or project format.
+- Actual ASR accuracy remains unknown because the supplied transcript is not verified and no runnable Whisper engine/model pair is present. Do not report the 19.8% cross-ASR disagreement as accuracy.
+- Do not download or install a model/runtime without the user's explicit permission. The next useful transcription comparison needs one approved, runnable local Whisper configuration and a short human-verified reference transcript.
+- Keep the current UI composition frozen. Next pipeline work should improve and measure segment-level visual evidence and candidate ranking, then repeat the same Workroo brief/control and inspect the actual rendered documentary.
+
+## Earlier Qwen-only comparison before B-roll validation fix — 30 November 2026
+
+**Both models failed the editorial acceptance test; both rendered successfully at the requested runtime.** The same deterministic optimizer, transcript segmentation, 12 original media sources, cached transcripts, candidate evidence, visual catalog, and creative brief were used for the Qwen3 8B and Qwen2 7B runs. The logged visual-catalog and anchor evidence has the same SHA-256 (`88a91f4a4759afd3f99837229397aced9cfabbf13a605c5855149db413389fde`). Model-specific context limits differed slightly (11,264 vs. 10,240 requested tokens). No downloads were made.
+
+| Measure | Qwen3 abliterated 8B Q4_K_M | Qwen2 7B Q4_0 |
+| --- | ---: | ---: |
+| End-to-end raw import to rendered export | 356.08 s (5:56) | 264.90 s (4:25) |
+| Planning wall time | 293.38 s | 203.34 s |
+| Sum of measured chat-call durations | 293.156 s | 203.129 s |
+| Render time | 60.59 s | 59.39 s |
+| HTTP requests / chat calls | 9 / 8 | 8 / 7 |
+| Targeted retry or correction calls | 4 | 3 |
+| Input / generated tokens across chat calls | 61,053 / 2,762 | 46,009 / 2,742 |
+| Selected dialogue beats | 40 | 42 |
+| Compiled runtime | 150.00 s | 150.00 s |
+| Interview cuts / source-time jumps | 53 / 49 | 55 / 51 |
+| Linked interview picture/audio pairs | 54 | 56 |
+| B-roll clips / title clips | 0 / 0 | 0 / 0 |
+| Caption cues | 96 | 98 |
+| Sampled peak Ollama runner RSS | 6,469 MiB (6.32 GiB) | 5,239 MiB (5.12 GiB) |
+| Minimum sampled reclaimable-memory estimate | 0.87 GiB | 0.88 GiB |
+
+### Editorial review
+
+- **Narrative coherence and pacing: fail.** Both openings begin at the brake-pad passage, but the first caption is the false start “test, then they will actually read this.” Both timelines then jump widely through the interview source instead of building the brief's causal sequence. For example, Qwen3's first source selections jump from 300.92 s to 399.44 s, 417.80 s, back to 399.84 s, then 351.20 s, 102.68 s, and 282.44 s. Qwen2 jumps from 300.92 s to 578.36 s, 399.44 s, and 84.92 s. The deterministic selector met the runtime, but selected 13 (Qwen3) and 15 (Qwen2) picture sections shorter than one second; median section lengths were 1.98 s and 2.04 s.
+- **Complete speech and captions: fail.** Both exports retain poor cached ASR phrases, including “pregnancy” and “And you're assassinated.” These are transcript evidence passed into the model, not generated dialogue. Both models choose them instead of rejecting them as implausible in context. The first “test…” fragment also damages the opening.
+- **B-roll relevance and visual grounding: fail.** The two rendered timelines contain interview footage only, despite the supplied catalog's 33 distinct workshop/vehicle windows. Qwen2 repeatedly proposed cutaways with unsupported scene details (for example, a workshop sign and customer reading a digital service report) even though it received no images and the sampled labels did not establish those details. No such cutaways reached the final project. Qwen3 also proposed cutaways that did not survive its correction/validation path.
+- **Factual claims: mixed.** Neither rendered cut adds model-written narration. Both retain transcript text whose recognition is visibly unreliable. The unrendered B-roll rationales contain unsupported visual claims; Framewise did not put those descriptions into the edit.
+- **Opening and ending: partial.** Both start with the requested brake-pad incident and both end on the “good mechanic” statement, but the false-start caption and disordered middle prevent a natural documentary opening and progression. Neither adds the optional title.
+- **Audio: timeline coverage passes, editorial continuity fails.** The A1 interview audio is linked and covers the timeline without holes, but 49/51 source-time jumps are hard edits without audio crossfades. Full media decode passed; no listening-based sign-off is claimed.
+- **Technical export: pass.** Both are 150.00-second H.264 3840×2160/25 fps videos with 48 kHz stereo AAC. FFmpeg fully decoded the Qwen2 export; the Qwen3 export was also fully decoded during its render check. The source media remained unchanged.
+
+### Decision and model research
+
+Qwen2 used about 30% less chat time and a lower sampled runner RSS than the current Qwen3 model, but its rendered edit was not editorially stronger. Its final self-review called the flow logical even though the visible sequence contradicted that assessment. **Do not keep rewriting prompts for these two models.** The 16 GB machine's reclaimable-memory estimate fell below 0.9 GiB during both runs; this is a sampled estimate, not an OS unified-memory high-water mark, but it leaves little practical headroom. These results do not establish acceptable 16 GB memory behavior under concurrent editing.
+
+Current model-card and Ollama-registry research identifies two more relevant candidates, neither installed here:
+
+- [Qwen3.5 4B on Ollama](https://ollama.com/library/qwen3.5) lists a 3.3–4.0 GB package, text/image input, and 256K context. [Qwen's official model card](https://huggingface.co/Qwen/Qwen3.5-4B) describes a 4B multimodal model with hybrid linear/full-attention layers. This is the headroom-first candidate; official model benchmarks are not evidence of documentary editing quality.
+- [Gemma 4 E4B on Ollama](https://ollama.com/library/gemma4/tags) lists QAT at 6.1 GB and Q4_K_M at 6.6 GB with 128K context. Google's [Gemma 4 release notes](https://blog.google/innovation-and-ai/technology/developers-tools/gemma-4/) describe native structured JSON/function-calling and improved reasoning/instruction following. This is the stronger structured-planning candidate, but its memory behavior must be measured at the app's actual context size.
+- [Gemma 4 12B QAT on Ollama](https://ollama.com/library/gemma4/tags) lists 7.2 GB and 256K context; Google says the 12B release targets laptops with 16 GB unified memory in its [model announcement](https://blog.google/innovation-and-ai/technology/developers-tools/introducing-gemma-4-12B/). This could test the upper end of the 16 GB baseline but may leave less working headroom.
+
+No candidate should be downloaded without the user's permission. Next, request approval for one specific model and run it with this same cached Workroo evidence and brief. If it also fails, record the model limitation rather than changing the planner again. Keep the previous InVideo comparison as historical reference: its 145.72-second 25 fps timeline opened on repair footage with a title and cutaways, while both latest Framewise versions are 150 seconds of interview-only material.
+
+### Current artifacts
+
+- Qwen3 project/export: `build/FramewiseWorkrooDeterministicEditorial.frameproj`, `build/FramewiseWorkrooDeterministicEditorial.mov`; contact sheet `build/FramewiseWorkrooDeterministicEditorialContactSheet.jpg`.
+- Qwen2 project/export: `build/FramewiseWorkrooQwen2_7B.frameproj`, `build/FramewiseWorkrooQwen2_7B.mov`; contact sheet `build/FramewiseWorkrooQwen2_7BContactSheet.jpg`.
+- Logs and measurements: `build/FramewiseWorkrooDeterministicEditorialRun.log`, `build/FramewiseOllamaBenchmarkMetrics_DeterministicEditorial.jsonl`, `build/FramewiseWorkrooDeterministicEditorialMemory.jsonl`; and `build/FramewiseWorkrooQwen2_7BRun.log`, `build/FramewiseOllamaMetrics_Qwen2_7B.jsonl`, `build/FramewiseWorkrooQwen2_7BMemory.jsonl`.
+- The deterministic optimizer and sentence/source-safe segmentation changes still pass the last full regression run: 121 tests in five suites (`build/FramewiseDeterministicRankTests.log`). No source project or media was edited by either benchmark.
+
 ## Result
 
 **Editorial failure; technical render pass.** The raw-media planning path produced and rendered a 143.32-second 4K timeline inside the requested 120–180-second range. The independent narrative review still reported material risks, and direct inspection of the rendered cut showed an incoherent passage order, incomplete thoughts, an introduction in the middle, and no B-roll or title. This is a rejected candidate, not an accepted edit.

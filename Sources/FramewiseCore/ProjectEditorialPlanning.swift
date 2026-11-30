@@ -50,7 +50,16 @@ public struct ProjectEditorialBeatContext: Codable, Hashable, Sendable, Identifi
     public var speechPauseBeforeSeconds: Double? = nil
     public var transcriptionConfidence: Double? = nil
     public var minimumWordTranscriptionConfidence: Double? = nil
-    public var availableDurationSeconds: Double { max(0, endSeconds - startSeconds) }
+    /// Exact occupied cue duration, excluding pauses between caption cues. The
+    /// compiler assembles those same cue ranges, so this is the runtime signal
+    /// used by the deterministic selector.
+    public var editorialDurationSeconds: Double? = nil
+    public var isGreetingOrIntroduction: Bool = false
+    public var isConclusionOrFarewell: Bool = false
+    public var isRepeatedStatement: Bool = false
+    public var availableDurationSeconds: Double {
+        editorialDurationSeconds ?? max(0, endSeconds - startSeconds)
+    }
 
     /// A conservative speech heuristic, not a claim that recognizer punctuation
     /// is perfect. It marks grammatical endings that commonly continue mid-thought.
@@ -174,6 +183,12 @@ public enum ProjectBrollGrounding {
         "to", "was", "we", "were", "what", "when", "where", "which", "who", "with", "you", "your",
         "uh", "um", "yeah", "okay", "like", "just", "really", "thing", "things", "thought", "work"
     ]
+    // Vision's broad person classifications are framing cues, not evidence that
+    // a shot depicts the subject named in dialogue. They must not ground a cutaway.
+    private static let genericHumanTerms: Set<String> = [
+        "adult", "adults", "crowd", "crowds", "group", "groups", "human", "humans",
+        "man", "men", "woman", "women", "person", "people", "individual", "individuals"
+    ]
 
     /// A few high-confidence, language-neutral topic families cover common
     /// vocabulary differences in local Vision labels without treating generic
@@ -195,9 +210,10 @@ public enum ProjectBrollGrounding {
     ]
 
     public static func isRelevant(visualLabels: [ProjectVisualLabel], to transcript: String) -> Bool {
-        let transcriptTerms = informativeTerms(in: transcript)
+        let transcriptTerms = informativeTerms(in: transcript).subtracting(genericHumanTerms)
         guard !transcriptTerms.isEmpty else { return false }
         let visualTerms = informativeTerms(in: visualLabels.filter { $0.confidence >= 0.20 }.map(\.name).joined(separator: " "))
+            .subtracting(genericHumanTerms)
         guard !visualTerms.isEmpty else { return false }
         let specificTranscriptFamilies = Set(specificConceptFamilies.enumerated().compactMap { index, family in
             transcriptTerms.isDisjoint(with: Set(family)) ? nil : index
@@ -248,6 +264,134 @@ public struct ProjectEditorialRequest: Hashable, Sendable {
     public var segments: [ProjectEditorialSegmentContext]
     public var segmentCatalog: [ProjectEditorialFootageSegment]
     public var primaryVideoAssetIDs: Set<UUID>
+}
+
+/// Deterministically chooses a runtime-valid subsequence from the model's
+/// narrative order. The model supplies editorial priority and order; Framewise
+/// owns exact durations and retains all protected opening and closing passages.
+public enum ProjectEditorialRuntimeOptimizer {
+    public static func select(
+        orderedBeatIDs: [UUID],
+        requiredBeatIDs: Set<UUID> = [],
+        request: ProjectEditorialRequest
+    ) throws -> [UUID] {
+        guard let target = request.requestedDuration else { return orderedBeatIDs }
+        guard Set(orderedBeatIDs).count == orderedBeatIDs.count else {
+            throw ProjectEditorialPlanError.invalidPlan("the runtime selector received repeated transcript IDs")
+        }
+        let beatsByID = Dictionary(uniqueKeysWithValues: request.beats.map { ($0.id, $0) })
+        guard orderedBeatIDs.allSatisfy({ beatsByID[$0] != nil }), requiredBeatIDs.isSubset(of: Set(orderedBeatIDs)) else {
+            throw ProjectEditorialPlanError.invalidPlan("the runtime selector received an unavailable protected passage")
+        }
+        let rate = request.frameRate.framesPerSecond
+        let requiredBeats = requiredBeatIDs.compactMap { beatsByID[$0] }
+        guard requiredBeats.count == requiredBeatIDs.count else {
+            throw ProjectEditorialPlanError.invalidPlan("the runtime selector could not measure a protected passage")
+        }
+        let requiredFrames = requiredBeats.reduce(Int64(0)) {
+            $0 + frameDuration(for: $1, framesPerSecond: rate)
+        }
+        let minimumFrames = Int64(ceil(target.minimumSeconds * rate - 1e-9))
+        let maximumFrames = Int64(floor(target.maximumSeconds * rate + 1e-9))
+        guard requiredFrames <= maximumFrames else {
+            throw ProjectEditorialPlanError.invalidPlan("the protected narrative passages exceed the requested runtime")
+        }
+        let remainingMinimum = max(0, minimumFrames - requiredFrames)
+        let remainingMaximum = maximumFrames - requiredFrames
+        guard remainingMaximum <= Int64(Int.max - 1) else {
+            throw ProjectEditorialPlanError.invalidPlan("the requested runtime exceeds the deterministic selector limit")
+        }
+        let candidates = orderedBeatIDs.filter { !requiredBeatIDs.contains($0) }
+        let candidateDurations = candidates.compactMap { id -> (UUID, Int)? in
+            guard let beat = beatsByID[id] else { return nil }
+            let frames = frameDuration(for: beat, framesPerSecond: rate)
+            guard frames > 0, frames <= remainingMaximum else { return nil }
+            return (id, Int(frames))
+        }
+        let availableCandidateFrames = candidateDurations.reduce(0) { $0 + $1.1 }
+        let stateLimit = min(Int(remainingMaximum), availableCandidateFrames)
+        guard remainingMinimum <= stateLimit else {
+            let availableSeconds = Double(requiredFrames + Int64(availableCandidateFrames)) / rate
+            throw ProjectEditorialPlanError.invalidPlan(
+                "the selected narrative pool cannot reach the requested runtime without cutting a passage; its maximum available duration is \(String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), availableSeconds)) seconds"
+            )
+        }
+        let stateCount = stateLimit + 1
+        let decisionCellCount = candidateDurations.count.multipliedReportingOverflow(by: stateCount)
+        guard !decisionCellCount.overflow,
+              decisionCellCount.partialValue <= 512_000_000 else {
+            throw ProjectEditorialPlanError.invalidPlan("the candidate pool is too large for bounded deterministic runtime selection")
+        }
+        let decisionByteCount = (decisionCellCount.partialValue + 7) / 8
+        var decisions = [UInt8](repeating: 0, count: decisionByteCount)
+        var bestScores = Array(repeating: -Double.infinity, count: stateCount)
+        bestScores[0] = 0
+        let midpointFrames = (minimumFrames + maximumFrames) / 2
+        let candidateCount = candidateDurations.count
+
+        for (rank, candidate) in candidateDurations.enumerated() {
+            let duration = candidate.1
+            guard let beat = beatsByID[candidate.0], duration <= stateLimit else { continue }
+            let quality = editorialScore(beat, rank: rank, candidateCount: candidateCount)
+            if stateLimit >= duration {
+                for priorDuration in stride(from: stateLimit - duration, through: 0, by: -1) {
+                    let priorScore = bestScores[priorDuration]
+                    guard priorScore.isFinite else { continue }
+                    let combinedDuration = priorDuration + duration
+                    let score = priorScore + quality
+                    if score > bestScores[combinedDuration] {
+                        bestScores[combinedDuration] = score
+                        let cell = rank * stateCount + combinedDuration
+                        decisions[cell >> 3] |= UInt8(1 << (cell & 7))
+                    }
+                }
+            }
+        }
+
+        let validDurations = (Int(remainingMinimum)...stateLimit).filter { bestScores[$0].isFinite }
+        guard let chosenDuration = validDurations.min(by: { lhs, rhs in
+            let leftDistance = abs(Int64(lhs) + requiredFrames - midpointFrames)
+            let rightDistance = abs(Int64(rhs) + requiredFrames - midpointFrames)
+            if leftDistance != rightDistance { return leftDistance < rightDistance }
+            return bestScores[lhs] > bestScores[rhs]
+        }) else {
+            let availableSeconds = Double(requiredFrames + Int64(availableCandidateFrames)) / rate
+            throw ProjectEditorialPlanError.invalidPlan(
+                "the selected narrative pool cannot reach the requested runtime without cutting a passage; its maximum available duration is \(String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), availableSeconds)) seconds"
+            )
+        }
+
+        var chosenMiddle = Set<UUID>()
+        var remainingFrames = chosenDuration
+        for rank in candidateDurations.indices.reversed() {
+            let cell = rank * stateCount + remainingFrames
+            let selected = decisions[cell >> 3] & UInt8(1 << (cell & 7)) != 0
+            guard selected else { continue }
+            chosenMiddle.insert(candidateDurations[rank].0)
+            remainingFrames -= candidateDurations[rank].1
+        }
+        let result = orderedBeatIDs.filter { requiredBeatIDs.contains($0) || chosenMiddle.contains($0) }
+        try ProjectEditorialPlanCompiler.validateRequestedDuration(beatIDs: result, request: request)
+        return result
+    }
+
+    private static func frameDuration(for beat: ProjectEditorialBeatContext, framesPerSecond: Double) -> Int64 {
+        Int64((max(0, beat.availableDurationSeconds) * framesPerSecond).rounded(.toNearestOrAwayFromZero))
+    }
+
+    private static func editorialScore(
+        _ beat: ProjectEditorialBeatContext,
+        rank: Int,
+        candidateCount: Int
+    ) -> Double {
+        let rankValue = Double(max(0, candidateCount - rank)) / Double(max(1, candidateCount))
+        let confidence = beat.transcriptionConfidence.map { min(1, max(0, $0)) } ?? 0.5
+        return (beat.isImportant ? 2.0 : 0)
+            + (beat.mayEndMidThought ? -1.0 : 0.5)
+            + (beat.isRepeatedStatement ? -3.0 : 0)
+            + confidence * 0.25
+            + rankValue * 0.1
+    }
 }
 
 /// Creative selection only. Timing, trimming and track choice are engine-owned.
@@ -441,25 +585,52 @@ public enum ProjectEditorialContextBuilder {
 
         let maxGapFrames = Int64((max(0, beatGapSeconds) * rate).rounded(.down))
         let continuationGapFrames = Int64((1.5 * rate).rounded(.down))
+        let maximumUnitFrames = Int64((8 * rate).rounded(.down))
+        let maximumUnfinishedThoughtFrames = Int64((30 * rate).rounded(.down))
         var groups: [[Caption]] = []
         for caption in captions {
+            let cueDuration = caption.endFrame - caption.startFrame
+            if !caption.isImportant, cueDuration <= Int64((0.8 * rate).rounded(.up)),
+               Self.isMicroAcknowledgement(caption.text) {
+                continue
+            }
             guard let last = groups.indices.last else {
                 groups.append([caption])
                 continue
             }
             let previousEnd = groups[last].map(\.endFrame).max() ?? caption.startFrame
             let gap = caption.startFrame - previousEnd
-            let previousText = groups[last].last?.text ?? ""
-            let continuesSentence = gap <= continuationGapFrames && Self.hasDanglingSpeechEnding(previousText)
-            let continuesOrdinaryBeat = gap <= maxGapFrames && !Self.endsCompleteSentence(previousText)
-            if continuesSentence || continuesOrdinaryBeat {
+            let previousText = groups[last].map(\.text).joined(separator: " ")
+            let standaloneCueLimit = Int64((0.45 * rate).rounded(.up))
+            let startsShortStandaloneCue = caption.endFrame - caption.startFrame <= standaloneCueLimit
+            let followsShortStandaloneCue = groups[last].count == 1
+                && groups[last][0].endFrame - groups[last][0].startFrame <= standaloneCueLimit
+            let groupStart = groups[last].map(\.startFrame).min() ?? caption.startFrame
+            let groupSpan = max(0, caption.endFrame - groupStart)
+            let sharesSourceBoundary = gap <= 0
+            // A lowercase, punctuated fragment followed immediately by a clearly
+            // capitalized sentence is often an ASR false start or a clipped opening.
+            // Keep it independently selectable instead of binding it to the stronger
+            // thought that follows. The transcript assembler still enforces source
+            // order if both touching units are selected.
+            let separatesUnreliableLeadIn = Self.endsCompleteSentence(previousText)
+                && Self.beginsWithLowercaseLetter(previousText)
+                && Self.beginsWithUppercaseLetter(caption.text)
+            let continuesThought = gap <= continuationGapFrames
+                && groupSpan < maximumUnfinishedThoughtFrames
+                && !Self.endsCompleteSentence(previousText)
+            let continuesCompactPassage = gap <= maxGapFrames && groupSpan < maximumUnitFrames
+            if !separatesUnreliableLeadIn && (sharesSourceBoundary || (
+                !startsShortStandaloneCue && !followsShortStandaloneCue
+                    && (continuesThought || continuesCompactPassage)
+            )) {
                 groups[last].append(caption)
             } else {
                 groups.append([caption])
             }
         }
         var previousBeatEndFrame: Int64?
-        let beats = groups.compactMap { group -> ProjectEditorialBeatContext? in
+        var beats = groups.compactMap { group -> ProjectEditorialBeatContext? in
             guard let first = group.first, let start = group.map(\.startFrame).min(), let end = group.map(\.endFrame).max() else { return nil }
             let transcript = String(group.map { String($0.text.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240)) }.joined(separator: " ").prefix(1_800))
             let confidenceValues = group.compactMap(\.transcriptionConfidence).filter { $0.isFinite && (0...1).contains($0) }
@@ -471,13 +642,17 @@ public enum ProjectEditorialContextBuilder {
                 .min()
             let pauseBefore = previousBeatEndFrame.map { max(0, Double(start - $0) / rate) }
             previousBeatEndFrame = max(previousBeatEndFrame ?? end, end)
+            let editorialDuration = Self.occupiedDurationSeconds(in: group, framesPerSecond: rate)
             return ProjectEditorialBeatContext(
                 id: first.id, captionIDs: group.map(\.id), startSeconds: Double(start) / rate,
                 endSeconds: Double(end) / rate, cueCount: group.count,
                 isImportant: group.contains(where: \.isImportant), transcript: transcript,
                 speechPauseBeforeSeconds: pauseBefore,
                 transcriptionConfidence: transcriptionConfidence,
-                minimumWordTranscriptionConfidence: minimumWordTranscriptionConfidence
+                minimumWordTranscriptionConfidence: minimumWordTranscriptionConfidence,
+                editorialDurationSeconds: editorialDuration,
+                isGreetingOrIntroduction: Self.isGreetingOrIntroduction(transcript),
+                isConclusionOrFarewell: Self.isConclusionOrFarewell(transcript)
             )
         }.filter { beat in
             // Omit only unmistakable micro-acknowledgements. Short substantive lines
@@ -486,6 +661,7 @@ public enum ProjectEditorialContextBuilder {
                 || beat.availableDurationSeconds >= 0.8
                 || !Self.isMicroAcknowledgement(beat.transcript)
         }
+        Self.markRepeatedStatements(in: &beats)
         let durationFrames = max(project.durationFrames, project.captions.map(\.endFrame).max() ?? 0)
         let segmentLimit = min(256, max(0, maximumFootageSegments))
         let segmentCatalog = Array(footageSegments.prefix(segmentLimit))
@@ -535,9 +711,100 @@ public enum ProjectEditorialContextBuilder {
         )
     }
 
-    private static func endsCompleteSentence(_ text: String) -> Bool {
+    private static func isSentenceBoundary(_ text: String) -> Bool {
         let ending = text.reversed().first { !$0.isWhitespace }
         return ending == "." || ending == "?" || ending == "!"
+    }
+
+    private static func beginsWithLowercaseLetter(_ text: String) -> Bool {
+        text.unicodeScalars.first(where: CharacterSet.letters.contains)
+            .map(CharacterSet.lowercaseLetters.contains) ?? false
+    }
+
+    private static func beginsWithUppercaseLetter(_ text: String) -> Bool {
+        text.unicodeScalars.first(where: CharacterSet.letters.contains)
+            .map(CharacterSet.uppercaseLetters.contains) ?? false
+    }
+
+    private static func endsCompleteSentence(_ text: String) -> Bool { isSentenceBoundary(text) }
+
+    private static func occupiedDurationSeconds(in captions: [Caption], framesPerSecond: Double) -> Double {
+        let ranges = captions.map { ($0.startFrame, $0.endFrame) }.sorted { $0.0 < $1.0 }
+        var totalFrames: Int64 = 0
+        var current: (Int64, Int64)?
+        for range in ranges {
+            guard var span = current else { current = range; continue }
+            if range.0 <= span.1 {
+                span.1 = max(span.1, range.1)
+                current = span
+            } else {
+                totalFrames += max(0, span.1 - span.0)
+                current = range
+            }
+        }
+        if let span = current { totalFrames += max(0, span.1 - span.0) }
+        return Double(totalFrames) / framesPerSecond
+    }
+
+    private static func isGreetingOrIntroduction(_ text: String) -> Bool {
+        let normalized = text
+            .lowercased()
+            .replacingOccurrences(of: "[^a-z0-9' ]", with: " ", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        let wordCount = normalized.split(separator: " ").count
+        if ["hi ", "hello ", "hey ", "welcome ", "good morning", "good afternoon", "good evening"]
+            .contains(where: normalized.hasPrefix) {
+            return wordCount <= 18
+        }
+        if normalized.hasPrefix("my name is ") { return wordCount <= 18 }
+        if normalized.hasPrefix("i am ") || normalized.hasPrefix("i'm ") { return wordCount <= 6 }
+        return false
+    }
+
+    private static func isConclusionOrFarewell(_ text: String) -> Bool {
+        let normalized = text.lowercased()
+            .replacingOccurrences(of: "[^a-z0-9' ]", with: " ", options: .regularExpression)
+            .split(whereSeparator: \.isWhitespace)
+            .joined(separator: " ")
+        let phrases = [
+            "thanks for watching", "thank you for watching", "thanks for listening", "thank you for listening",
+            "to sum up", "in conclusion", "to conclude", "that's all", "that is all", "see you next time"
+        ]
+        return phrases.contains(where: normalized.contains)
+    }
+
+    private static func markRepeatedStatements(in beats: inout [ProjectEditorialBeatContext]) {
+        guard beats.count > 1 else { return }
+        for index in beats.indices {
+            guard !beats[index].isImportant else { continue }
+            let current = normalizedStatementTerms(beats[index].transcript)
+            guard current.count >= 6 else { continue }
+            for earlierIndex in beats[..<index].indices {
+                let earlier = normalizedStatementTerms(beats[earlierIndex].transcript)
+                guard earlier.count >= 6 else { continue }
+                let intersection = current.intersection(earlier).count
+                let similarity = Double(intersection) / Double(current.union(earlier).count)
+                let shorter = min(current.count, earlier.count)
+                let coverage = Double(intersection) / Double(max(1, shorter))
+                if similarity >= 0.78 || (coverage >= 0.92 && shorter >= 8) {
+                    beats[index].isRepeatedStatement = true
+                    break
+                }
+            }
+        }
+    }
+
+    private static func normalizedStatementTerms(_ text: String) -> Set<String> {
+        let stopWords: Set<String> = [
+            "a", "an", "and", "are", "as", "at", "be", "been", "but", "by", "for", "from", "had", "has",
+            "have", "he", "her", "him", "his", "i", "in", "is", "it", "its", "of", "on", "or", "our",
+            "she", "that", "the", "their", "them", "there", "they", "this", "to", "was", "we", "were", "what",
+            "when", "where", "which", "who", "with", "you", "your"
+        ]
+        return Set(text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { $0.count >= 3 && !stopWords.contains($0) })
     }
 
     private static func isMicroAcknowledgement(_ text: String) -> Bool {
@@ -556,7 +823,7 @@ public enum ProjectEditorialContextBuilder {
     public static func hasDanglingSpeechEnding(_ text: String) -> Bool {
         guard !endsCompleteSentence(text) else { return false }
         let danglingWords: Set<String> = [
-            "a", "an", "the", "this", "that", "these", "those", "to", "of", "for", "with", "and", "or", "but",
+            "a", "an", "the", "this", "that", "these", "those", "to", "of", "for", "with", "up", "and", "or", "but",
             "because", "if", "when", "while", "as", "than", "then", "who", "which", "what", "where", "we", "i",
             "you", "it", "they", "he", "she", "my", "our", "your", "their", "his", "her", "is", "are", "was",
             "were", "be", "been", "being", "have", "has", "had", "do", "does", "did", "will", "would", "could",
@@ -592,8 +859,6 @@ public enum ProjectEditorialPlanError: Error, LocalizedError, Equatable {
     case reviewerRequestedBeatRevisions([String])
     case repeatedOutlineBeatTokens([String])
     case unavailableOutlineBeatTokens([String])
-    case reusedRuntimeExtensionBeatTokens([String])
-    case unavailableRuntimeExtensionBeatTokens([String])
 
     public var errorDescription: String? {
         switch self {
@@ -615,10 +880,6 @@ public enum ProjectEditorialPlanError: Error, LocalizedError, Equatable {
             "The narrative outline repeated transcript beat IDs: \(beatIDs.joined(separator: ", ")). Replace those IDs with distinct supplied passages."
         case let .unavailableOutlineBeatTokens(beatIDs):
             "The narrative outline selected transcript beat IDs that were not offered as eligible candidates: \(beatIDs.joined(separator: ", ")). Choose only listed passages."
-        case let .reusedRuntimeExtensionBeatTokens(beatIDs):
-            "The runtime extension repeated retained transcript beat IDs: \(beatIDs.joined(separator: ", ")). Choose different unused passages."
-        case let .unavailableRuntimeExtensionBeatTokens(beatIDs):
-            "The runtime extension selected unavailable transcript beat IDs: \(beatIDs.joined(separator: ", ")). Choose only listed candidates."
         }
     }
 }
@@ -742,6 +1003,7 @@ public enum ProjectEditorialPlanCompiler {
         }
         var overlayTracks = Array(edited.tracks.filter { $0.kind == .video }.dropFirst())
         var occupied: [UUID: [Range<Int64>]] = [:]
+        var occupiedAnchorBeatIDs = Set<UUID>()
         for clip in edited.clips where edited.tracks.first(where: { $0.id == clip.trackID })?.kind == .video {
             occupied[clip.trackID, default: []].append(clip.timelineStartFrame..<clip.timelineEndFrame)
         }
@@ -771,6 +1033,12 @@ public enum ProjectEditorialPlanCompiler {
                 throw ProjectEditorialPlanError.invalidBroll(
                     placement.segmentID,
                     "the sampled visual evidence does not support the anchored dialogue; keep the interview or choose a more relevant cutaway"
+                )
+            }
+            guard occupiedAnchorBeatIDs.insert(placement.anchorBeatID).inserted else {
+                throw ProjectEditorialPlanError.invalidBroll(
+                    placement.segmentID,
+                    "the selected passage already has a cutaway; use one cutaway per passage"
                 )
             }
             let rate = edited.frameRate.framesPerSecond
