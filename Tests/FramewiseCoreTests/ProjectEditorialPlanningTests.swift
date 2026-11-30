@@ -324,6 +324,22 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func editorialBeatBuilderKeepsUnfinishedThoughtAcrossNaturalPause() throws {
+        var fixture = makeFixture()
+        fixture.project.captions = [
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 0, endFrame: 50, text: "So we ran the workshop the first time"),
+            Caption(trackID: fixture.project.captionTrack!.id, startFrame: 95, endFrame: 400, text: "and found the repair records were hard to search.")
+        ]
+
+        let request = try ProjectEditorialContextBuilder.request(for: "Explain how the process changed.", in: fixture.project)
+
+        #expect(request.beats.count == 1)
+        #expect(request.beats[0].cueCount == 2)
+        #expect(request.beats[0].transcript == "So we ran the workshop the first time and found the repair records were hard to search.")
+        #expect(request.beats[0].mayEndMidThought == false)
+    }
+
+    @Test
     func editorialBeatsDoNotSplitSourceContiguousAssemblyPassages() throws {
         var fixture = makeFixture()
         fixture.project.clips = [TimelineClip(
@@ -427,6 +443,35 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func runtimeOptimizerPrefersFewerCompletePassagesOverMicroCuts() throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell the story in twenty seconds.", in: fixture.project)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 20, maximumSeconds: 20)
+        let template = try #require(request.beats.first)
+        request.beats = (0..<14).map { index in
+            var beat = template
+            beat.id = UUID()
+            beat.captionIDs = [UUID()]
+            beat.transcript = "A complete passage about the customer's experience."
+            beat.transcriptionConfidence = 0.5
+            beat.minimumWordTranscriptionConfidence = nil
+            beat.isImportant = false
+            beat.isRepeatedStatement = false
+            beat.editorialDurationSeconds = index < 10 ? 2 : 5
+            return beat
+        }
+
+        let selected = try ProjectEditorialRuntimeOptimizer.select(
+            orderedBeatIDs: request.beats.map(\.id), request: request
+        )
+        let selectedBeats = selected.compactMap { id in request.beats.first(where: { $0.id == id }) }
+
+        #expect(selectedBeats.count == 4)
+        #expect(selectedBeats.allSatisfy { $0.availableDurationSeconds == 5 })
+        #expect(selectedBeats.reduce(0) { $0 + $1.availableDurationSeconds } == 20)
+    }
+
+    @Test
     func runtimeOptimizerRejectsPoolsThatCannotMeetTheExactRange() throws {
         let fixture = makeFixture()
         var request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
@@ -437,6 +482,81 @@ struct ProjectEditorialPlanningTests {
                 orderedBeatIDs: request.beats.map(\.id), request: request
             )
         }
+    }
+
+    @Test
+    func reviewerCorrectionWithUnreachableRuntimeGetsTargetedRetry() async throws {
+        let fixture = makeFixture()
+        var project = fixture.project
+        project.captions = [
+            Caption(trackID: project.captionTrack!.id, startFrame: 0, endFrame: 25, text: "First complete thought."),
+            Caption(trackID: project.captionTrack!.id, startFrame: 75, endFrame: 100, text: "Second complete thought."),
+            Caption(trackID: project.captionTrack!.id, startFrame: 150, endFrame: 175, text: "Third complete thought."),
+            Caption(trackID: project.captionTrack!.id, startFrame: 225, endFrame: 250, text: "Fourth complete thought."),
+            Caption(trackID: project.captionTrack!.id, startFrame: 300, endFrame: 325, text: "Fifth complete thought.")
+        ]
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell the story in 3 to 4 seconds.", in: project)
+        #expect(request.beats.count == 5)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 3, maximumSeconds: 4)
+        let outline = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Use a clear sequence of complete thoughts.",
+            "summary": "The five complete interview thoughts provide enough material for a short story with a simple beginning and ending.",
+            "primaryAssetID": "A001",
+            "openingBeatID": NSNull(),
+            "candidateRanks": ["B001": 1, "B002": 2, "B003": 3, "B004": 4, "B005": 5],
+            "closingBeatIDs": []
+        ])
+        let audit = try responseJSON(["issues": [[
+            "beatID": "B002", "category": "redundant", "reason": "This passage repeats the neighboring point."
+        ]]])
+        let tooShortCorrection = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Keep the clearest moment.",
+            "summary": "Use one clear interview moment and remove the other available passages from the short cut.",
+            "primaryAssetID": "A001",
+            "openingBeatID": NSNull(),
+            "candidateRanks": ["B001": 1, "B003": 0, "B004": 0, "B005": 0],
+            "closingBeatIDs": []
+        ])
+        let reachableCorrection = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Keep enough complete moments to tell the short story.",
+            "summary": "Use four distinct complete interview thoughts so the short cut has enough material and a clear progression.",
+            "primaryAssetID": "A001",
+            "openingBeatID": NSNull(),
+            "candidateRanks": ["B001": 1, "B003": 2, "B004": 3, "B005": 4],
+            "closingBeatIDs": []
+        ])
+        let finishing = try responseJSON([
+            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
+        ])
+        let review = try JSONEncoder().encode(ProjectEditorialReview(strengths: [], risks: []))
+        ProjectEditorialURLProtocol.configure(contents: [
+            outline, audit, tooShortCorrection, reachableCorrection, finishing, String(decoding: review, as: UTF8.self)
+        ])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(
+            for: request,
+            model: "small-local-model",
+            options: LocalAIPlanningOptions(qualityPreset: .maximumQuality)
+        )
+
+        #expect(plan.orderedBeatIDs.count == 3)
+        #expect(abs(plan.orderedBeatIDs.compactMap { id in request.beats.first(where: { $0.id == id })?.availableDurationSeconds }.reduce(0, +) - 3) < 0.000_001)
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+        #expect(captured.count == 6)
+        let correctionRequest = try #require(try JSONSerialization.jsonObject(with: captured[3]) as? [String: Any])
+        let messages = try #require(correctionRequest["messages"] as? [[String: Any]])
+        let correction = messages.last?["content"] as? String ?? ""
+        #expect(correction.contains("cannot reach the requested runtime"))
+        #expect(correction.contains("maximum available duration is 1.00 seconds"))
+        #expect(correction.contains("Return a broad narrative sequence with enough complete material"))
     }
 
     @Test
@@ -687,6 +807,72 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func lowConfidenceBriefAnchorIsNotForcedIntoTheOpening() async throws {
+        let fixture = makeFixture()
+        var project = fixture.project
+        project.captions = [
+            Caption(
+                trackID: project.captionTrack!.id, startFrame: 0, endFrame: 25,
+                text: "The brake-pad misunderstanding left the customer furious.",
+                transcriptionConfidence: 0.41, minimumTranscriptionConfidence: 0.08
+            ),
+            Caption(
+                trackID: project.captionTrack!.id, startFrame: 75, endFrame: 100,
+                text: "Clear explanations help customers understand the work.",
+                transcriptionConfidence: 0.91, minimumTranscriptionConfidence: 0.82
+            ),
+            Caption(
+                trackID: project.captionTrack!.id, startFrame: 150, endFrame: 175,
+                text: "Trust grows when the workshop communicates clearly.",
+                transcriptionConfidence: 0.93, minimumTranscriptionConfidence: 0.84
+            )
+        ]
+        let request = try ProjectEditorialContextBuilder.request(
+            for: "Open with the brake-pad misunderstanding, but keep the cut grounded and concise.",
+            in: project
+        )
+        let outline = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Use clear evidence to establish the workshop's customer communication.",
+            "summary": "The clearer passages explain why communication matters and conclude that trust grows when the workshop shares useful information.",
+            "primaryAssetID": "A001",
+            "openingBeatID": NSNull(),
+            "candidateRanks": ["B002": 1, "B003": 2],
+            "closingBeatIDs": []
+        ])
+        let finishing = try responseJSON([
+            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [outline, finishing])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(
+            for: request,
+            model: "small-local-model",
+            options: LocalAIPlanningOptions(qualityPreset: .balanced)
+        )
+
+        #expect(plan.orderedBeatIDs == Array(request.beats.dropFirst().map(\.id)))
+        #expect(plan.planningWarnings?.contains(where: { $0.contains("requested opening is supported only by uncertain transcript wording") }) == true)
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+        #expect(captured.count == 2)
+        let body = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
+        let schema = try #require(body["format"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let openingSchema = try #require(properties["openingBeatID"] as? [String: Any])
+        #expect(openingSchema["type"] as? String == "null")
+        let ranks = try #require(properties["candidateRanks"] as? [String: Any])
+        #expect(Set((ranks["properties"] as? [String: Any] ?? [:]).keys) == Set(["B002", "B003"]))
+        let messages = try #require(body["messages"] as? [[String: Any]])
+        let prompt = messages.last?["content"] as? String ?? ""
+        #expect(!prompt.contains("The brake-pad misunderstanding left the customer furious."))
+    }
+
+    @Test
     func existingVideoTimelineConstrainsPrimaryAssetToNull() async throws {
         var fixture = makeFixture()
         fixture.project.clips = [TimelineClip(
@@ -832,7 +1018,7 @@ struct ProjectEditorialPlanningTests {
         request.beats[0].transcript = "A returning customer visited the workshop." // one generic shared term
         request.beats[1].transcript = "She was furious when I explained the brake pads had already been replaced."
         request.beats[1].transcriptionConfidence = 0.91
-        request.beats[1].minimumWordTranscriptionConfidence = 0.12
+        request.beats[1].minimumWordTranscriptionConfidence = 0.82
         request.beats[2].transcript = "We invited her to inspect the vehicle together."
 
         let genericOpening = try responseJSON([
@@ -874,7 +1060,7 @@ struct ProjectEditorialPlanningTests {
         let initialMessages = try #require(initial["messages"] as? [[String: Any]])
         let initialUser = initialMessages.last?["content"] as? String ?? ""
         #expect(initialUser.contains("\"confidence\":0.91"))
-        #expect(initialUser.contains("\"minWordConfidence\":0.12"))
+        #expect(initialUser.contains("\"minWordConfidence\":0.82"))
         #expect(!initialUser.contains("minimumWordTranscriptionConfidence"))
         let retry = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
         let retrySchema = try #require(retry["format"] as? [String: Any])
@@ -1375,6 +1561,34 @@ struct ProjectEditorialPlanningTests {
         #expect(result.first?.confidence == 0.7)
         #expect(!result.contains(where: { $0.name == "person" }))
         #expect(result.contains(where: { $0.name == "stadium" }))
+    }
+
+    @Test
+    func localVisionObservationsAreReusedAndInvalidatedWithSourceChanges() throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "FramewiseVisionCacheTest-\(UUID().uuidString)")
+        let source = root.appending(path: "sample.mov")
+        let cacheDirectory = root.appending(path: "cache", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try Data("original local media".utf8).write(to: source)
+
+        let cache = ProjectMediaVisionObservationCache(directory: cacheDirectory)
+        let key = try ProjectMediaVisionObservationCacheKey(mediaURL: source, sampleTimeSeconds: 1.25)
+        let labels = [ProjectVisualLabel(name: "automotive workshop", confidence: 0.83)]
+        #expect(cache.load(for: key) == nil)
+        try cache.store(labels, for: key)
+        #expect(cache.load(for: key) == labels)
+
+        let entries = try FileManager.default.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil)
+        #expect(entries.count == 1)
+        let entry = try String(contentsOf: try #require(entries.first), encoding: .utf8)
+        #expect(!entry.contains(source.path))
+        #expect(!entry.contains("original local media"))
+
+        try Data("changed source version".utf8).write(to: source)
+        let changedKey = try ProjectMediaVisionObservationCacheKey(mediaURL: source, sampleTimeSeconds: 1.25)
+        #expect(changedKey != key)
+        #expect(cache.load(for: changedKey) == nil)
     }
 
     @Test
@@ -1917,6 +2131,7 @@ struct ProjectEditorialPlanningTests {
             hardware: .current,
             modelCapabilities: LocalAIModelCapabilities(maximumContextTokens: 8_192, supportsThinking: true)
         )
+        #expect(outputBudgets[1] == 384)
         #expect(outputBudgets[1] + outputBudgets[3] == allocatedBudget.reviewOutputTokens)
     }
 

@@ -8,6 +8,8 @@ import Vision
 /// Samples a few small frames from each local video and classifies them with
 /// Apple's on-device Vision model. It never uploads frames or reads source audio.
 public enum ProjectMediaVisionAnalyzer {
+    private static let observationCache = ProjectMediaVisionObservationCache()
+
     /// Picks a small, visually diverse subset for a local multimodal model. This is
     /// retrieval only: the model still chooses whether a segment belongs in the edit.
     public static func visualReviewCandidates(
@@ -349,6 +351,10 @@ public enum ProjectMediaVisionAnalyzer {
         var observations: [[ProjectVisualLabel]] = []
         for fraction in frameFractions {
             let seconds = min(max(0, duration - 0.04), max(0, duration * fraction))
+            if let labels = cachedObservation(asset: asset, seconds: seconds) {
+                observations.append(labels)
+                continue
+            }
             do {
                 let time = CMTime(seconds: seconds, preferredTimescale: 600)
                 let image = try generator.copyCGImage(at: time, actualTime: nil)
@@ -358,6 +364,7 @@ public enum ProjectMediaVisionAnalyzer {
                     ProjectVisualLabel(name: $0.identifier, confidence: Double($0.confidence))
                 }
                 observations.append(labels)
+                cacheObservation(labels, asset: asset, seconds: seconds)
             } catch {
                 continue
             }
@@ -376,16 +383,35 @@ public enum ProjectMediaVisionAnalyzer {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 512, height: 512)
+        let safeSeconds = min(max(0, asset.duration.seconds - 0.04), max(0, seconds))
+        if let labels = cachedObservation(asset: asset, seconds: safeSeconds) { return labels }
         do {
-            let safeSeconds = min(max(0, asset.duration.seconds - 0.04), max(0, seconds))
             let image = try generator.copyCGImage(at: CMTime(seconds: safeSeconds, preferredTimescale: 600), actualTime: nil)
             let request = VNClassifyImageRequest()
             try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-            return Array((request.results ?? []).prefix(8).map {
+            let labels = Array((request.results ?? []).prefix(8).map {
                 ProjectVisualLabel(name: $0.identifier, confidence: Double($0.confidence))
             })
+            cacheObservation(labels, asset: asset, seconds: safeSeconds)
+            return labels
         } catch {
             return nil
         }
+    }
+
+    private static func cachedObservation(asset: MediaAsset, seconds: Double) -> [ProjectVisualLabel]? {
+        guard let key = try? ProjectMediaVisionObservationCacheKey(
+            mediaURL: asset.url,
+            sampleTimeSeconds: seconds
+        ) else { return nil }
+        return observationCache.load(for: key)
+    }
+
+    private static func cacheObservation(_ labels: [ProjectVisualLabel], asset: MediaAsset, seconds: Double) {
+        guard let key = try? ProjectMediaVisionObservationCacheKey(
+            mediaURL: asset.url,
+            sampleTimeSeconds: seconds
+        ) else { return }
+        try? observationCache.store(Array(labels.prefix(8)), for: key)
     }
 }

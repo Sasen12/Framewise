@@ -424,8 +424,9 @@ public enum CreativeEditPlanCompiler {
 
 public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorialPlanningProvider, LocalAIModelCapabilityProvider, ProjectVisualAnalysisProvider {
     /// Speech scores signal uncertainty, not truth. Very low-scored beats are
-    /// offered for replacement; explicit brief anchors remain selectable and
-    /// are surfaced for human audio review.
+    /// offered for replacement. Explicit brief anchors are protected only when
+    /// supported by sufficiently reliable transcript evidence; uncertain
+    /// anchor-like wording is withheld and surfaced for human review.
     static let minimumTranscriptWordConfidence = 0.20
 
     public var baseURL: URL
@@ -814,7 +815,23 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         var planningWarnings: [String] = []
         if !withheldLowConfidenceBeatTokens.isEmpty {
             planningWarnings.append(
-                "Framewise withheld \(withheldLowConfidenceBeatTokens.count) transcript passage(s) with a word confidence score below 0.20 from automated selection. Their captions remain available for manual review; explicitly brief-supported opening or closing passages are retained and flagged separately."
+                "Framewise withheld \(withheldLowConfidenceBeatTokens.count) transcript passage(s) with a minimum word confidence below 0.20 from automated selection. Their captions remain available for manual review; uncertain wording is not protected solely because it resembles a brief anchor."
+            )
+        }
+        for position in [NarrativeAnchorPosition.opening, .closing] {
+            guard let phrase = Self.anchorPhrase(in: boundedRequest.creativeBrief, position: position) else { continue }
+            let terms = Self.normalizedTerms(phrase)
+            let maximumAdjacent = position == .closing ? 3 : 1
+            let allEvidence = Self.strongestAnchorCoverage(
+                terms, candidates: boundedRequest.beats, maximumAdjacentBeats: maximumAdjacent
+            )
+            let reliableEvidence = Self.strongestAnchorCoverage(
+                terms, candidates: Self.reliableAnchorCandidates(boundedRequest.beats), maximumAdjacentBeats: maximumAdjacent
+            )
+            guard allEvidence >= min(2, terms.count), reliableEvidence < min(2, terms.count) else { continue }
+            let label = position == .opening ? "opening" : "ending"
+            planningWarnings.append(
+                "The brief's requested \(label) is supported only by uncertain transcript wording. Framewise left that passage unforced and withheld it from automated selection; review or correct the transcript before applying this plan."
             )
         }
         if !withheldEditorialBeatTokens.isEmpty {
@@ -828,7 +845,11 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         // It can flag only selected non-anchor beat IDs; Framewise then asks the
         // outline stage for a replacement and reruns deterministic validation.
         if budget.includesEditorialReview, budget.reviewOutputTokens >= 512 {
-            narrativeAuditTokenBudget = min(256, max(128, budget.reviewOutputTokens / 4))
+            // Reserve enough of the bounded review budget for compact models that
+            // otherwise hit their output ceiling before closing the JSON object.
+            // The final read-only review receives the remainder, so total tokens
+            // remain capped by the selected preset.
+            narrativeAuditTokenBudget = min(384, max(128, budget.reviewOutputTokens / 3))
             let protectedAnchorTokens = Self.protectedNarrativeAnchorTokens(request: boundedRequest, ids: ids)
             let reviewableTokens = outlineChoice.allOrderedBeatIDs.filter { !protectedAnchorTokens.contains($0) }
             let selectedBeats = outlineChoice.allOrderedBeatIDs.compactMap { token -> ProjectEditorialBeatPromptContext? in
@@ -1540,6 +1561,19 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 "the corrected outline reused transcript beat IDs excluded after the measured runtime check: \(reusedExcludedBeatTokens.joined(separator: ", "))"
             )
         }
+        if request.requestedDuration != nil {
+            let selectedIDs = orderedBeatTokens.compactMap { ids.beatIDsByToken[$0] }
+            let requiredIDs = Set((requiredOpeningTokens + requiredClosingTokens).compactMap { ids.beatIDsByToken[$0] })
+            // Check that the model-ranked pool can support the requested runtime
+            // while it is still inside generateValidated's targeted-retry loop.
+            // Otherwise a weak correction can pass schema checks and fail later,
+            // outside the recovery boundary, during deterministic optimization.
+            _ = try ProjectEditorialRuntimeOptimizer.select(
+                orderedBeatIDs: selectedIDs,
+                requiredBeatIDs: requiredIDs,
+                request: request
+            )
+        }
         if enforceRequestedDuration {
             try ProjectEditorialPlanCompiler.validateRequestedDuration(
                 beatIDs: orderedBeatTokens.compactMap { ids.beatIDsByToken[$0] }, request: request
@@ -1821,12 +1855,13 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             guard let phrase = anchorPhrase(in: request.creativeBrief, position: position) else { continue }
             let maximumAdjacentBeats = position == .closing ? 3 : 1
             let anchorTerms = normalizedTerms(phrase)
+            let candidateBeats = reliableAnchorCandidates(request.beats)
             guard
             strongestAnchorCoverage(
-                anchorTerms, candidates: request.beats, maximumAdjacentBeats: maximumAdjacentBeats
+                anchorTerms, candidates: candidateBeats, maximumAdjacentBeats: maximumAdjacentBeats
             ) >= min(2, anchorTerms.count),
             let evidence = strongestAnchorWindow(
-                for: phrase, candidates: request.beats, ids: ids, maximumAdjacentBeats: maximumAdjacentBeats
+                for: phrase, candidates: candidateBeats, ids: ids, maximumAdjacentBeats: maximumAdjacentBeats
             ) else { continue }
             protected.formUnion(evidence.compactMap { ids.beatTokensByID[$0.id] })
         }
@@ -1994,7 +2029,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 selectedBeatToken: openingToken,
                 selected: [opening],
                 selectedFinalBeat: opening,
-                candidates: request.beats,
+                candidates: reliableAnchorCandidates(request.beats),
                 maximumCandidateBeats: 1,
                 position: "opening"
             )
@@ -2008,7 +2043,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 selectedBeatToken: outline.allOrderedBeatIDs.last,
                 selected: closingTail,
                 selectedFinalBeat: closingTail.last,
-                candidates: request.beats,
+                candidates: reliableAnchorCandidates(request.beats),
                 maximumCandidateBeats: 3,
                 position: "closing"
             )
@@ -2078,9 +2113,19 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         let terms = normalizedTerms(phrase)
         let minimumEvidence = min(2, terms.count)
         guard minimumEvidence > 0 else { return [] }
-        return request.beats.compactMap { beat in
+        return reliableAnchorCandidates(request.beats).compactMap { beat in
             guard anchorCoverage(terms, transcript: beat.transcript) >= minimumEvidence else { return nil }
             return ids.beatTokensByID[beat.id]
+        }
+    }
+
+    /// Transcript anchors are hard constraints only when their wording has enough
+    /// evidence to be selected safely. In particular, a low-confidence ASR match
+    /// must not force an incomplete or garbled sentence into the opening/ending.
+    private static func reliableAnchorCandidates(_ beats: [ProjectEditorialBeatContext]) -> [ProjectEditorialBeatContext] {
+        beats.filter { beat in
+            guard let minimum = beat.minimumWordTranscriptionConfidence else { return true }
+            return minimum >= Self.minimumTranscriptWordConfidence
         }
     }
 
@@ -2097,18 +2142,19 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
     ) -> [ProjectEditorialBeatContext] {
         guard let phrase = anchorPhrase(in: request.creativeBrief, position: .closing) else { return [] }
         let anchorTerms = normalizedTerms(phrase)
+        let candidateBeats = reliableAnchorCandidates(request.beats)
         let strongestCoverage = strongestAnchorCoverage(
-            anchorTerms, candidates: request.beats, maximumAdjacentBeats: 3
+            anchorTerms, candidates: candidateBeats, maximumAdjacentBeats: 3
         )
         let minimumEvidence = min(2, anchorTerms.count)
         guard strongestCoverage >= minimumEvidence else { return [] }
         let minimumWindowCoverage = max(minimumEvidence, strongestCoverage - 1)
         let openingIDs = Set(explicitOpeningBeatTokens(request: request, ids: ids))
         var candidates: [(start: Int, coverage: Int, beats: [ProjectEditorialBeatContext])] = []
-        for start in request.beats.indices {
-            let maximumCount = min(3, request.beats.count - start)
+        for start in candidateBeats.indices {
+            let maximumCount = min(3, candidateBeats.count - start)
             for count in 1...maximumCount {
-                let window = Array(request.beats[start..<(start + count)])
+                let window = Array(candidateBeats[start..<(start + count)])
                 guard
                     let finalBeat = window.last,
                     anchorCoverage(anchorTerms, transcript: finalBeat.transcript) >= minimumEvidence,
@@ -2164,12 +2210,13 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             }
             let anchorTerms = normalizedTerms(phrase)
             let evidence: [ProjectEditorialBeatContext]
+            let reliableBeats = reliableAnchorCandidates(request.beats)
             if position == .opening {
                 guard strongestAnchorCoverage(
-                    anchorTerms, candidates: request.beats, maximumAdjacentBeats: 1
+                    anchorTerms, candidates: reliableBeats, maximumAdjacentBeats: 1
                 ) >= min(2, anchorTerms.count),
                 let openingWindow = strongestAnchorWindow(
-                    for: phrase, candidates: request.beats, ids: ids, maximumAdjacentBeats: 1
+                    for: phrase, candidates: reliableBeats, ids: ids, maximumAdjacentBeats: 1
                 ) else { continue }
                 evidence = openingWindow
             } else {

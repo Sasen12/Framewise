@@ -1,0 +1,133 @@
+{
+  "new_nodes": [
+    {
+      "id": "guide_next_controlled_tests",
+      "label": "Next: controlled tests with a human-verified transcript excerpt and separately verified visual descriptions"
+    },
+    {
+      "id": "guide_model_and_prompt_constraints",
+      "label": "No further prompt rewrite or model download until diagnostic tests provide evidence"
+    },
+    {
+      "id": "guide_git_checkpoint_preserved",
+      "label": "Benchmark state is preserved in a Git checkpoint"
+    },
+    {
+      "id": "guide_graphify_update_diff",
+      "label": "Incremental Graphify diff is in graphify-out/WORKROO_BENCHMARK_UPDATE_DIFF.json"
+    },
+    {
+      "id": "guide_graphify_report",
+      "label": "Final graph counts and integrity check are in graphify-out/GRAPH_REPORT.md"
+    },
+    {
+      "id": "guide_ui_freeze_then_onboarding",
+      "label": "Keep UI frozen during diagnostics; resume general-user natural-language editing and Ollama setup afterward"
+    }
+  ],
+  "removed_nodes": [
+    {
+      "id": "guide_next_git_checkpoint",
+      "label": "Next preserve the reviewed benchmark as a Git checkpoint"
+    },
+    {
+      "id": "guide_graphify_incremental_diff",
+      "label": "Graphify incremental changes are recorded in graphify-out/WORKROO_BENCHMARK_UPDATE_DIFF.json"
+    },
+    {
+      "id": "guide_next_controlled_editorial_tests",
+      "label": "Next run small controlled tests using a human-verified transcript excerpt and separately verified visual descriptions"
+    },
+    {
+      "id": "guide_graphify_authoritative_report",
+      "label": "Graphify counts and integrity results are recorded in graphify-out/GRAPH_REPORT.md"
+    },
+    {
+      "id": "guide_freeze_prompt_and_model_changes",
+      "label": "Avoid further prompt rewrites or model downloads until tests provide evidence; keep UI frozen"
+    }
+  ],
+  "new_edges": [
+    {
+      "source": "guide_workroo_diagnostic_checkpoint",
+      "target": "guide_git_checkpoint_preserved",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_workroo_diagnostic_checkpoint",
+      "target": "guide_graphify_report",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_workroo_diagnostic_checkpoint",
+      "target": "guide_next_controlled_tests",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_graphify_report",
+      "target": "guide_graphify_integrity_result",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_graphify_report",
+      "target": "guide_graphify_update_diff",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_next_controlled_tests",
+      "target": "guide_model_and_prompt_constraints",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_next_controlled_tests",
+      "target": "guide_ui_freeze_then_onboarding",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED"
+    }
+  ],
+  "removed_edges": [
+    {
+      "source": "guide_workroo_diagnostic_checkpoint",
+      "target": "guide_graphify_authoritative_report",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_workroo_diagnostic_checkpoint",
+      "target": "guide_next_controlled_editorial_tests",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_workroo_diagnostic_checkpoint",
+      "target": "guide_next_git_checkpoint",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_graphify_authoritative_report",
+      "target": "guide_graphify_incremental_diff",
+      "relation": "references",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_graphify_authoritative_report",
+      "target": "guide_graphify_integrity_result",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED"
+    },
+    {
+      "source": "guide_next_controlled_editorial_tests",
+      "target": "guide_freeze_prompt_and_model_changes",
+      "relation": "conceptually_related_to",
+      "confidence": "EXTRACTED"
+    }
+  ],
+  "summary": "6 new nodes, 7 new edges, 5 nodes removed, 6 edges removed"
+}

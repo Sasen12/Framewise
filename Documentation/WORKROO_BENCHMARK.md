@@ -1,5 +1,40 @@
 # Workroo autonomous edit benchmark — 30 November 2026
 
+## Matched diagnostic after transcript and review-budget changes — 1 December 2026
+
+This run supersedes the earlier matched tables below for the 50-candidate snapshot. The Codex reasoning control, Qwen2 7B, and Qwen3 abliterated 8B received the same Workroo brief, 50 eligible transcript passages, 33 sampled visual windows, 12 media entries, durations, labels, and structured constraints. The planner received text labels only: no sampled frames, source paths, or audio. Existing Apple SpeechAnalyzer transcripts (366 cached cues) were reused; there were no transcription calls or downloads. Codex generated a structured plan as a diagnostic, then used Framewise's runtime optimizer, strict compiler, save, and export path. This is not a callable or metered GPT-6 Luna endpoint and is not a production cloud dependency.
+
+| Measure | Codex reasoning control | Qwen2 7B Q4_0 | Qwen3 abliterated 8B Q4_K_M |
+| --- | ---: | ---: | ---: |
+| Chat inference requests (+ `/api/show`) | Not metered | 8 (+1) | 7 (+1) |
+| Targeted corrections | Not metered | 4 (2 narrative, 2 B-roll) | 3 (1 narrative, 2 B-roll) |
+| Sum of measured chat durations | Not metered | 233.46 s | 185.46 s |
+| Raw-import harness to rendered export | 60.83 s | 291.96 s | 241.91 s |
+| Render duration | 60.68 s | 57.95 s | 55.90 s |
+| Memory measurement | 520 MiB max process RSS; 1.79 GiB peak footprint | 6,700 MiB sampled runner RSS | 7,303 MiB sampled runner RSS |
+| Lowest sampled available-memory estimate | Not measured | 1.07 GiB | 1.27 GiB |
+| Output duration | 127.16 s | 147.28 s | 150.00 s |
+| V1 interview clips / median length / under 1 s | 37 / 3.00 s / 2 | 57 / 1.92 s / 15 | 45 / 2.76 s / 3 |
+| V2 cutaways / title / caption cues | 2 / 1 / 72 | 0 / 1 / 96 | 1 / 1 / 88 |
+
+Ollama memory is the highest five-second sampled runner RSS, not an OS high-water mark; the available-memory value is the lowest sampled estimate. The Codex values are from `/usr/bin/time -l` on the harness and are not directly comparable with the separate Ollama process. The chat-duration sum excludes orchestration and rendering. No source media or saved user project was changed.
+
+**Rendered review:** all three outputs satisfy the broad 120–180 second brief duration and render on the same deterministic path. The Codex control is the clearest cut: 37 main interview sections, two video-only overlays, and continuous linked interview audio. It still opens on the continuation “So for that, even she said not to touch the vehicle…”, rather than setting up the brake-pad misunderstanding, so it is not a natural opening. Qwen2 opens on “So we are not claiming on something which is not wrong on the car,” which is off-brief and sounds like a transcript fragment. Qwen3 opens on “Okay, if it's going to be a tired weekend…,” also unrelated to the requested incident. Qwen3 does eventually retain the trust idea in the final captions, but its start is wrong and its independent review did not flag that failure. The Codex control is an improvement in pacing and narrative ordering, not an acceptable finished documentary.
+
+Against the 145.72-second InVideo reference, matching the requested runtime does not close the quality gap. InVideo opens on repair footage with a title and has broader, more polished cutaway and caption treatment. The Codex control is less choppy but still starts mid-thought; the Qwen outputs open on unrelated or weakly transcribed dialogue and use fewer compelling cutaways. Framewise remains behind the reference in narrative presentation and finish. This is a visual/editorial comparison, not a blinded audience score.
+
+Qwen3's one accepted 3.2-second V2 shot is visible at 40.24 seconds: a vehicle in a workshop under “which is not wrong on the car.” It is broadly related to the line, but does not depict or verify the specific brake-pad incident. The timeline export contains one V2 overlay rather than silently losing all B-roll. The Codex plan's two overlays also survived compilation and export. Qwen2's zero overlays came from its proposed matches failing the evidence-grounding checks; there is no evidence of a compiler dropping otherwise-valid cutaways. The final reviewer flagged a garbled passage (“you're assassinated. Thanks for all harm work.”) but failed to catch Qwen3's unrelated opening. Reviewer agreement is therefore not a reliable editorial acceptance signal yet.
+
+**Shared-input evidence:** the matched candidates all inherit the same cached automatic transcript, so their differences isolate planning decisions only partly; they do not establish transcript accuracy. In the existing 60-second ASR comparison, Apple SpeechAnalyzer took 1.254 seconds (222 timed spans; about 38 MB process RSS) and cached faster-whisper small.en took 8.94 seconds (212 words; about 1.17 GiB process RSS). Their token disagreement against the supplied, unverified SRT was 22.18% and 23.43%, respectively. Those are cross-transcript disagreement rates, not word error rates. Whisper's excerpt around the incident reads more coherently, but has not been checked against human-verified speech. Therefore the transcript is a demonstrated risk, while the best recognizer remains unknown.
+
+**Root-cause result:** stronger reasoning noticeably improves selection length, cut frequency, and the number of plausible overlays, so model reasoning is a real limitation. It does not solve the malformed/weak transcript evidence: even the control starts mid-thought. Apple Vision's sparse labels do not establish repair actions, and the language models received no frames. At the same time, successful B-roll compilation and actual rendered overlays clear the shared compiler/export path as the reason all earlier B-roll vanished. The zero-overlay Qwen2 result is attributable to rejected model proposals under weak evidence; the one Qwen3 and two Codex overlays show that valid placements survive. No separately human-verified-transcript or richer-visual-evidence A/B run was completed in this checkpoint, so those component effects remain unresolved.
+
+An earlier Qwen3 attempt used a 256-token narrative-review allowance and twice returned truncated, non-JSON review output. The planner now allocates up to 384 review tokens to that audit while subtracting the difference from the final read-only review; the total Maximum Quality review-token budget remains 1,536. With the same evidence, Qwen3 completed with no malformed output. The passing run used seven chat calls and three targeted corrections. The 130-test arm64 regression suite passed after this budget change (`build/FramewiseRegressionAfterReviewBudget.log`).
+
+**Next diagnostic:** compare a small human-verified transcript excerpt against the cached Apple transcript while holding candidate boundaries and brief constant; separately test B-roll ranking with the same shots described by verified action/setting captions. These tests should precede another model download or architecture rewrite. No additional models were downloaded, and no model download is authorized by this benchmark request.
+
+Artifacts: `build/FramewiseWorkrooCodexControlAnchorAware.frameproj` / `.mov`; `build/FramewiseWorkrooPipelineQwen2AnchorAware.frameproj` / `.mov`; `build/FramewiseWorkrooPipelineQwen3ReviewBudget.frameproj` / `.mov`. Qwen3 contact sheets are under `build/FramewiseWorkrooPipelineQwen3ReviewBudgetReview/`; the inspected cutaway frame is `build/qwen3-review-41.5.png`. Qwen3 calls and memory samples are in `build/FramewiseOllamaMetrics_Qwen3ReviewBudget.jsonl` and `build/FramewiseWorkrooPipelineQwen3ReviewBudgetMemory.jsonl`; its run record is `build/FramewiseWorkrooPipelineQwen3ReviewBudgetRun.log`.
+
 ## Controlled stronger-model and shared-pipeline diagnostic — 30 November 2026
 
 ### Latest matched retest after B-roll validation changes — 30 November 2026

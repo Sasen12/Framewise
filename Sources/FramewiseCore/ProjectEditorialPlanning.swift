@@ -386,11 +386,22 @@ public enum ProjectEditorialRuntimeOptimizer {
     ) -> Double {
         let rankValue = Double(max(0, candidateCount - rank)) / Double(max(1, candidateCount))
         let confidence = beat.transcriptionConfidence.map { min(1, max(0, $0)) } ?? 0.5
+        // A per-passage reward made the runtime selector prefer dozens of short
+        // caption fragments: each added another positive score even when a longer
+        // complete passage conveyed the same amount of story. Give usable passages
+        // a bounded duration reward and charge for each edit point. Five-to-six
+        // second beats now win when they tell the same story in the same runtime;
+        // brief answers can still survive when explicitly important or required.
+        let duration = max(0, beat.availableDurationSeconds)
+        let pacingReward = min(1, duration / 6)
+        let confidenceAdjustment = (confidence - 0.5) * 0.2
         return (beat.isImportant ? 2.0 : 0)
-            + (beat.mayEndMidThought ? -1.0 : 0.5)
+            + (beat.mayEndMidThought ? -1.0 : 0)
             + (beat.isRepeatedStatement ? -3.0 : 0)
-            + confidence * 0.25
-            + rankValue * 0.1
+            + pacingReward
+            - 0.45
+            + confidenceAdjustment
+            + rankValue * 0.05
     }
 }
 
@@ -584,7 +595,7 @@ public enum ProjectEditorialContextBuilder {
         }
 
         let maxGapFrames = Int64((max(0, beatGapSeconds) * rate).rounded(.down))
-        let continuationGapFrames = Int64((1.5 * rate).rounded(.down))
+        let continuationGapFrames = Int64((2.25 * rate).rounded(.down))
         let maximumUnitFrames = Int64((8 * rate).rounded(.down))
         let maximumUnfinishedThoughtFrames = Int64((30 * rate).rounded(.down))
         var groups: [[Caption]] = []
@@ -833,7 +844,20 @@ public enum ProjectEditorialContextBuilder {
         guard let rawLastWord = text.split(whereSeparator: \.isWhitespace).last else { return false }
         let punctuationAndSymbols = CharacterSet.punctuationCharacters.union(.symbols)
         let lastWord = rawLastWord.trimmingCharacters(in: punctuationAndSymbols).lowercased()
-        return danglingWords.contains(lastWord)
+        if danglingWords.contains(lastWord) { return true }
+
+        // Sentence-first transcription often capitalizes every caption cue, so a
+        // capital letter alone cannot tell us whether a new thought began. These
+        // discourse connectors are a useful warning when an unpunctuated cue starts
+        // with one; they keep a short lead-in attached to the statement that follows.
+        let firstWord = text
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .first(where: { !$0.isEmpty })?
+            .lowercased()
+        let continuationOpeners: Set<String> = [
+            "and", "but", "because", "so", "which", "that", "when", "while", "although", "if"
+        ]
+        return firstWord.map(continuationOpeners.contains) ?? false
     }
 
     public static func snapshotToken(for project: ProjectDocument) throws -> String {

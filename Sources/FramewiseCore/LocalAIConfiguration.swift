@@ -95,6 +95,11 @@ public struct LocalAIModelRecommendation: Codable, Hashable, Identifiable, Senda
     }
 }
 
+public enum LocalAIModelSetupDecision: Hashable, Sendable {
+    case reuseInstalledModel(LocalAIModel)
+    case downloadRecommendation(LocalAIModelRecommendation)
+}
+
 public struct LocalAIPlanningBudget: Codable, Hashable, Sendable {
     public var contextTokens: Int
     public var outlineOutputTokens: Int
@@ -211,6 +216,18 @@ public struct LocalAIPlanningOptions: Codable, Hashable, Sendable {
 }
 
 public enum LocalAIModelMemoryPolicy {
+    public static func setupDecision(
+        for recommendation: LocalAIModelRecommendation,
+        installedModels: [LocalAIModel]
+    ) -> LocalAIModelSetupDecision {
+        if let installed = installedModels.first(where: {
+            $0.name.caseInsensitiveCompare(recommendation.name) == .orderedSame
+        }) {
+            return .reuseInstalledModel(installed)
+        }
+        return .downloadRecommendation(recommendation)
+    }
+
     /// Ollama package size is a lower-bound estimate. This reserves room for the
     /// editor, media decoding, context cache, and normal macOS use; it has no fixed
     /// model-size ceiling, so larger Macs can recommend larger local models.
