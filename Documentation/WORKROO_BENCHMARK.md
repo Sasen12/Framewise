@@ -1,4 +1,32 @@
-# Workroo autonomous edit benchmark — 30 November 2026
+# Workroo autonomous edit benchmark — 1 December 2026
+
+## Unpaired raw Qwen3 follow-up and opening-warning diagnosis — 1 December 2026
+
+This is a follow-up run of the shared pipeline, not a replacement for the matched Codex/Qwen table below. It used the same 12 Workroo source assets and the same 120–180 second brief, but a refreshed catalog of 97 transcript passages (51 outline-eligible), 33 visual windows, and 12 media entries. All 366 Apple SpeechAnalyzer cues were cache hits; no transcription inference or model download occurred. Qwen3 was text-only and received zero images. The model proposed decisions through Framewise's deterministic optimizer/compiler and renderer; the saved project and export are disposable under `build/`.
+
+| Measure | Qwen3 abliterated 8B Q4_K_M |
+| --- | ---: |
+| Ollama requests | 7 `/api/chat` + 1 `/api/show` |
+| Targeted correction count | Not separately measured by this harness |
+| Planning/model elapsed | 225.06 s |
+| Render elapsed | 57.00 s |
+| Raw import to rendered export | 282.33 s (282.68 s process wall time) |
+| Process peak RSS / peak footprint | 481 MiB / 2.14 GiB |
+| Ollama model residency | 5.8 GB sampled while loaded; separate process, not an OS high-water mark |
+| Lowest sampled system free-memory estimate | 18%; sampling only, not peak memory telemetry |
+| Swap attributed to harness | 0 |
+| Output duration / dialogue beats / compiled clips | 150.00 s / 30 / 93 |
+| Interview captions / B-roll overlays | 88 / 1 |
+
+The Qwen model metadata listed a 40,960-token maximum, while this run's configured inference context was 10,240 tokens. The 7 chat calls are fewer than the earlier 17-call run, but targeted retry count was not captured independently and should not be inferred from that total. The harness RSS/footprint excludes the separate Ollama runner. System free-memory readings were sampled during inference, so neither figure is a complete system-wide peak-memory measurement.
+
+**Rendered result:** the 150-second 3840×2160, 25 fps H.264 export with 48 kHz stereo AAC fully decoded with FFmpeg. The first caption begins “This is what has cost $10,000,” not the requested brake-pad misunderstanding and customer reaction. The selected passage was an unrelated cost explanation at source 256.92 seconds. The final section includes the cached transcript text “And you're assassinated. Thanks for all harm work.” The plan's own read-only review flagged both the missing incident opening and garbled passage, but the harness proceeded to compile and render; this reviewer is advisory, not an acceptance gate. We did not listen through the full render or verify caption wording against a human transcript, so speech/audio continuity and caption accuracy are not signed off.
+
+The single 3.2-second V2 overlay spans 56.84–60.04 seconds, using C0035 over “So for that, even she said not to touch the vehicle…”. The inspected frame (`build/FramewiseWorkrooQwen3OpeningGateCutaway.png`) shows a general busy workshop with cars. It is contextually plausible workshop footage, but it does not show the specific customer incident. Contact sheet: `build/FramewiseWorkrooQwen3OpeningGateContactSheet.jpg`.
+
+**Diagnosis:** the compiler/exporter carries accepted B-roll into the rendered picture; this run rules out silent compiler loss. Qwen3's reviewer identified material weaknesses, yet the pipeline did not convert those warnings into a failed benchmark. The opening transcript evidence is itself unsafe: the potentially matching brake-pad passage starts “So replacing…” and is marked incomplete, while another candidate is garbled. The first-opening guard correctly avoids forcing a mid-thought line, but the previous warning check treated high ASR confidence as enough even when the matching passage was incomplete. A follow-up change now uses opening-safe candidates for that warning and has a regression test; that change was not live-rebenchmarked here. Existing transcript disagreement measurements remain cross-engine disagreement, not ground-truth word error rate. Apple Vision supplied broad labels only; Qwen3 received no frames, so the local vision-description fallback has not been demonstrated in a real Workroo edit.
+
+Against the existing 145.72-second InVideo reference, meeting runtime does not make this acceptable: the requested opening is absent, cached speech text is visibly garbled, and cutaway coverage is sparse. No final editorial pass is claimed. Artifacts: `build/FramewiseWorkrooQwen3OpeningGate.frameproj`, `.mov`, `.srt`, `FramewiseWorkrooQwen3OpeningGateRun.log`, and the contact/frame paths above. The source media and user project remain unchanged.
 
 ## Matched diagnostic after transcript and review-budget changes — 1 December 2026
 

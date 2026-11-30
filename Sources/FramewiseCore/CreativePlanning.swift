@@ -724,7 +724,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         )
         let outlineJSON = String(decoding: try JSONEncoder.sorted.encode(outlineContext), as: UTF8.self)
         let initialAnchorGuidance = Self.anchorCorrectionGuidance(request: outlineRequest, ids: ids)
-        let outlineUser = "Creative brief and bounded transcript candidate evidence (JSON). Read `brief`, `target`, `timelineExists`, and all supplied `beats`. Each beat includes its text, editor-measured duration, pause, completeness, greeting/introduction or conclusion role, duplicate marker, and transcription confidence. A pause is measured silence between transcript cues; confidence is only an uncertainty signal. Build a coherent story from complete, non-repeated passages while preserving the speaker's meaning. Keep a greeting or presenter introduction at the beginning, and prefer a stronger story hook when the brief supports one. For every key in `candidateRanks`, set 0 to omit that passage or a positive integer to rank it in intended narrative order. Each supplied candidate ID appears as exactly one object key, so an ID cannot be selected twice. Rank at least \(minimumInitialOutlineBeats) useful passages and provide enough material to support the requested duration. Framewise deterministically keeps the strongest-ranked candidates up to its \(maximumInitialOutlineBeats)-passage pool cap, then chooses an exact-runtime subsequence while preserving order and protected anchors. Equal ranks are resolved by candidate ID order. Do not calculate durations, timestamps, source ranges, clip positions, or tracks. If the brief names an inciting incident or question, use its supported passage as the opening instead of a generic setup. IDs are request-scoped labels, not timestamps. Write intent as one short editorial sentence. The summary field is fixed by the schema; do not add a synopsis or factual claims.\n\(initialAnchorGuidance)\n\(outlineJSON)"
+        let outlineUser = "Creative brief and bounded transcript candidate evidence (JSON). Read `brief`, `target`, `timelineExists`, and all supplied `beats`. Each beat includes its text, editor-measured duration, pause, completeness, possible incomplete opening or ending, greeting/introduction or conclusion role, duplicate marker, and transcription confidence. A pause is measured silence between transcript cues; confidence is only an uncertainty signal. Build a coherent story from complete, non-repeated passages while preserving the speaker's meaning. The first passage should stand on its own; avoid a passage marked `possibleIncompleteOpening` unless the brief explicitly asks for that exact line. Keep a greeting or presenter introduction at the beginning, and prefer a stronger story hook when the brief supports one. For every key in `candidateRanks`, set 0 to omit that passage or a positive integer to rank it in intended narrative order. Each supplied candidate ID appears as exactly one object key, so an ID cannot be selected twice. Rank at least \(minimumInitialOutlineBeats) useful passages and provide enough material to support the requested duration. Framewise deterministically keeps the strongest-ranked candidates up to its \(maximumInitialOutlineBeats)-passage pool cap, then chooses an exact-runtime subsequence while preserving order and protected anchors. Equal ranks are resolved by candidate ID order. Do not calculate durations, timestamps, source ranges, clip positions, or tracks. If the brief names an inciting incident or question, use its supported passage as the opening instead of a generic setup. IDs are request-scoped labels, not timestamps. Write intent as one short editorial sentence. The summary field is fixed by the schema; do not add a synopsis or factual claims.\n\(initialAnchorGuidance)\n\(outlineJSON)"
         var excludedOutlineBeatTokens = Set<String>()
         let outlineCorrectionHandler: (
             ProjectEditorialOutlineChoice,
@@ -781,7 +781,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         var outlineChoice: ProjectEditorialOutlineChoice = try await generateValidated(
             stage: "narrative outline",
             model: model,
-            system: Self.projectOutlinePrompt,
+            system: Self.projectOutlinePrompt + "\n\nA passage marked possibleIncompleteOpening is unsafe as the first story passage unless the creative brief explicitly requests that exact line. Choose a self-contained opening from the other supplied passages; the flagged passage may still appear later if it fits.",
             user: outlineUser,
             schema: Self.outlineSchema(
                 maximumBeats: maximumInitialOutlineBeats,
@@ -825,13 +825,20 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             let allEvidence = Self.strongestAnchorCoverage(
                 terms, candidates: boundedRequest.beats, maximumAdjacentBeats: maximumAdjacent
             )
-            let reliableEvidence = Self.strongestAnchorCoverage(
-                terms, candidates: Self.reliableAnchorCandidates(boundedRequest.beats), maximumAdjacentBeats: maximumAdjacent
+            // A transcript passage can have high ASR confidence and still be an
+            // unsafe opening because it starts mid-thought. Use opening-safe
+            // candidates here, matching the candidates offered to the outline
+            // schema and the compiler's explicit-anchor validator.
+            let eligibleEvidenceCandidates = position == .opening
+                ? Self.openingAnchorCandidates(request: boundedRequest)
+                : Self.reliableAnchorCandidates(boundedRequest.beats)
+            let eligibleEvidence = Self.strongestAnchorCoverage(
+                terms, candidates: eligibleEvidenceCandidates, maximumAdjacentBeats: maximumAdjacent
             )
-            guard allEvidence >= min(2, terms.count), reliableEvidence < min(2, terms.count) else { continue }
+            guard allEvidence >= min(2, terms.count), eligibleEvidence < min(2, terms.count) else { continue }
             let label = position == .opening ? "opening" : "ending"
             planningWarnings.append(
-                "The brief's requested \(label) is supported only by uncertain transcript wording. Framewise left that passage unforced and withheld it from automated selection; review or correct the transcript before applying this plan."
+                "The brief's requested \(label) anchor appears only in transcript passages that are incomplete or uncertain. Framewise left those passages unforced; review or correct the transcript before applying this plan."
             )
         }
         if !withheldEditorialBeatTokens.isEmpty {
@@ -952,7 +959,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         let eligibleSegments = boundedRequest.segments.filter { segment in
             !primaryAssetIDs.contains(segment.assetID)
                 && selectedBeatsForFinishing.contains {
-                    ProjectBrollGrounding.isRelevant(visualLabels: segment.visualLabels, to: $0.transcript)
+                    ProjectBrollGrounding.isRelevant(segment: segment, to: $0.transcript)
                 }
         }
         let eligibleSegmentIDs = Set(eligibleSegments.map(\.id))
@@ -978,7 +985,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             }
         )
         let finishingJSON = String(decoding: try JSONEncoder.sorted.encode(finishingContext), as: UTF8.self)
-        let finishingUser = "Validated narrative outline and safe segment catalogue (JSON). Select only the exact short segment and beat IDs shown. Never calculate timing. An optional attached midpoint image is identified by its imageNumber; it shows only one frame from that segment. Trust the image over broad automatic labels when they disagree. Anchor every cutaway to the dialogue it covers and require a concrete topic connection in the sampled visual labels. Broad framing labels alone do not establish relevance. If evidence is weak or unrelated, omit the cutaway. Keep rationale about editorial purpose, not an unverified action or incident. Do not claim a person, action or incident is shown unless the sampled image directly supports it.\n\(finishingJSON)"
+        let finishingUser = "Validated narrative outline and safe segment catalogue (JSON). Select only the exact short segment and beat IDs shown. Never calculate timing. An optional attached midpoint image is identified by its imageNumber; it shows only one frame from that segment. Anchor every cutaway to the dialogue it covers. Prefer Apple Vision labels that connect concretely to the dialogue; if those labels are broad, the separate unverified local vision suggestion may guide retrieval only through a specific subject or action that directly matches the line. Ignore its summary, composition, lighting, quality, and generic subjects as relevance evidence. A visible image overrides any conflicting model description. If evidence is weak or unrelated, omit the cutaway. Keep rationale about editorial purpose, not an unverified action or incident. Do not claim a person, action or incident is shown unless the sampled image directly supports it.\n\(finishingJSON)"
         var finishingChoice: ProjectEditorialFinishingChoice = try await generateValidated(
             stage: "finishing plan",
             model: model,
@@ -1030,7 +1037,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                     guard let segmentToken = ids.segmentTokensByID[segment.id] else { return false }
                     return !acceptedSegmentIDs.contains(segmentToken)
                         && selectedBeatsForFinishing.contains { beat in
-                            ProjectBrollGrounding.isRelevant(visualLabels: segment.visualLabels, to: beat.transcript)
+                            ProjectBrollGrounding.isRelevant(segment: segment, to: beat.transcript)
                         }
                 }
                 let correctionSegmentTokens = correctionSegments.compactMap { ids.segmentTokensByID[$0.id] }
@@ -1142,6 +1149,18 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             let uniqueReasons = Array(Set(allRejectedFinishingDecisions.map(\.reason))).sorted().prefix(3)
             planningWarnings.append(
                 "Framewise rejected or corrected \(allRejectedFinishingDecisions.count) unsupported or conflicting B-roll proposal(s); valid placements were kept. Reasons: \(uniqueReasons.joined(separator: "; "))."
+            )
+        }
+        let unverifiedVisionPlacementCount = finishingChoice.brollPlacements.filter { placement in
+            guard let segmentID = ids.segmentIDsByToken[placement.segmentID],
+                  let segment = finishingRequest.segments.first(where: { $0.id == segmentID }),
+                  let beatID = ids.beatIDsByToken[placement.anchorBeatID],
+                  let beat = selectedBeatsForFinishing.first(where: { $0.id == beatID }) else { return false }
+            return ProjectBrollGrounding.reliesOnUnverifiedVision(segment: segment, to: beat.transcript)
+        }.count
+        if unverifiedVisionPlacementCount > 0 {
+            planningWarnings.append(
+                "\(unverifiedVisionPlacementCount) cutaway(s) rely on concrete subjects or actions suggested by the local vision model rather than Apple Vision labels. These descriptions are still unverified; inspect their shots before applying the edit."
             )
         }
         planningWarnings.append(contentsOf: finishingFieldWarnings)
@@ -1394,6 +1413,8 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         switch editorialError {
         case .lowConfidenceTranscriptBeats:
             return "lowConfidenceTranscriptBeats"
+        case .incompleteOpening:
+            return "incompleteOpening"
         case .reviewerRequestedBeatRevisions:
             return "reviewerRequestedBeatRevisions"
         case .repeatedOutlineBeatTokens:
@@ -1522,6 +1543,15 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         let unknownBeatIDs = orderedBeatTokens.filter { ids.beatIDsByToken[$0] == nil }
         guard unknownBeatIDs.isEmpty else {
             throw ProjectEditorialPlanError.invalidPlan("unknown transcript beat IDs: \(unknownBeatIDs.joined(separator: ", ")). Use the supplied B### IDs.")
+        }
+        if let firstToken = orderedBeatTokens.first,
+           let firstID = ids.beatIDsByToken[firstToken],
+           let firstBeat = request.beats.first(where: { $0.id == firstID }),
+           firstBeat.mayBeIncompleteOpening,
+           !ProjectEditorialContextBuilder.explicitlyRequestsOpeningLine(
+                request.creativeBrief, transcript: firstBeat.transcript
+           ) {
+            throw ProjectEditorialPlanError.incompleteOpening(firstToken)
         }
         let eligibleBeatTokens = Set(request.beats.compactMap { ids.beatTokensByID[$0.id] })
         if let candidateRanks = outline.candidateRanks {
@@ -1727,6 +1757,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 "text": prompt.transcript,
                 "editorEstimateSeconds": prompt.approximateDurationSeconds,
                 "important": prompt.isImportant,
+                "possibleIncompleteOpening": prompt.mayBeIncompleteOpening,
                 "possibleIncompleteEnding": prompt.mayEndMidThought,
                 "greetingOrIntroduction": prompt.isGreetingOrIntroduction,
                 "conclusionOrFarewell": prompt.isConclusionOrFarewell,
@@ -1750,6 +1781,12 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             confidenceInstruction = "The previous selection used uncertain transcript IDs below \(score): \(tokens.joined(separator: ", ")). Those IDs are excluded. Replace them with clearer supplied transcript evidence; never guess or rewrite speech."
         } else {
             confidenceInstruction = ""
+        }
+        let openingInstruction: String
+        if case let ProjectEditorialPlanError.incompleteOpening(beatToken) = error {
+            openingInstruction = "The previous first passage \(beatToken) starts or ends mid-thought. Choose a new standalone opening. It may remain later in the story if useful, and preserve other valid passages."
+        } else {
+            openingInstruction = ""
         }
         let reviewerInstruction: String
         if case let ProjectEditorialPlanError.reviewerRequestedBeatRevisions(tokens) = error {
@@ -1785,6 +1822,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         Targeted correction for the narrative selection only. Keep valid decisions and fix the validation issue: \(error.localizedDescription)
         \(targetGuidance)
         \(confidenceInstruction)
+        \(openingInstruction)
         \(reviewerInstruction)
         \(unavailableInstruction)
         \(repeatedInstruction)
@@ -1855,7 +1893,9 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             guard let phrase = anchorPhrase(in: request.creativeBrief, position: position) else { continue }
             let maximumAdjacentBeats = position == .closing ? 3 : 1
             let anchorTerms = normalizedTerms(phrase)
-            let candidateBeats = reliableAnchorCandidates(request.beats)
+            let candidateBeats = position == .opening
+                ? openingAnchorCandidates(request: request)
+                : reliableAnchorCandidates(request.beats)
             guard
             strongestAnchorCoverage(
                 anchorTerms, candidates: candidateBeats, maximumAdjacentBeats: maximumAdjacentBeats
@@ -1907,14 +1947,17 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             } else if let segment = allowedSegments[placement.segmentID] {
                 if let anchorBeatID = ids.beatIDsByToken[placement.anchorBeatID], selectedBeats.contains(anchorBeatID),
                    let anchorBeat = request.beats.first(where: { $0.id == anchorBeatID }) {
-                    if !ProjectBrollGrounding.isRelevant(visualLabels: segment.visualLabels, to: anchorBeat.transcript) {
+                    if !ProjectBrollGrounding.isRelevant(segment: segment, to: anchorBeat.transcript) {
                         let labels = segment.visualLabels
                             .filter { $0.confidence >= 0.20 }
                             .prefix(6)
                             .map(\.name)
                             .joined(separator: ", ")
+                        let localVisionDetails = segment.visualSuggestion.map {
+                            " Local vision subjects/actions (unverified): \(($0.subjects + $0.actions).joined(separator: ", "))."
+                        } ?? ""
                         let dialogue = String(anchorBeat.transcript.prefix(180))
-                        reason = "the sampled visual evidence does not support the anchored dialogue. Sampled labels: [\(labels)]. Anchored transcript: “\(dialogue)”. Remove this cutaway or choose a segment whose visible evidence matches this line"
+                        reason = "the sampled visual evidence does not support the anchored dialogue. Sampled labels: [\(labels)].\(localVisionDetails) Anchored transcript: “\(dialogue)”. Remove this cutaway or choose a segment whose visible evidence matches this line"
                     } else if segment.availableDurationSeconds < 0.4 {
                         reason = "the selected footage segment is shorter than the 0.4-second minimum"
                     } else if placement.rationale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || placement.rationale.count > 180 {
@@ -2029,7 +2072,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 selectedBeatToken: openingToken,
                 selected: [opening],
                 selectedFinalBeat: opening,
-                candidates: reliableAnchorCandidates(request.beats),
+                candidates: openingAnchorCandidates(request: request),
                 maximumCandidateBeats: 1,
                 position: "opening"
             )
@@ -2113,9 +2156,22 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         let terms = normalizedTerms(phrase)
         let minimumEvidence = min(2, terms.count)
         guard minimumEvidence > 0 else { return [] }
-        return reliableAnchorCandidates(request.beats).compactMap { beat in
+        return openingAnchorCandidates(request: request).compactMap { beat in
             guard anchorCoverage(terms, transcript: beat.transcript) >= minimumEvidence else { return nil }
             return ids.beatTokensByID[beat.id]
+        }
+    }
+
+    private static func openingAnchorCandidates(request: ProjectEditorialRequest) -> [ProjectEditorialBeatContext] {
+        request.beats.filter { beat in
+            let explicitlyQuoted = ProjectEditorialContextBuilder.explicitlyRequestsOpeningLine(
+                request.creativeBrief, transcript: beat.transcript
+            )
+            let confidenceIsReliable = beat.minimumWordTranscriptionConfidence.map {
+                $0 >= Self.minimumTranscriptWordConfidence
+            } ?? true
+            return (confidenceIsReliable || explicitlyQuoted)
+                && (!beat.mayBeIncompleteOpening || explicitlyQuoted)
         }
     }
 
@@ -2210,7 +2266,9 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             }
             let anchorTerms = normalizedTerms(phrase)
             let evidence: [ProjectEditorialBeatContext]
-            let reliableBeats = reliableAnchorCandidates(request.beats)
+            let reliableBeats = position == .opening
+                ? openingAnchorCandidates(request: request)
+                : reliableAnchorCandidates(request.beats)
             if position == .opening {
                 guard strongestAnchorCoverage(
                     anchorTerms, candidates: reliableBeats, maximumAdjacentBeats: 1
@@ -2371,6 +2429,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         var isImportant: Bool
         var approximateDurationSeconds: Double
         var speechPauseBeforeSeconds: Double?
+        var mayBeIncompleteOpening: Bool
         var mayEndMidThought: Bool
         var isGreetingOrIntroduction: Bool
         var isConclusionOrFarewell: Bool
@@ -2384,6 +2443,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             case isImportant = "important"
             case approximateDurationSeconds = "seconds"
             case speechPauseBeforeSeconds = "pauseBeforeSeconds"
+            case mayBeIncompleteOpening = "possibleIncompleteOpening"
             case mayEndMidThought = "possibleIncompleteEnding"
             case isGreetingOrIntroduction = "greetingOrIntroduction"
             case isConclusionOrFarewell = "conclusionOrFarewell"
@@ -2654,6 +2714,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 id: beatTokensByID[beat.id] ?? "", transcript: beat.transcript,
                 isImportant: beat.isImportant, approximateDurationSeconds: beat.availableDurationSeconds,
                 speechPauseBeforeSeconds: beat.speechPauseBeforeSeconds,
+                mayBeIncompleteOpening: beat.mayBeIncompleteOpening,
                 mayEndMidThought: beat.mayEndMidThought,
                 isGreetingOrIntroduction: beat.isGreetingOrIntroduction,
                 isConclusionOrFarewell: beat.isConclusionOrFarewell,
@@ -2719,7 +2780,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
     """
 
     private static let projectFinishingPrompt = """
-    You are stage two of Framewise's local documentary editor. Return JSON matching the supplied schema for the validated narrative outline. Select at most 8 useful footage segment IDs and anchor each to a selected transcript beat. Copy only exact short S### segment and B### beat IDs. Use only concrete sampled visual labels that connect to the anchored dialogue; broad framing words do not establish relevance. Prefer no cutaway over an unrelated or weakly supported one. The rationale states its editorial purpose and must not describe an unverified action, person, repair, incident, or business detail. Optional `unverifiedVisualSuggestion` text comes from a separate local model and is only a tentative retrieval hint; it is not evidence, can be wrong, must never override the sampled visual labels or image, and must not support factual claims. Optional midpoint images are mapped by imageNumber and show one frame only; trust a visible image over broad automatic labels when they disagree. Never claim the customer, mechanic, repair, or incident is shown unless the image directly supports that claim. Do not calculate timecodes, shot durations, timeline offsets, or tracks. The deterministic editor handles all frame math, trimming, placement, tracks, and silent B-roll audio. A segment description reports one sampled frame, not every action. Do not create captions: selected transcript cues remain editable captions. An optional opening title may be suggested; the editor sets its duration. Dialogue gain, if needed, must stay within ±6 dB. Never invent IDs, media paths, claims, or dialogue. Set every unused optional field to null.
+    You are stage two of Framewise's local documentary editor. Return JSON matching the supplied schema for the validated narrative outline. Select at most 8 useful footage segment IDs and anchor each to a selected transcript beat. Copy only exact short S### segment and B### beat IDs. Use concrete sampled visual labels to connect footage to dialogue. When labels are broad, the separate local vision suggestion may identify a candidate through a specific observed subject or action, but it is unverified and cannot support a factual claim. Ignore its summary, composition, lighting, technical quality, and generic subjects as relevance evidence; a conflicting visible image wins. Broad framing words alone do not establish relevance. Prefer no cutaway over an unrelated or weakly supported one. The rationale states editorial purpose and must not describe an unverified action, person, repair, incident, or business detail. Optional midpoint images are mapped by imageNumber and show one frame only. Never claim the customer, mechanic, repair, or incident is shown unless the image directly supports that claim. Do not calculate timecodes, shot durations, timeline offsets, or tracks. The deterministic editor handles all frame math, trimming, placement, tracks, and silent B-roll audio. A segment description reports sampled frames, not every action. Do not create captions: selected transcript cues remain editable captions. An optional opening title may be suggested; the editor sets its duration. Dialogue gain, if needed, must stay within ±6 dB. Never invent IDs, media paths, claims, or dialogue. Set every unused optional field to null.
     """
 
     private static let projectFinishingCorrectionPrompt = """

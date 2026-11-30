@@ -189,6 +189,153 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func groundedVisionActionsRetrieveAndValidateCutawayWhenObjectLabelsAreTooBroad() async throws {
+        let fixture = makeFixture()
+        var segment = fixture.brollSegment
+        segment.context.visualLabels = [
+            ProjectVisualLabel(name: "car", confidence: 0.96),
+            ProjectVisualLabel(name: "workshop", confidence: 0.91)
+        ]
+        segment.context.visualSuggestion = ProjectVisualSuggestion(
+            segmentID: segment.id,
+            modelName: "installed-vision-model",
+            confidence: 0.90,
+            summary: "A mechanic checks a brake rotor beside a raised car.",
+            subjects: ["mechanic", "brake rotor"],
+            actions: ["inspecting the brake rotor"],
+            shotComposition: "close-up"
+        )
+        var request = try ProjectEditorialContextBuilder.request(
+            for: "Tell a clear story about a brake repair.",
+            in: fixture.project,
+            footageSegments: [segment]
+        )
+        request.beats[0].transcript = "The brake pads were worn down against the rotor."
+
+        #expect(!ProjectBrollGrounding.isRelevant(visualLabels: segment.context.visualLabels, to: request.beats[0].transcript))
+        #expect(ProjectBrollGrounding.isRelevant(segment: segment.context, to: request.beats[0].transcript))
+        #expect(ProjectMediaVisionAnalyzer.visualReviewCandidates(
+            from: [segment], beats: request.beats, creativeBrief: request.creativeBrief
+        ).map(\.id) == [segment.id])
+
+        let outline = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Explain the customer concern and its resolution.",
+            "summary": "The interview explains the brake wear, the customer's concern, and the repair outcome.",
+            "primaryAssetID": "A001",
+            "orderedBeatIDs": ["B001", "B002", "B003"]
+        ])
+        let finishing = try responseJSON([
+            "brollPlacements": [[
+                "segmentID": "S001", "anchorBeatID": "B001",
+                "rationale": "Cover the brake discussion with the observed brake inspection."
+            ]],
+            "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [outline, finishing])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(for: request, model: "arbitrary-local-model")
+        #expect(plan.brollPlacements.map(\.segmentID) == [segment.id])
+        #expect(plan.planningWarnings?.contains(where: { $0.contains("unverified") && $0.contains("local vision model") }) == true)
+        let compiled = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: fixture.project)
+        #expect(compiled.clips.contains { $0.assetID == fixture.brollAssetID && $0.trackID != fixture.videoTrackID })
+    }
+
+    @Test
+    func weakOrGenericVisionSuggestionsCannotGroundCutaways() {
+        var context = ProjectEditorialSegmentContext(
+            id: "shot-1", assetID: UUID(), sourceName: "Workshop shot",
+            semanticDescription: "A workshop shot.", availableDurationSeconds: 3,
+            visualLabels: [ProjectVisualLabel(name: "car", confidence: 0.96)]
+        )
+        let dialogue = "The brake pads were worn down against the rotor."
+        context.visualSuggestion = ProjectVisualSuggestion(
+            segmentID: context.id,
+            modelName: "installed-vision-model",
+            confidence: ProjectBrollGrounding.minimumVisionObservationConfidence - 0.01,
+            summary: "Brake service in a workshop.",
+            subjects: ["brake rotor"],
+            actions: ["inspecting brake pads"]
+        )
+        #expect(!ProjectBrollGrounding.isRelevant(segment: context, to: dialogue))
+
+        context.visualSuggestion = ProjectVisualSuggestion(
+            segmentID: context.id,
+            modelName: "installed-vision-model",
+            confidence: 0.96,
+            summary: "A person in a close-up shot.",
+            subjects: ["mechanic"],
+            actions: [],
+            shotComposition: "close-up"
+        )
+        #expect(!ProjectBrollGrounding.isRelevant(segment: context, to: dialogue))
+        #expect(!ProjectBrollGrounding.isRelevant(segment: context, to: "This business is built on trust."))
+
+        context.visualSuggestion?.segmentID = "another-shot"
+        #expect(!ProjectBrollGrounding.isRelevant(segment: context, to: dialogue))
+    }
+
+    @Test
+    func contextDependentOpeningGetsTargetedCorrectionAndCanRemainLaterInStory() async throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell the story clearly.", in: fixture.project)
+        request.beats[0].transcript = "So for that, even she said not to touch the vehicle, don't do anything, leave it there, I'm gonna come and pick it up."
+        #expect(request.beats[0].mayBeginMidThought)
+        #expect(request.beats[0].mayBeIncompleteOpening)
+        #expect(ProjectEditorialContextBuilder.hasContextDependentOpening("So for that even she said not to touch the vehicle."))
+        #expect(!ProjectEditorialContextBuilder.hasContextDependentOpening("So we opened the workshop early."))
+        #expect(!ProjectEditorialContextBuilder.hasContextDependentOpening("So what happened next?"))
+        #expect(ProjectEditorialContextBuilder.explicitlyRequestsOpeningLine(
+            "Open with ‘So for that even she said not to touch’ exactly.",
+            transcript: request.beats[0].transcript
+        ))
+        #expect(!ProjectEditorialContextBuilder.explicitlyRequestsOpeningLine(
+            "Open with the interviewer's remembered example.",
+            transcript: "And I remember there was some specific examples when you actually used the"
+        ))
+
+        let invalidOpening = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Keep the story clear.",
+            "summary": "Select the three complete interview thoughts and keep a clear beginning and ending.",
+            "primaryAssetID": "A001",
+            "orderedBeatIDs": ["B001", "B002", "B003"]
+        ])
+        let correctedOpening = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Start from a complete point before the response.",
+            "summary": "Begin with the complete second thought, retain the earlier connective passage as context, and finish on the final answer.",
+            "primaryAssetID": "A001",
+            "orderedBeatIDs": ["B002", "B001", "B003"]
+        ])
+        let finishing = try responseJSON([
+            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [invalidOpening, correctedOpening, finishing])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(for: request, model: "arbitrary-local-model")
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+        #expect(captured.count == 3)
+        #expect(plan.orderedBeatIDs.first == fixture.secondCaptionID)
+        #expect(plan.orderedBeatIDs.contains(fixture.firstCaptionID))
+        let retryBody = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
+        let retryMessages = try #require(retryBody["messages"] as? [[String: Any]])
+        let retryPrompt = retryMessages.last?["content"] as? String ?? ""
+        #expect(retryPrompt.contains("starts or ends mid-thought"))
+        #expect(retryPrompt.contains("possibleIncompleteOpening"))
+    }
+
+    @Test
     func compilerUsesBoundedDefaultForOpeningTitleWhenSmallModelOmitsDuration() throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)
@@ -857,7 +1004,7 @@ struct ProjectEditorialPlanningTests {
         )
 
         #expect(plan.orderedBeatIDs == Array(request.beats.dropFirst().map(\.id)))
-        #expect(plan.planningWarnings?.contains(where: { $0.contains("requested opening is supported only by uncertain transcript wording") }) == true)
+        #expect(plan.planningWarnings?.contains(where: { $0.contains("requested opening anchor appears only in transcript passages that are incomplete or uncertain") }) == true)
         let captured = ProjectEditorialURLProtocol.capturedRequests()
         #expect(captured.count == 2)
         let body = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
@@ -870,6 +1017,70 @@ struct ProjectEditorialPlanningTests {
         let messages = try #require(body["messages"] as? [[String: Any]])
         let prompt = messages.last?["content"] as? String ?? ""
         #expect(!prompt.contains("The brake-pad misunderstanding left the customer furious."))
+    }
+
+    @Test
+    func reliableButIncompleteBriefOpeningIsSurfacedForReview() async throws {
+        let fixture = makeFixture()
+        var project = fixture.project
+        project.captions = [
+            Caption(
+                trackID: project.captionTrack!.id, startFrame: 0, endFrame: 25,
+                text: "So for the brake-pad misunderstanding, the customer was furious.",
+                transcriptionConfidence: 0.95, minimumTranscriptionConfidence: 0.90
+            ),
+            Caption(
+                trackID: project.captionTrack!.id, startFrame: 75, endFrame: 100,
+                text: "Clear explanations help customers understand the work.",
+                transcriptionConfidence: 0.91, minimumTranscriptionConfidence: 0.82
+            ),
+            Caption(
+                trackID: project.captionTrack!.id, startFrame: 150, endFrame: 175,
+                text: "Trust grows when the workshop communicates clearly.",
+                transcriptionConfidence: 0.93, minimumTranscriptionConfidence: 0.84
+            )
+        ]
+        let request = try ProjectEditorialContextBuilder.request(
+            for: "Open with the brake-pad misunderstanding, but keep the cut grounded and concise.",
+            in: project
+        )
+        #expect(request.beats[0].mayBeIncompleteOpening)
+        let outline = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Use clear evidence to establish the workshop's customer communication.",
+            "summary": "The clearer passages explain why communication matters and conclude that trust grows when the workshop shares useful information.",
+            "primaryAssetID": "A001",
+            "openingBeatID": NSNull(),
+            "candidateRanks": ["B001": 0, "B002": 1, "B003": 2],
+            "closingBeatIDs": []
+        ])
+        let finishing = try responseJSON([
+            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [outline, finishing])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(
+            for: request,
+            model: "small-local-model",
+            options: LocalAIPlanningOptions(qualityPreset: .balanced)
+        )
+
+        #expect(plan.orderedBeatIDs == Array(request.beats.dropFirst().map(\.id)))
+        #expect(plan.planningWarnings?.contains(where: {
+            $0.contains("requested opening anchor appears only in transcript passages that are incomplete or uncertain")
+        }) == true)
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+        #expect(captured.count == 2)
+        let initial = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
+        let schema = try #require(initial["format"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let openingSchema = try #require(properties["openingBeatID"] as? [String: Any])
+        #expect(openingSchema["type"] as? String == "null")
     }
 
     @Test

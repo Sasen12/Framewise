@@ -66,6 +66,19 @@ public struct ProjectEditorialBeatContext: Codable, Hashable, Sendable, Identifi
     public var mayEndMidThought: Bool {
         ProjectEditorialContextBuilder.hasDanglingSpeechEnding(transcript)
     }
+
+    /// A conservative warning for passages that begin with a connective and a
+    /// dependent reference. Such a line can be fine in the middle of a sequence,
+    /// but is usually a confusing documentary opening without its prior context.
+    public var mayBeginMidThought: Bool {
+        ProjectEditorialContextBuilder.hasContextDependentOpening(transcript)
+    }
+
+    /// A passage that begins with an unresolved connective or ends on a dangling
+    /// grammatical unit is a poor first line, even when the passage is usable later.
+    public var mayBeIncompleteOpening: Bool {
+        mayBeginMidThought || mayEndMidThought
+    }
 }
 
 /// A local vision model's tentative description of a sampled shot. This is
@@ -233,6 +246,50 @@ public enum ProjectBrollGrounding {
         })
         return !transcriptFamilies.isDisjoint(with: visualFamilies)
     }
+
+    public static func hasStrongLabelEvidence(segment: ProjectEditorialSegmentContext, to transcript: String) -> Bool {
+        isRelevant(visualLabels: segment.visualLabels, to: transcript)
+    }
+
+    /// Prefer deterministic Apple Vision labels. When those labels are too broad,
+    /// a high-confidence local vision description may provide a second route to
+    /// relevance, but only through concrete observed subjects or actions. Framing,
+    /// lighting, quality, summaries, and the language model's editorial rationale
+    /// never count as topical evidence.
+    public static func isRelevant(segment: ProjectEditorialSegmentContext, to transcript: String) -> Bool {
+        if isRelevant(visualLabels: segment.visualLabels, to: transcript) { return true }
+        guard let suggestion = segment.visualSuggestion,
+              suggestion.segmentID == segment.id,
+              !suggestion.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              suggestion.modelName.count <= 120,
+              suggestion.confidence.isFinite,
+              suggestion.confidence >= minimumVisionObservationConfidence,
+              suggestion.subjects.count <= 4, suggestion.actions.count <= 4,
+              (suggestion.subjects + suggestion.actions).allSatisfy({
+                  let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                  return !value.isEmpty && value.count <= 64
+              }) else { return false }
+        let observedDetails = (suggestion.subjects + suggestion.actions)
+            .joined(separator: " ")
+            .prefix(800)
+        guard !observedDetails.isEmpty else { return false }
+        return isRelevant(
+            visualLabels: [ProjectVisualLabel(name: String(observedDetails), confidence: 1)],
+            to: transcript
+        )
+    }
+
+    public static func reliesOnUnverifiedVision(
+        segment: ProjectEditorialSegmentContext,
+        to transcript: String
+    ) -> Bool {
+        !hasStrongLabelEvidence(segment: segment, to: transcript)
+            && isRelevant(segment: segment, to: transcript)
+    }
+
+    /// The producer's confidence is explicitly uncalibrated. This conservative
+    /// threshold is an eligibility gate, not a probability that a description is true.
+    public static let minimumVisionObservationConfidence = 0.78
 
     private static func informativeTerms(in text: String) -> Set<String> {
         Set(text.lowercased().components(separatedBy: CharacterSet.alphanumerics.inverted).compactMap { raw in
@@ -680,6 +737,23 @@ public enum ProjectEditorialContextBuilder {
         var seenSegmentIDs = Set<String>()
         for segment in segmentCatalog {
             let context = segment.context
+            let visualSuggestionIsValid = context.visualSuggestion.map { suggestion in
+                suggestion.segmentID == context.id
+                    && !suggestion.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && suggestion.modelName.count <= 120
+                    && suggestion.confidence.isFinite && (0...1).contains(suggestion.confidence)
+                    && !suggestion.summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && suggestion.summary.count <= 180
+                    && suggestion.subjects.count <= 4 && suggestion.actions.count <= 4
+                    && suggestion.backgroundActivity.count <= 4
+                    && (suggestion.subjects + suggestion.actions + suggestion.backgroundActivity)
+                        .allSatisfy { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && $0.count <= 64 }
+                    && suggestion.shotComposition.count <= 100
+                    && (suggestion.cameraMovement.isEmpty
+                        || ["static", "pan", "tilt", "handheld", "moving", "uncertain"].contains(suggestion.cameraMovement))
+                    && suggestion.lighting.count <= 100
+                    && suggestion.technicalQuality.count <= 100
+            } ?? true
             guard !context.id.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
                   context.id.count <= 80, seenSegmentIDs.insert(context.id).inserted,
                   context.sourceName.count <= 120,
@@ -687,6 +761,7 @@ public enum ProjectEditorialContextBuilder {
                   context.semanticDescription.count <= 600,
                   context.availableDurationSeconds.isFinite, context.availableDurationSeconds > 0,
                   context.visualLabels.count <= 8,
+                  visualSuggestionIsValid,
                   context.visualLabels.allSatisfy({
                       !$0.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                           && $0.name.count <= 100 && $0.confidence.isFinite && (0...1).contains($0.confidence)
@@ -860,6 +935,53 @@ public enum ProjectEditorialContextBuilder {
         return firstWord.map(continuationOpeners.contains) ?? false
     }
 
+    /// Flags only a narrow set of openings that begin with a connective followed
+    /// by a dependent relation (for example, “So for that…” or “And then…”).
+    /// It intentionally leaves ordinary “So I…” and direct question hooks eligible.
+    public static func hasContextDependentOpening(_ text: String) -> Bool {
+        let words = text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+        guard words.count >= 2 else { return false }
+        if words.count >= 2, ["so", "and"].contains(words[0]),
+           ["what", "who", "where", "when", "why", "how"].contains(words[1]),
+           text.contains("?") {
+            return false
+        }
+        let connectives: Set<String> = ["and", "but", "so", "then", "because", "which", "that"]
+        let dependentFollowups: Set<String> = [
+            "for", "of", "to", "with", "if", "when", "while", "because", "then", "which", "that"
+        ]
+        return connectives.contains(words[0]) && dependentFollowups.contains(words[1])
+    }
+
+    /// An explicit quoted transcript prefix is the only brief-level override for
+    /// the conservative first-passage completeness gate. Topic instructions such
+    /// as “open with the customer reaction” do not request a specific fragment.
+    public static func explicitlyRequestsOpeningLine(_ brief: String, transcript: String) -> Bool {
+        let pattern = #"“([^”]{8,})”|‘([^’]{8,})’|"([^"]{8,})"|(?<![A-Za-z])'([^']{8,})'(?![A-Za-z])"#
+        guard let expression = try? NSRegularExpression(pattern: pattern) else { return false }
+        let briefRange = NSRange(brief.startIndex..., in: brief)
+        let transcriptWords = briefTokens(transcript)
+        guard !transcriptWords.isEmpty else { return false }
+        return expression.matches(in: brief, range: briefRange).contains { match in
+            for capture in 1..<match.numberOfRanges {
+                guard match.range(at: capture).location != NSNotFound,
+                      let range = Range(match.range(at: capture), in: brief) else { continue }
+                let quotedWords = briefTokens(String(brief[range]))
+                guard quotedWords.count >= 3, quotedWords.count <= transcriptWords.count else { continue }
+                if Array(transcriptWords.prefix(quotedWords.count)) == quotedWords { return true }
+            }
+            return false
+        }
+    }
+
+    private static func briefTokens(_ text: String) -> [String] {
+        text.lowercased()
+            .components(separatedBy: CharacterSet.alphanumerics.inverted)
+            .filter { !$0.isEmpty }
+    }
+
     public static func snapshotToken(for project: ProjectDocument) throws -> String {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
@@ -880,6 +1002,7 @@ public enum ProjectEditorialPlanError: Error, LocalizedError, Equatable {
     case invalidBroll(String, String)
     case noDialogueAudio
     case lowConfidenceTranscriptBeats([String], threshold: Double)
+    case incompleteOpening(String)
     case reviewerRequestedBeatRevisions([String])
     case repeatedOutlineBeatTokens([String])
     case unavailableOutlineBeatTokens([String])
@@ -898,6 +1021,8 @@ public enum ProjectEditorialPlanError: Error, LocalizedError, Equatable {
         case .noDialogueAudio: "The project has no linked interview audio to adjust."
         case let .lowConfidenceTranscriptBeats(beatIDs, threshold):
             "The outline selected transcript beats with words below the \(String(format: "%.2f", locale: Locale(identifier: "en_US_POSIX"), threshold)) confidence threshold: \(beatIDs.joined(separator: ", ")). Replace those passages with clearer supplied transcript beats; do not rewrite or guess the speech."
+        case let .incompleteOpening(beatID):
+            "The selected first passage (\(beatID)) starts or ends mid-thought. Choose a supplied passage that stands on its own, unless the brief explicitly requests this exact line."
         case let .reviewerRequestedBeatRevisions(beatIDs):
             "The independent narrative review requested replacements for selected beat IDs: \(beatIDs.joined(separator: ", ")). Choose clearer complete transcript evidence while preserving the brief and runtime."
         case let .repeatedOutlineBeatTokens(beatIDs):
@@ -1053,7 +1178,7 @@ public enum ProjectEditorialPlanCompiler {
                 throw ProjectEditorialPlanError.invalidBroll(placement.segmentID, "anchor, segment range, or editorial intent is invalid")
             }
             guard let anchorBeat = beatsByID[placement.anchorBeatID],
-                  ProjectBrollGrounding.isRelevant(visualLabels: segment.context.visualLabels, to: anchorBeat.transcript) else {
+                  ProjectBrollGrounding.isRelevant(segment: segment.context, to: anchorBeat.transcript) else {
                 throw ProjectEditorialPlanError.invalidBroll(
                     placement.segmentID,
                     "the sampled visual evidence does not support the anchored dialogue; keep the interview or choose a more relevant cutaway"
