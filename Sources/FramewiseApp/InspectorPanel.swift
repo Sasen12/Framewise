@@ -1737,7 +1737,7 @@ struct CreativeAssistantPanel: View {
                                     projectFrameRate: planningSource.frameRate,
                                     maximumSegments: maximumReviews
                                 )
-                                let work = cacheMisses.compactMap { segment -> (ProjectEditorialFootageSegment, [Data])? in
+                                let work = cacheMisses.compactMap { segment -> (ProjectEditorialFootageSegment, [ProjectVisualFrameSample])? in
                                     guard let frames = sequences[segment.id], !frames.isEmpty else { return nil }
                                     return (segment, frames)
                                 }
@@ -1758,13 +1758,15 @@ struct CreativeAssistantPanel: View {
                                         do {
                                             let suggestion = try await provider.describeVisualSegment(
                                                 segmentID: item.0.id,
-                                                chronologicalFrames: item.1,
+                                                chronologicalFrames: item.1.map(\.jpegData),
                                                 model: visionModel,
                                                 unloadAfterRequest: index == work.count - 1
                                             )
                                             guard let key = keysBySegmentID[item.0.id] else { continue }
-                                            try cache.store(suggestion, for: key)
-                                            suggestions[item.0.id] = suggestion
+                                            var timestampedSuggestion = suggestion
+                                            timestampedSuggestion.sampledSourceTimes = item.1.map(\.sourceTime)
+                                            try cache.store(timestampedSuggestion, for: key)
+                                            suggestions[item.0.id] = timestampedSuggestion
                                         } catch is CancellationError {
                                             throw CancellationError()
                                         } catch {

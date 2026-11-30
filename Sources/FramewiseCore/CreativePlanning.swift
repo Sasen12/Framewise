@@ -2606,13 +2606,39 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         }
     }
 
+    private struct ProjectVisualSuggestionPromptContext: Codable {
+        var modelName: String
+        var confidence: Double
+        var summary: String
+        var subjects: [String]
+        var actions: [String]
+        var shotComposition: String
+        var cameraMovement: String
+        var lighting: String
+        var technicalQuality: String
+        var backgroundActivity: [String]
+
+        init(_ suggestion: ProjectVisualSuggestion) {
+            modelName = suggestion.modelName
+            confidence = suggestion.confidence
+            summary = suggestion.summary
+            subjects = suggestion.subjects
+            actions = suggestion.actions
+            shotComposition = suggestion.shotComposition
+            cameraMovement = suggestion.cameraMovement
+            lighting = suggestion.lighting
+            technicalQuality = suggestion.technicalQuality
+            backgroundActivity = suggestion.backgroundActivity
+        }
+    }
+
     private struct ProjectEditorialSegmentPromptContext: Codable {
         var id: String
         var sourceName: String
         var semanticDescription: String
         var availableDurationSeconds: Double
         var visualLabels: [ProjectVisualLabel]
-        var unverifiedVisualSuggestion: ProjectVisualSuggestion?
+        var unverifiedVisualSuggestion: ProjectVisualSuggestionPromptContext?
         var imageNumber: Int?
     }
 
@@ -2887,7 +2913,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             return ProjectEditorialSegmentPromptContext(
                 id: token, sourceName: segment.sourceName, semanticDescription: segment.semanticDescription,
                 availableDurationSeconds: segment.availableDurationSeconds, visualLabels: segment.visualLabels,
-                unverifiedVisualSuggestion: segment.visualSuggestion,
+                unverifiedVisualSuggestion: segment.visualSuggestion.map(ProjectVisualSuggestionPromptContext.init),
                 imageNumber: imageNumber
             )
         }

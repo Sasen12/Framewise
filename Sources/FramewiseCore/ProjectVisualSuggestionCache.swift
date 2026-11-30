@@ -19,7 +19,7 @@ public struct ProjectVisualSuggestionCacheKey: Codable, Hashable, Sendable {
         sourceStartFrame: Int64,
         durationFrames: Int64,
         modelName: String,
-        analysisRevision: String = "ordered-three-frame-v1"
+        analysisRevision: String = "timestamped-ordered-three-frame-v2"
     ) throws {
         let url = mediaURL.standardizedFileURL
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -84,7 +84,17 @@ public struct ProjectVisualSuggestionCache: Sendable {
     }
 
     public func store(_ suggestion: ProjectVisualSuggestion, for key: ProjectVisualSuggestionCacheKey) throws {
-        guard suggestion.segmentID == key.segmentID, suggestion.modelName == key.modelName else {
+        let timestampsAreValid = suggestion.sampledSourceTimes.map { times in
+            !times.isEmpty
+                && times.count <= 3
+                && times.allSatisfy { $0.seconds.isFinite && $0.seconds >= 0 }
+                && zip(times, times.dropFirst()).allSatisfy { earlier, later in
+                    earlier.seconds <= later.seconds
+                }
+        } ?? true
+        guard suggestion.segmentID == key.segmentID,
+              suggestion.modelName == key.modelName,
+              timestampsAreValid else {
             throw ProjectVisualSuggestionCacheError.invalidSuggestion
         }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

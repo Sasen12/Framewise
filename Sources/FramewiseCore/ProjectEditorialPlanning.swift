@@ -87,6 +87,10 @@ public struct ProjectVisualSuggestion: Codable, Hashable, Sendable {
     public var segmentID: String
     public var modelName: String
     public var confidence: Double
+    /// Source-media times of the frames used to produce this suggestion.
+    /// They come from AVFoundation, not from the vision model. `nil` is kept
+    /// for older project and cache entries that predate timestamp provenance.
+    public var sampledSourceTimes: [RationalTime]?
     public var summary: String
     public var subjects: [String]
     public var actions: [String]
@@ -100,6 +104,7 @@ public struct ProjectVisualSuggestion: Codable, Hashable, Sendable {
         segmentID: String,
         modelName: String,
         confidence: Double,
+        sampledSourceTimes: [RationalTime]? = nil,
         summary: String,
         subjects: [String] = [],
         actions: [String] = [],
@@ -112,6 +117,7 @@ public struct ProjectVisualSuggestion: Codable, Hashable, Sendable {
         self.segmentID = segmentID
         self.modelName = modelName
         self.confidence = confidence
+        self.sampledSourceTimes = sampledSourceTimes
         self.summary = summary
         self.subjects = subjects
         self.actions = actions

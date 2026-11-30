@@ -1949,11 +1949,21 @@ struct ProjectEditorialPlanningTests {
             segmentID: "S003",
             modelName: "vision-small",
             confidence: 0.62,
+            sampledSourceTimes: [
+                RationalTime(value: 121, timescale: 30),
+                RationalTime(value: 126, timescale: 30),
+                RationalTime(value: 132, timescale: 30)
+            ],
             summary: "A wide exterior shot."
         )
         try cache.store(suggestion, for: key)
 
         #expect(cache.load(for: key) == suggestion)
+        let legacySuggestion = try JSONDecoder().decode(
+            ProjectVisualSuggestion.self,
+            from: Data(#"{"segmentID":"S003","modelName":"vision-small","confidence":0.62,"summary":"A wide exterior shot.","subjects":[],"actions":[],"shotComposition":"","cameraMovement":"","lighting":"","technicalQuality":"","backgroundActivity":[]}"#.utf8)
+        )
+        #expect(legacySuggestion.sampledSourceTimes == nil)
         let otherModel = try ProjectVisualSuggestionCacheKey(
             mediaURL: media,
             segmentID: "S003",
@@ -1967,7 +1977,7 @@ struct ProjectEditorialPlanningTests {
             sourceStartFrame: 120,
             durationFrames: 48,
             modelName: "vision-small",
-            analysisRevision: "ordered-three-frame-v2"
+            analysisRevision: "timestamped-ordered-three-frame-v3"
         )
         #expect(cache.load(for: otherModel) == nil)
         #expect(cache.load(for: otherRevision) == nil)
@@ -1980,6 +1990,65 @@ struct ProjectEditorialPlanningTests {
             modelName: "vision-small"
         )
         #expect(cache.load(for: changedSource) == nil)
+    }
+
+    @Test
+    func visualEvidenceTimestampsMustBeChronological() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseVisualTimestampCache-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let media = root.appending(path: "source.mov")
+        try Data([1, 2, 3]).write(to: media)
+        let key = try ProjectVisualSuggestionCacheKey(
+            mediaURL: media,
+            segmentID: "S004",
+            sourceStartFrame: 0,
+            durationFrames: 120,
+            modelName: "vision-small"
+        )
+        let invalid = ProjectVisualSuggestion(
+            segmentID: "S004",
+            modelName: "vision-small",
+            confidence: 0.72,
+            sampledSourceTimes: [
+                RationalTime(value: 50, timescale: 30),
+                RationalTime(value: 20, timescale: 30)
+            ],
+            summary: "A mechanic works beside a car."
+        )
+
+        #expect(throws: ProjectVisualSuggestionCacheError.invalidSuggestion) {
+            try ProjectVisualSuggestionCache(directory: root.appending(path: "cache", directoryHint: .isDirectory))
+                .store(invalid, for: key)
+        }
+    }
+
+    @Test
+    func visualFrameTimestampMustComeFromInsideTheSelectedSourceSegment() {
+        let segment = ProjectEditorialFootageSegment(
+            context: ProjectEditorialSegmentContext(
+                id: "S016", assetID: UUID(), sourceName: "workshop.mov",
+                semanticDescription: "Workshop cutaway", availableDurationSeconds: 1.6,
+                visualLabels: []
+            ),
+            sourceStartFrame: 120,
+            durationFrames: 48
+        )
+        let frameRate = FrameRate.fps30
+
+        #expect(!ProjectMediaVisionAnalyzer.isWithinSourceSegment(
+            RationalTime(value: 119, timescale: 30), segment: segment, projectFrameRate: frameRate
+        ))
+        #expect(ProjectMediaVisionAnalyzer.isWithinSourceSegment(
+            RationalTime(value: 120, timescale: 30), segment: segment, projectFrameRate: frameRate
+        ))
+        #expect(ProjectMediaVisionAnalyzer.isWithinSourceSegment(
+            RationalTime(value: 167, timescale: 30), segment: segment, projectFrameRate: frameRate
+        ))
+        #expect(!ProjectMediaVisionAnalyzer.isWithinSourceSegment(
+            RationalTime(value: 168, timescale: 30), segment: segment, projectFrameRate: frameRate
+        ))
     }
 
     @Test
@@ -2169,9 +2238,18 @@ struct ProjectEditorialPlanningTests {
     @Test
     func ollamaProjectPlannerUsesTwoBoundedStructuredPassesAndDropsUnselectedTranscript() async throws {
         let fixture = makeFixture()
-        let request = try ProjectEditorialContextBuilder.request(
+        var request = try ProjectEditorialContextBuilder.request(
             for: "A short reflective profile.", in: fixture.project,
             footageSegments: [fixture.brollSegment]
+        )
+        request.segments[0].visualSuggestion = ProjectVisualSuggestion(
+            segmentID: fixture.brollSegment.id,
+            modelName: "vision-small",
+            confidence: 0.73,
+            sampledSourceTimes: [RationalTime(value: 3_141_592, timescale: 1)],
+            summary: "A wide exterior shot.",
+            subjects: ["vehicle"],
+            actions: ["driving"]
         )
         let outlineJSON = try responseJSON([
             "schemaVersion": 1,
@@ -2216,6 +2294,8 @@ struct ProjectEditorialPlanningTests {
         #expect(!secondContext.contains(fixture.brollSegment.id))
         #expect(!secondContext.contains("sourceStartFrame"))
         #expect(!secondContext.contains("sourceInSeconds"))
+        #expect(!secondContext.contains("sampledSourceTimes"))
+        #expect(!secondContext.contains("3141592"))
         let contextJSON = try #require(secondContext.components(separatedBy: "\n").last)
         let context = try #require(try JSONSerialization.jsonObject(with: Data(contextJSON.utf8)) as? [String: Any])
         let selectedBeats = try #require(context["selectedBeats"] as? [[String: Any]])

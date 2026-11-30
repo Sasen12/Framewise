@@ -5,10 +5,37 @@ import ImageIO
 import UniformTypeIdentifiers
 import Vision
 
+/// A transient local frame sample with the source-media timestamp returned by
+/// AVFoundation. JPEG bytes are passed only to the selected on-device vision
+/// provider and are never written to the visual-suggestion cache.
+public struct ProjectVisualFrameSample: Hashable, Sendable {
+    public var jpegData: Data
+    public var sourceTime: RationalTime
+
+    public init(jpegData: Data, sourceTime: RationalTime) {
+        self.jpegData = jpegData
+        self.sourceTime = sourceTime
+    }
+}
+
 /// Samples a few small frames from each local video and classifies them with
 /// Apple's on-device Vision model. It never uploads frames or reads source audio.
 public enum ProjectMediaVisionAnalyzer {
     private static let observationCache = ProjectMediaVisionObservationCache()
+
+    static func isWithinSourceSegment(
+        _ sourceTime: RationalTime,
+        segment: ProjectEditorialFootageSegment,
+        projectFrameRate: FrameRate
+    ) -> Bool {
+        let start = projectFrameRate.time(forFrame: segment.sourceStartFrame).seconds
+        let end = projectFrameRate.time(
+            forFrame: segment.sourceStartFrame + max(0, segment.durationFrames)
+        ).seconds
+        return sourceTime.seconds.isFinite
+            && sourceTime.seconds >= max(0, start)
+            && sourceTime.seconds < end
+    }
 
     /// Picks a small, visually diverse subset for a local multimodal model. This is
     /// retrieval only: the model still chooses whether a segment belongs in the edit.
@@ -85,20 +112,21 @@ public enum ProjectMediaVisionAnalyzer {
         return selected.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    /// Returns three bounded JPEG samples in source order for each shot. This
-    /// gives a local model enough temporal context for cautious motion and action
-    /// suggestions without sending whole clips or source audio.
+    /// Returns three bounded JPEG samples in source order for each shot, paired
+    /// with the actual decoded source timestamp. This gives a local model enough
+    /// temporal context for cautious motion and action suggestions without
+    /// sending whole clips or source audio.
     public static func keyframeSequencesJPEGs(
         for segments: [ProjectEditorialFootageSegment],
         assets: [UUID: MediaAsset],
         projectFrameRate: FrameRate,
         maximumSegments: Int = 4
-    ) async throws -> [String: [Data]] {
+    ) async throws -> [String: [ProjectVisualFrameSample]] {
         let bounded = Array(segments.prefix(max(0, min(8, maximumSegments))))
         let rate = projectFrameRate.framesPerSecond
         guard rate > 0, !bounded.isEmpty else { return [:] }
         return try await Task.detached(priority: .utility) {
-            var result: [String: [Data]] = [:]
+            var result: [String: [ProjectVisualFrameSample]] = [:]
             for segment in bounded {
                 try Task.checkCancellation()
                 guard let asset = assets[segment.context.assetID],
@@ -106,17 +134,22 @@ public enum ProjectMediaVisionAnalyzer {
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 512, height: 512)
+                generator.requestedTimeToleranceBefore = .zero
+                generator.requestedTimeToleranceAfter = .zero
                 let fractions = [0.12, 0.50, 0.88]
-                var frames: [Data] = []
+                var frames: [ProjectVisualFrameSample] = []
                 for fraction in fractions {
                     try Task.checkCancellation()
                     let offset = Int64((Double(max(0, segment.durationFrames - 1)) * fraction).rounded())
                     let frameIndex = segment.sourceStartFrame + offset
-                    let requestedSeconds = Double(frameIndex) / rate
-                    let safeSeconds = min(max(0, asset.duration.seconds - 0.04), max(0, requestedSeconds))
+                    let requestedTime = projectFrameRate.time(forFrame: frameIndex).cmTime
+                    var actualTime = CMTime.invalid
                     guard let frame = try? generator.copyCGImage(
-                        at: CMTime(seconds: safeSeconds, preferredTimescale: 600), actualTime: nil
-                    ) else { continue }
+                        at: requestedTime, actualTime: &actualTime
+                    ),
+                    let sourceTime = try? RationalTime(actualTime),
+                    isWithinSourceSegment(sourceTime, segment: segment, projectFrameRate: projectFrameRate),
+                    sourceTime.seconds < asset.duration.seconds else { continue }
                     let mutable = NSMutableData()
                     guard let destination = CGImageDestinationCreateWithData(
                         mutable, UTType.jpeg.identifier as CFString, 1, nil
@@ -127,7 +160,10 @@ public enum ProjectMediaVisionAnalyzer {
                         [kCGImageDestinationLossyCompressionQuality: 0.58] as CFDictionary
                     )
                     guard CGImageDestinationFinalize(destination) else { continue }
-                    frames.append(mutable as Data)
+                    frames.append(ProjectVisualFrameSample(
+                        jpegData: mutable as Data,
+                        sourceTime: sourceTime
+                    ))
                 }
                 if !frames.isEmpty { result[segment.id] = frames }
             }
