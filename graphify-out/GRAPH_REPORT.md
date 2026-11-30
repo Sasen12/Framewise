@@ -1,119 +1,120 @@
 # Graph Report - /Users/sasen/Documents/ChatGPT/Ai Assisted Video Editor  (2026-12-01)
 
 ## Corpus Check
-- 1 files · ~121,483 words
+- 1 files · ~124,673 words
 - Verdict: corpus is large enough that graph structure adds value.
 
 ## Summary
-- 1544 nodes · 4652 edges · 92 communities (58 shown, 34 thin omitted)
-- Extraction: 88% EXTRACTED · 12% INFERRED · 0% AMBIGUOUS · INFERRED: 570 edges (avg confidence: 0.8)
-- Token usage: unmetered; the collaboration tool did not expose counts (ledger 0 values are placeholders)
+- 1564 nodes · 4715 edges · 93 communities (57 shown, 36 thin omitted)
+- Extraction: 88% EXTRACTED · 12% INFERRED · 0% AMBIGUOUS · INFERRED: 576 edges (avg confidence: 0.8)
+- Token cost: unmetered · semantic extraction usage was not exposed by the collaboration tool
 
 ## Community Hubs (Navigation)
-- [[_COMMUNITY_Asset and Crypto Types|Asset and Crypto Types]]
-- [[_COMMUNITY_AI Plan Configuration|AI Plan Configuration]]
-- [[_COMMUNITY_First Run and App Scene|First Run and App Scene]]
-- [[_COMMUNITY_AI Presets and Inspector|AI Presets and Inspector]]
-- [[_COMMUNITY_Media Export and Locale|Media Export and Locale]]
-- [[_COMMUNITY_Filler Word Detection|Filler Word Detection]]
-- [[_COMMUNITY_Audio Meter Interface|Audio Meter Interface]]
-- [[_COMMUNITY_MediaBrowser Type|MediaBrowser Type]]
-- [[_COMMUNITY_Editorial Plan Schema|Editorial Plan Schema]]
-- [[_COMMUNITY_Audio Meter Data|Audio Meter Data]]
-- [[_COMMUNITY_JSON Serialization|JSON Serialization]]
-- [[_COMMUNITY_System and Process Access|System and Process Access]]
-- [[_COMMUNITY_Video Composition Renderer|Video Composition Renderer]]
-- [[_COMMUNITY_Ollama Creative Planning|Ollama Creative Planning]]
-- [[_COMMUNITY_Project Persistence|Project Persistence]]
-- [[_COMMUNITY_Loopback HTTP Security|Loopback HTTP Security]]
-- [[_COMMUNITY_FCPXML Exporter|FCPXML Exporter]]
-- [[_COMMUNITY_Timeline Operations and Effects|Timeline Operations and Effects]]
-- [[_COMMUNITY_Timeline and Caption Models|Timeline and Caption Models]]
-- [[_COMMUNITY_Project Editing State|Project Editing State]]
+- [[_COMMUNITY_Codable · Decodable|Codable · Decodable]]
+- [[_COMMUNITY_Color and Audio Data Types|Color and Audio Data Types]]
+- [[_COMMUNITY_Local AI Plan Configuration|Local AI Plan Configuration]]
+- [[_COMMUNITY_Platform and Media Runtime|Platform and Media Runtime]]
 - [[_COMMUNITY_Deterministic Plan Compiler|Deterministic Plan Compiler]]
-- [[_COMMUNITY_Transcript Editing Engine|Transcript Editing Engine]]
-- [[_COMMUNITY_Preview Player|Preview Player]]
-- [[_COMMUNITY_Clip Trim Controls|Clip Trim Controls]]
-- [[_COMMUNITY_Audio Composition Tracks|Audio Composition Tracks]]
-- [[_COMMUNITY_Workroo ASR Benchmark|Workroo ASR Benchmark]]
-- [[_COMMUNITY_Core Animation Transforms|Core Animation Transforms]]
-- [[_COMMUNITY_Creative Edit Plan Records|Creative Edit Plan Records]]
-- [[_COMMUNITY_Native Graphics Frameworks|Native Graphics Frameworks]]
-- [[_COMMUNITY_Prompt Context Utilities|Prompt Context Utilities]]
-- [[_COMMUNITY_Project Task Cancellation|Project Task Cancellation]]
-- [[_COMMUNITY_Ollama Planner Tests|Ollama Planner Tests]]
-- [[_COMMUNITY_Local AI Memory Benchmark|Local AI Memory Benchmark]]
-- [[_COMMUNITY_Media Service Errors|Media Service Errors]]
-- [[_COMMUNITY_Loudness Audio Processing|Loudness Audio Processing]]
-- [[_COMMUNITY_SRT Parser|SRT Parser]]
+- [[_COMMUNITY_Transcription and Filler Tools|Transcription and Filler Tools]]
+- [[_COMMUNITY_Caption and Timeline Editing|Caption and Timeline Editing]]
+- [[_COMMUNITY_Caption Codable Fields|Caption Codable Fields]]
+- [[_COMMUNITY_Audio Metering and Export|Audio Metering and Export]]
+- [[_COMMUNITY_Editorial Plan Validation|Editorial Plan Validation]]
+- [[_COMMUNITY_Platform and Media Runtime|Platform and Media Runtime]]
+- [[_COMMUNITY_Project Save and Load|Project Save and Load]]
+- [[_COMMUNITY_Timeline Gesture Controls|Timeline Gesture Controls]]
+- [[_COMMUNITY_Video Composition Protocols|Video Composition Protocols]]
+- [[_COMMUNITY_Timeline Track Models|Timeline Track Models]]
+- [[_COMMUNITY_AppKit View Helpers|AppKit View Helpers]]
+- [[_COMMUNITY_Equatable · Error|Equatable · Error]]
+- [[_COMMUNITY_Caption and Color Styling|Caption and Color Styling]]
+- [[_COMMUNITY_Deterministic B-roll Grounding|Deterministic B-roll Grounding]]
+- [[_COMMUNITY_Workroo Editorial Diagnostics|Workroo Editorial Diagnostics]]
+- [[_COMMUNITY_Project Media Context|Project Media Context]]
+- [[_COMMUNITY_FCPXML Export|FCPXML Export]]
 - [[_COMMUNITY_Silence Detection Errors|Silence Detection Errors]]
-- [[_COMMUNITY_Timeline Numeric Utilities|Timeline Numeric Utilities]]
-- [[_COMMUNITY_Ollama HTTP Tests|Ollama HTTP Tests]]
-- [[_COMMUNITY_Transcript Analysis Data|Transcript Analysis Data]]
-- [[_COMMUNITY_Transcript Analysis Data|Transcript Analysis Data]]
+- [[_COMMUNITY_Pending Project Actions|Pending Project Actions]]
+- [[_COMMUNITY_Editorial Media Preparation|Editorial Media Preparation]]
+- [[_COMMUNITY_AI Assistant Inspector|AI Assistant Inspector]]
+- [[_COMMUNITY_Subtitle Parsing|Subtitle Parsing]]
+- [[_COMMUNITY_Clip Trim and Delete|Clip Trim and Delete]]
+- [[_COMMUNITY_Audio Meter Tap|Audio Meter Tap]]
+- [[_COMMUNITY_Native Media Frameworks|Native Media Frameworks]]
+- [[_COMMUNITY_AI Setup Errors|AI Setup Errors]]
+- [[_COMMUNITY_Editing and Cancellation Commands|Editing and Cancellation Commands]]
+- [[_COMMUNITY_Project Library Actions|Project Library Actions]]
+- [[_COMMUNITY_Audio Processing Services|Audio Processing Services]]
+- [[_COMMUNITY_Ollama Provider Tests|Ollama Provider Tests]]
+- [[_COMMUNITY_Local Vision Model Guidance|Local Vision Model Guidance]]
+- [[_COMMUNITY_Inspector Context Views|Inspector Context Views]]
+- [[_COMMUNITY_Transcript Cache|Transcript Cache]]
 - [[_COMMUNITY_Editorial Plan Errors|Editorial Plan Errors]]
+- [[_COMMUNITY_Filler Word Review|Filler Word Review]]
+- [[_COMMUNITY_Silence Detection and Audio|Silence Detection and Audio]]
+- [[_COMMUNITY_Vision Observation Cache|Vision Observation Cache]]
+- [[_COMMUNITY_Ollama Runtime Installer|Ollama Runtime Installer]]
 - [[_COMMUNITY_Timeline Thumbnail Cache|Timeline Thumbnail Cache]]
-- [[_COMMUNITY_Timeline Time Conversion|Timeline Time Conversion]]
-- [[_COMMUNITY_ProjectEditorialPreparationError Type|ProjectEditorialPreparationError Type]]
-- [[_COMMUNITY_Foundation and Testing|Foundation and Testing]]
-- [[_COMMUNITY_HTTPURLResponse Type|HTTPURLResponse Type]]
-- [[_COMMUNITY_Audio Video Composition|Audio Video Composition]]
-- [[_COMMUNITY_Grounded Editing Architecture|Grounded Editing Architecture]]
-- [[_COMMUNITY_Architecture details are in|Architecture details are in]]
-- [[_COMMUNITY_Visual Suggestion Cache|Visual Suggestion Cache]]
-- [[_COMMUNITY_Project Recovery Repository|Project Recovery Repository]]
-- [[_COMMUNITY_Apple Media Frameworks|Apple Media Frameworks]]
-- [[_COMMUNITY_Vision Model Research|Vision Model Research]]
-- [[_COMMUNITY_.canMoveSelectedAssemblyPassage() Type|.canMoveSelectedAssemblyPassage() Type]]
-- [[_COMMUNITY_FCPXML Error Cases|FCPXML Error Cases]]
-- [[_COMMUNITY_Silence Detection Errors|Silence Detection Errors]]
-- [[_COMMUNITY_Audio Video Composition|Audio Video Composition]]
-- [[_COMMUNITY_.applyTranscriptDraft() Type|.applyTranscriptDraft() Type]]
-- [[_COMMUNITY_Visual Sampling and Provenance|Visual Sampling and Provenance]]
-- [[_COMMUNITY_Brief Anchor Logic|Brief Anchor Logic]]
-- [[_COMMUNITY_.fitTimelineCalculatesVisibleScaleAndCapsLargeSequences() Type|.fitTimelineCalculatesVisibleScaleAndCapsLargeSequences() Type]]
-- [[_COMMUNITY_Professional Timeline Conventions|Professional Timeline Conventions]]
-- [[_COMMUNITY_Deterministic Reviewable Plan|Deterministic Reviewable Plan]]
-- [[_COMMUNITY_Project-Wide Editing|Project-Wide Editing]]
-- [[_COMMUNITY_Color Values|Color Values]]
-- [[_COMMUNITY_Date Values|Date Values]]
-- [[_COMMUNITY_Decoding|Decoding]]
-- [[_COMMUNITY_Model Capability Provider|Model Capability Provider]]
-- [[_COMMUNITY_Planning Budget|Planning Budget]]
-- [[_COMMUNITY_No Network Policy|No Network Policy]]
-- [[_COMMUNITY_Native macOS App Target|Native macOS App Target]]
-- [[_COMMUNITY_Editorial Planning Provider|Editorial Planning Provider]]
-- [[_COMMUNITY_Ollama Project Editing|Ollama Project Editing]]
-- [[_COMMUNITY_Float Values|Float Values]]
-- [[_COMMUNITY_Core Graphics Dimensions|Core Graphics Dimensions]]
+- [[_COMMUNITY_Resizable Workspace Dock|Resizable Workspace Dock]]
+- [[_COMMUNITY_Viewer Layout Modes|Viewer Layout Modes]]
+- [[_COMMUNITY_Media Buffer Encoding|Media Buffer Encoding]]
+- [[_COMMUNITY_Editorial Plan Validation|Editorial Plan Validation]]
+- [[_COMMUNITY_Editor Import and Export|Editor Import and Export]]
+- [[_COMMUNITY_First-run Setup|First-run Setup]]
+- [[_COMMUNITY_Foundation Data Types|Foundation Data Types]]
+- [[_COMMUNITY_Project Recovery|Project Recovery]]
+- [[_COMMUNITY_Grounded Editorial Architecture|Grounded Editorial Architecture]]
+- [[_COMMUNITY_Project File Access|Project File Access]]
+- [[_COMMUNITY_Native Media Frameworks|Native Media Frameworks]]
+- [[_COMMUNITY_Grounded Editorial Architecture|Grounded Editorial Architecture]]
+- [[_COMMUNITY_Local Vision Research|Local Vision Research]]
+- [[_COMMUNITY_Audio Metering and Export|Audio Metering and Export]]
+- [[_COMMUNITY_Pending Project Actions|Pending Project Actions]]
+- [[_COMMUNITY_Visual Cutaway Grounding|Visual Cutaway Grounding]]
+- [[_COMMUNITY_Vision Suggestion Provenance|Vision Suggestion Provenance]]
+- [[_COMMUNITY_Caption and Timeline Editing|Caption and Timeline Editing]]
+- [[_COMMUNITY_Shared Preview and Export|Shared Preview and Export]]
+- [[_COMMUNITY_Native macOS UI Design|Native macOS UI Design]]
+- [[_COMMUNITY_Professional Timeline Architecture|Professional Timeline Architecture]]
+- [[_COMMUNITY_Timeline Track Models|Timeline Track Models]]
+- [[_COMMUNITY_Reversible Edit Plans|Reversible Edit Plans]]
+- [[_COMMUNITY_Project-wide AI Editing|Project-wide AI Editing]]
+- [[_COMMUNITY_Color Value Type|Color Value Type]]
+- [[_COMMUNITY_Date Value Type|Date Value Type]]
+- [[_COMMUNITY_Control Flow Values|Control Flow Values]]
+- [[_COMMUNITY_macOS Application Target|macOS Application Target]]
+- [[_COMMUNITY_Project-wide Ollama Editing|Project-wide Ollama Editing]]
+- [[_COMMUNITY_Floating-point Values|Floating-point Values]]
+- [[_COMMUNITY_Core Graphics Geometry|Core Graphics Geometry]]
 - [[_COMMUNITY_Rectangle Geometry|Rectangle Geometry]]
-- [[_COMMUNITY_RGBA Color|RGBA Color]]
-- [[_COMMUNITY_Encoding|Encoding]]
-- [[_COMMUNITY_HTTP Response|HTTP Response]]
-- [[_COMMUNITY_Range Values|Range Values]]
-- [[_COMMUNITY_Generic Type|Generic Type]]
-- [[_COMMUNITY_URL Response|URL Response]]
-- [[_COMMUNITY_Void Type|Void Type]]
-- [[_COMMUNITY_Unsigned Integer|Unsigned Integer]]
-- [[_COMMUNITY_Timeline Track Model|Timeline Track Model]]
-- [[_COMMUNITY_RGBA Color Model|RGBA Color Model]]
-- [[_COMMUNITY_URL Values|URL Values]]
-- [[_COMMUNITY_Asynchronous Task|Asynchronous Task]]
-- [[_COMMUNITY_Foundation URL|Foundation URL]]
+- [[_COMMUNITY_RGBA Color Value|RGBA Color Value]]
+- [[_COMMUNITY_Decoder Type|Decoder Type]]
+- [[_COMMUNITY_Encoder Type|Encoder Type]]
+- [[_COMMUNITY_HTTP Response Type|HTTP Response Type]]
+- [[_COMMUNITY_Range Value Type|Range Value Type]]
+- [[_COMMUNITY_Generic Type Parameter|Generic Type Parameter]]
+- [[_COMMUNITY_URL Value Type|URL Value Type]]
+- [[_COMMUNITY_URL Response Type|URL Response Type]]
+- [[_COMMUNITY_Void Value Type|Void Value Type]]
+- [[_COMMUNITY_UInt64 Value Type|UInt64 Value Type]]
+- [[_COMMUNITY_Timeline Track Type|Timeline Track Type]]
+- [[_COMMUNITY_RGBA Color Type|RGBA Color Type]]
+- [[_COMMUNITY_URL Model Type|URL Model Type]]
+- [[_COMMUNITY_Asynchronous Task Type|Asynchronous Task Type]]
+- [[_COMMUNITY_URL Reference Type|URL Reference Type]]
 - [[_COMMUNITY_Native Professional Workspace|Native Professional Workspace]]
 - [[_COMMUNITY_Reversible AI Assistant|Reversible AI Assistant]]
 
 ## God Nodes (most connected - your core abstractions)
 1. `EditorStore` - 180 edges
-2. `OllamaCreativePlanProvider` - 84 edges
+2. `OllamaCreativePlanProvider` - 88 edges
 3. `ProjectDocument` - 76 edges
-4. `ProjectEditorialPlanningTests` - 65 edges
+4. `ProjectEditorialPlanningTests` - 69 edges
 5. `TimelineClip` - 60 edges
 6. `RationalTime` - 55 edges
 7. `TimelineTests` - 49 edges
 8. `MediaAsset` - 48 edges
 9. `Double` - 41 edges
-10. `ProjectEditorialRequest` - 38 edges
+10. `ProjectEditorialRequest` - 39 edges
 
 ## Surprising Connections (you probably didn't know these)
 - `Manual Multitrack Editor` --semantically_similar_to--> `Conventional Multitrack Timeline`  [INFERRED] [semantically similar]
@@ -122,267 +123,266 @@
   Documentation/LOCAL_VISION_MODEL_RESEARCH.md → AGENTS.md
 - `PlanFixture` --references--> `ProjectDocument`  [EXTRACTED]
   Tests/FramewiseCoreTests/CreativePlanningTests.swift → Sources/FramewiseCore/TimelineModels.swift
+- `FixedCreativePlanProvider` --implements--> `CreativePlanProvider`  [EXTRACTED]
+  Tests/FramewiseCoreTests/CreativePlanningTests.swift → Sources/FramewiseCore/CreativePlanning.swift
 - `FixedCreativePlanProvider` --references--> `LocalAIModel`  [EXTRACTED]
   Tests/FramewiseCoreTests/CreativePlanningTests.swift → Sources/FramewiseCore/CreativePlanning.swift
-- `Workroo Visual-Model Benchmark` --conceptually_related_to--> `Workroo Editorial Acceptance`  [INFERRED]
-  Documentation/LOCAL_VISION_MODEL_RESEARCH.md → AGENTS.md
 
 ## Import Cycles
 - None detected.
 
-## Communities (92 total, 34 thin omitted)
+## Hyperedges (group relationships)
+- **Project-wide local editing flow** — guide_project_wide_local_editing, guide_candidate_segment_catalog, guide_structured_edit_plan_validation, guide_deterministic_runtime_optimizer, guide_reversible_timeline_editing [EXTRACTED 1.00]
 
-### Community 0 - "Asset and Crypto Types"
+## Communities (93 total, 36 thin omitted)
+
+### Community 0 - "Codable · Decodable"
+Cohesion: 0.05
+Nodes (79): Codable, Decodable, Decoder, Encodable, Encoder, escaping, HTTPURLResponse, LocalAIModelCapabilityProvider (+71 more)
+
+### Community 1 - "Color and Audio Data Types"
 Cohesion: 0.06
-Nodes (58): Codable, CryptoKit, Hashable, MediaAsset, Sendable, assets, LocalAIPlanningBudget, BeatRange (+50 more)
+Nodes (53): AudioBufferList, AudioStreamBasicDescription, AVAudioMix, AVMutableComposition, AVMutableCompositionTrack, AVVideoComposition, CALayer, CGColor (+45 more)
 
-### Community 1 - "AI Plan Configuration"
-Cohesion: 0.08
-Nodes (17): candidateRanks, JSONEncoder, LocalAIModelCapabilities, LocalAIPlanningOptions, Bool, Decoder, ProjectDocument, Fixture (+9 more)
+### Community 2 - "Local AI Plan Configuration"
+Cohesion: 0.13
+Nodes (7): LocalAIModelCapabilities, LocalAIPlanningOptions, candidateRanks, JSONEncoder, ProjectEditorialPlanningTests, Any, String
 
-### Community 2 - "First Run and App Scene"
-Cohesion: 0.05
-Nodes (36): App, MainActor, Scene, FirstRunSetupView, Bool, String, Void, FramewiseApp (+28 more)
-
-### Community 3 - "AI Presets and Inspector"
-Cohesion: 0.05
-Nodes (47): Binding, CaseIterable, Content, EditorialQualityPreset, LocalAIModelCapabilities, LocalAIPlanningOptions, ColorPaletteRow, CreativeAssistantMessage (+39 more)
-
-### Community 4 - "Media Export and Locale"
+### Community 3 - "Platform and Media Runtime"
 Cohesion: 0.06
 Nodes (40): AVAsset, AVAssetExportSession, Locale, LocalTranscriptCache, Progress, PreparedEditorialSource, ProjectEditorialMediaPreparer, ProjectEditorialPreparationProgress (+32 more)
 
-### Community 5 - "Filler Word Detection"
+### Community 4 - "Deterministic Plan Compiler"
+Cohesion: 0.08
+Nodes (33): clips, CreativeEditOperation, CreativeEditPlan, CreativeEditPlanCompiler, CreativePlanValidationError, clipNotAllowed, emptyPlan, incompatibleClip (+25 more)
+
+### Community 5 - "Transcription and Filler Tools"
 Cohesion: 0.09
 Nodes (21): Character, FillerWordDetector, FillerWordMatch, MeaningfulSpeechDetector, SpeechTranscriptionResult, Bool, Double, Int (+13 more)
 
-### Community 6 - "Audio Meter Interface"
-Cohesion: 0.09
-Nodes (39): AudioMeterReading, AVKit, CGFloat, CGPoint, CGRect, Gesture, NSCursor, PreferenceKey (+31 more)
+### Community 6 - "Caption and Timeline Editing"
+Cohesion: 0.15
+Nodes (11): Identifiable, Caption, MediaAsset, ProjectDocument, RationalTime, Date, Int, TimelineClip (+3 more)
 
-### Community 7 - "MediaBrowser Type"
-Cohesion: 0.13
-Nodes (13): Identifiable, MediaBrowser, Caption, MediaAsset, ProjectDocument, RationalTime, Date, Encoder (+5 more)
-
-### Community 8 - "Editorial Plan Schema"
+### Community 7 - "Caption Codable Fields"
 Cohesion: 0.04
-Nodes (45): CodingKey, CodingKeys, approximateDurationSeconds, beats, capabilities, captionID, closingBeatIDs, creativeBrief (+37 more)
+Nodes (45): CodingKey, CodingKeys, approximateDurationSeconds, beats, capabilities, captionID, closingBeatIDs, endSeconds (+37 more)
 
-### Community 9 - "Audio Meter Data"
+### Community 8 - "Audio Metering and Export"
 Cohesion: 0.07
 Nodes (16): AudioMeterState, CaptionStyle, ColorAdjustment, FCPXMLExportReport, Float, NSKeyValueObservation, EditorStore, Any (+8 more)
 
-### Community 10 - "JSON Serialization"
-Cohesion: 0.14
-Nodes (30): Decodable, Encodable, ChatMessage, ChatResponse, CreativePlanContextBuilder, OllamaPullProgress, ProjectEditorialAssetPromptContext, ProjectEditorialBeatPromptContext (+22 more)
+### Community 9 - "Editorial Plan Validation"
+Cohesion: 0.17
+Nodes (20): Hashable, Sendable, BeatRange, ProjectBrollPlacement, ProjectEditorialAssetContext, ProjectEditorialClipContext, ProjectEditorialDurationTarget, ProjectEditorialFinishing (+12 more)
 
-### Community 11 - "System and Process Access"
+### Community 10 - "Platform and Media Runtime"
 Cohesion: 0.12
-Nodes (19): Darwin, Darwin.Mach, Self, LocalAISetupController, Double, LocalAIModel, Int64, LocalAIHardwareProfile (+11 more)
+Nodes (23): Darwin, Darwin.Mach, Self, EditorialQualityPreset, balanced, fast, maximumQuality, LocalAIHardwareProfile (+15 more)
 
-### Community 12 - "Video Composition Renderer"
+### Community 11 - "Project Save and Load"
+Cohesion: 0.09
+Nodes (26): ProjectRepository, ProjectRepositoryError, unsupportedSchema, URL, TimelineError, clipTrackKindMismatch, invalidCaption, invalidCaptionStyle (+18 more)
+
+### Community 12 - "Timeline Gesture Controls"
+Cohesion: 0.14
+Nodes (28): AVKit, CGPoint, CGRect, Gesture, PreferenceKey, ClipBlock, formatBytes(), formatTime() (+20 more)
+
+### Community 13 - "Video Composition Protocols"
 Cohesion: 0.11
 Nodes (22): AVAsynchronousVideoCompositionRequest, AVVideoCompositing, AVVideoCompositionInstructionProtocol, AVVideoCompositionRenderContext, CIImage, CMPersistentTrackID, CoreImage, CoreVideo (+14 more)
 
-### Community 13 - "Ollama Creative Planning"
-Cohesion: 0.21
-Nodes (4): Encoder, OllamaCreativePlanProvider, ProjectEditorialModelIDs, ProjectEditorialOutlineChoice
+### Community 14 - "Timeline Track Models"
+Cohesion: 0.16
+Nodes (16): CaptionStyle, ColorAdjustment, Kind, audio, captions, titles, video, RGBAColor (+8 more)
 
-### Community 14 - "Project Persistence"
-Cohesion: 0.09
-Nodes (24): ProjectRepository, URL, TimelineError, clipTrackKindMismatch, invalidCaption, invalidCaptionStyle, invalidClipDuration, invalidClipEffect (+16 more)
+### Community 15 - "AppKit View Helpers"
+Cohesion: 0.10
+Nodes (19): AVPlayer, AVPlayerView, CGFloat, Context, NSCoder, NSCursor, NSEvent, NSPoint (+11 more)
 
-### Community 15 - "Loopback HTTP Security"
-Cohesion: 0.13
-Nodes (14): escaping, OllamaProviderError, emptyResponse, httpStatus, invalidHTTPResponse, invalidPlanResponse, localEndpointRequired, modelRequired (+6 more)
+### Community 16 - "Equatable · Error"
+Cohesion: 0.08
+Nodes (28): Equatable, Error, LocalizedError, ClipFadeTarget, audio, video, ProjectEditorialPreparationError, languageNotInstalled (+20 more)
 
-### Community 16 - "FCPXML Exporter"
-Cohesion: 0.13
-Nodes (14): Int32, FCPXMLExporter, FCPXMLExportReport, SourceFormat, Int, Int64, String, URL (+6 more)
-
-### Community 17 - "Timeline Operations and Effects"
+### Community 17 - "Caption and Color Styling"
 Cohesion: 0.15
 Nodes (3): Double, ProjectDocument, String
 
-### Community 18 - "Timeline and Caption Models"
+### Community 18 - "Deterministic B-roll Grounding"
+Cohesion: 0.20
+Nodes (7): Range, creativeBrief, ProjectBrollGrounding, ProjectEditorialContextBuilder, Bool, Set, String
+
+### Community 19 - "Workroo Editorial Diagnostics"
+Cohesion: 0.09
+Nodes (27): B-roll evidence grounding, Cached transcript reuse, Validated candidate segment catalog, Codex reasoning control, Deterministic runtime optimizer, Graphify refresh and integrity checkpoint, Unmetered Graphify token-usage ledger, Human-verified transcript experiment (+19 more)
+
+### Community 20 - "Project Media Context"
+Cohesion: 0.20
+Nodes (12): MediaAsset, assets, ProjectEditorialFootageSegment, Int64, ProjectMediaVisionAnalyzer, Data, Double, FrameRate (+4 more)
+
+### Community 21 - "FCPXML Export"
+Cohesion: 0.15
+Nodes (16): FCPXMLExporter, FCPXMLExportError, invalidDestination, invalidXML, missingSequenceDimensions, noVideoClips, overlappingClipsOnTrack, FCPXMLExportReport (+8 more)
+
+### Community 22 - "Silence Detection Errors"
+Cohesion: 0.14
+Nodes (14): ClosedRange, Double, SilenceDetectionSettings, SilenceDetector, SilenceRegion, Bool, CMTimeRange, Float (+6 more)
+
+### Community 24 - "Editorial Media Preparation"
 Cohesion: 0.16
-Nodes (15): CaptionStyle, ColorAdjustment, Kind, audio, captions, titles, video, RGBAColor (+7 more)
+Nodes (11): AudioToolbox, AVFoundation, CoreGraphics, CoreMedia, Foundation, FramewiseCore, ImageIO, ProjectThumbnailRenderer (+3 more)
 
-### Community 20 - "Deterministic Plan Compiler"
+### Community 25 - "AI Assistant Inspector"
 Cohesion: 0.19
-Nodes (19): clips, CreativeEditPlanCompiler, CreativePlanValidationError, clipNotAllowed, emptyPlan, incompatibleClip, invalidIntent, invalidOperation (+11 more)
+Nodes (9): EditorialQualityPreset, CreativeAssistantMessage, CreativeAssistantPanel, CreativeAssistantSession, Never, ProjectDocument, Task, UUID (+1 more)
 
-### Community 21 - "Transcript Editing Engine"
-Cohesion: 0.21
-Nodes (6): EditEngine, Int64, Range, Set, UUID, TranscriptAssemblyPassage
+### Community 26 - "Subtitle Parsing"
+Cohesion: 0.14
+Nodes (12): Int32, SRTError, invalidRange, invalidTimestamp, malformedBlock, SRTParser, Int64, String (+4 more)
 
-### Community 22 - "Preview Player"
-Cohesion: 0.11
-Nodes (16): AVPlayer, AVPlayerView, Context, NSCoder, NSEvent, NSPoint, NSView, NSViewRepresentable (+8 more)
-
-### Community 23 - "Clip Trim Controls"
+### Community 27 - "Clip Trim and Delete"
 Cohesion: 0.12
 Nodes (5): ClipTrimEdge, end, start, Int64, UUID
 
-### Community 24 - "Audio Composition Tracks"
-Cohesion: 0.12
-Nodes (20): AudioBufferList, CGColor, CMItemCount, MediaToolbox, MTAudioProcessingTap, MTAudioProcessingTapFlags, QuartzCore, audioMeterTapFinalize() (+12 more)
+### Community 28 - "Audio Meter Tap"
+Cohesion: 0.22
+Nodes (5): EditEngine, Int64, Range, Set, TranscriptAssemblyPassage
 
-### Community 25 - "Workroo ASR Benchmark"
-Cohesion: 0.10
-Nodes (21): Apple SpeechAnalyzer: 1.254 seconds, 222 timed spans, about 38 MB process RSS, Apple SpeechTranscriber time-indexed transcription preset, Sixty-second ASR comparison against an unverified SRT; disagreement rates are not word error rates, Codex reasoning control: 127.16 seconds, 37 V1 clips, two V2 overlays; opening remains mid-thought, Valid GPT and Qwen3 overlays render; Qwen2 cutaways were rejected at evidence grounding, Editorial acceptance requires coherent story, natural opening and ending, pacing, captions, B-roll, audio and export review, faster-whisper project reference, Cached faster-whisper small.en: 8.94 seconds, 212 words, about 1.17 GiB process RSS (+13 more)
-
-### Community 26 - "Core Animation Transforms"
-Cohesion: 0.19
-Nodes (12): CALayer, CGAffineTransform, CGFloat, CGImage, CGSize, Float, Int64, RGBAColor (+4 more)
-
-### Community 27 - "Creative Edit Plan Records"
-Cohesion: 0.25
-Nodes (8): CreativeEditOperation, CreativeEditPlan, CreativePlanProvider, CreativePlanningTests, FixedCreativePlanProvider, PlanFixture, String, UUID
-
-### Community 28 - "Native Graphics Frameworks"
+### Community 29 - "Native Media Frameworks"
 Cohesion: 0.16
-Nodes (10): AppKit, CoreGraphics, ImageIO, Observation, Security, UTType, ProjectThumbnailRenderer, SwiftUI (+2 more)
+Nodes (12): AppKit, UTType, ColorPaletteRow, Role, assistant, user, StyleColorOption, StylePalette (+4 more)
 
-### Community 29 - "Prompt Context Utilities"
-Cohesion: 0.26
-Nodes (9): Range, CreativePlanCaptionContext, CreativePlanClipContext, CreativePlanRequest, Caption, Decoder, Double, FrameRate (+1 more)
+### Community 30 - "AI Setup Errors"
+Cohesion: 0.13
+Nodes (13): Observation, Security, LocalAISetupController, LocalAISetupError, applicationAlreadyExists, applicationNotFound, downloadFailed, installCommandFailed (+5 more)
 
-### Community 30 - "Project Task Cancellation"
+### Community 31 - "Editing and Cancellation Commands"
 Cohesion: 0.18
 Nodes (5): RationalTime, MediaAsset, Task, TimelineClip, TimelineTrack
 
-### Community 31 - "Ollama Planner Tests"
-Cohesion: 0.20
-Nodes (8): MockOllamaError, invalidRequest, unexpectedEndpoint, MockOllamaURLProtocol, Bool, Data, URLRequest, URLProtocol
+### Community 32 - "Project Library Actions"
+Cohesion: 0.26
+Nodes (7): ProjectLibraryView, RecentProjectEntry, RecentProjectsLibrary, Data, Date, String, UserDefaults
 
-### Community 32 - "Local AI Memory Benchmark"
+### Community 33 - "Audio Processing Services"
+Cohesion: 0.15
+Nodes (15): Biquad, GateBlock, LoudnessAnalysisError, clipTooShort, invalidRange, noAudibleSignal, noAudioTrack, sampleReadFailed (+7 more)
+
+### Community 34 - "Ollama Provider Tests"
+Cohesion: 0.15
+Nodes (7): Fixture, ProjectEditorialURLProtocol, Bool, Data, ProjectDocument, URLRequest, UUID
+
+### Community 35 - "Local Vision Model Guidance"
 Cohesion: 0.14
 Nodes (15): Local Model Memory Budget, Workroo Editorial Acceptance, 16 GB Sequential Inference Strategy, Apple Vision Classification Baseline, Gemma 3 Vision 4B, Larger-Memory Optional Model Strategy, Measured Model Support Gate, MLX Swift VLM Support (+7 more)
 
-### Community 33 - "Media Service Errors"
-Cohesion: 0.22
-Nodes (12): AVMutableCompositionTrack, AudioLayer, MediaServiceError, emptyTimeline, exportUnavailable, missingMedia, noAudioTrack, noVideoTrack (+4 more)
-
-### Community 34 - "Loudness Audio Processing"
+### Community 36 - "Inspector Context Views"
 Cohesion: 0.16
-Nodes (14): GateBlock, LoudnessAnalysisError, clipTooShort, invalidRange, noAudibleSignal, noAudioTrack, sampleReadFailed, unsupportedChannelCount (+6 more)
+Nodes (10): AudioMeterReading, Content, AudioMeterView, InspectorPanel, Bool, Caption, MediaAsset, TimelineClip (+2 more)
 
-### Community 35 - "SRT Parser"
-Cohesion: 0.24
-Nodes (8): SRTError, invalidRange, invalidTimestamp, malformedBlock, SRTParser, Int64, String, UUID
+### Community 37 - "Transcript Cache"
+Cohesion: 0.23
+Nodes (8): String, URL, ProjectVisualSuggestionCache, Entry, LocalTranscriptCache, Int64, String, TranscriptCacheKey
 
-### Community 36 - "Silence Detection Errors"
-Cohesion: 0.17
-Nodes (12): SilenceDetectionError, invalidRange, invalidSettings, noAudioTrack, sampleReadFailed, SilenceDetectionSettings, SilenceDetector, Bool (+4 more)
+### Community 38 - "Editorial Plan Errors"
+Cohesion: 0.13
+Nodes (15): ProjectEditorialPlanError, emptyBrief, incompleteOpening, invalidBroll, invalidPrimaryAsset, lowConfidenceTranscriptBeats, missingPrimaryAsset, missingTranscript (+7 more)
 
-### Community 37 - "Timeline Numeric Utilities"
-Cohesion: 0.25
-Nodes (5): ClosedRange, Biquad, Double, Int, TimelineRulerScale
-
-### Community 38 - "Ollama HTTP Tests"
-Cohesion: 0.16
-Nodes (14): Equatable, LocalizedError, ClipFadeTarget, audio, video, ProjectMediaVisionObservationCacheError, invalidKey, invalidObservation (+6 more)
-
-### Community 39 - "Transcript Analysis Data"
+### Community 39 - "Filler Word Review"
 Cohesion: 0.26
 Nodes (5): FillerWordMatch, FillerWordCutSuggestion, SpeechTranscriptionTarget, Bool, SpeechTranscriptionEngine
 
-### Community 40 - "Transcript Analysis Data"
+### Community 40 - "Silence Detection and Audio"
 Cohesion: 0.22
 Nodes (7): SilenceRegion, PendingProjectAction, closeProject, newProject, openProject, SilenceCutSuggestion, SilenceDetectionTarget
 
-### Community 41 - "Editorial Plan Errors"
-Cohesion: 0.14
-Nodes (14): ProjectEditorialPlanError, emptyBrief, invalidBroll, invalidPrimaryAsset, lowConfidenceTranscriptBeats, missingPrimaryAsset, missingTranscript, noDialogueAudio (+6 more)
+### Community 41 - "Vision Observation Cache"
+Cohesion: 0.26
+Nodes (8): CryptoKit, Entry, ProjectMediaVisionObservationCache, ProjectMediaVisionObservationCacheKey, Double, Int64, String, URL
 
-### Community 42 - "Timeline Thumbnail Cache"
+### Community 42 - "Ollama Runtime Installer"
+Cohesion: 0.29
+Nodes (5): MainActor, OllamaRuntimeInstaller, Bool, HTTPURLResponse, URLResponse
+
+### Community 43 - "Timeline Thumbnail Cache"
 Cohesion: 0.29
 Nodes (8): NSImage, CGImage, Int, String, TimelineFilmstrip, TimelineThumbnailFrame, TimelineThumbnailRepository, TimelineThumbnailRequest
 
-### Community 43 - "Timeline Time Conversion"
+### Community 44 - "Resizable Workspace Dock"
+Cohesion: 0.17
+Nodes (9): Binding, Bool, WorkspaceRightPanel, assistant, hidden, inspector, CGFloat, String (+1 more)
+
+### Community 45 - "Viewer Layout Modes"
+Cohesion: 0.17
+Nodes (12): CaseIterable, ViewerLayoutMode, compare, program, source, InspectorTab, audio, clip (+4 more)
+
+### Community 46 - "Media Buffer Encoding"
 Cohesion: 0.21
 Nodes (4): CMTime, UInt64, Data, T
 
-### Community 44 - "ProjectEditorialPreparationError Type"
-Cohesion: 0.18
-Nodes (10): Error, ProjectEditorialPreparationError, languageNotInstalled, noAvailableSpeechLanguage, noRecognizedSpeech, noVideoSources, ColorCompositorError, invalidRequest (+2 more)
+### Community 47 - "Editorial Plan Validation"
+Cohesion: 0.30
+Nodes (5): ProjectEditorialPlanCompiler, invalidPlan, Caption, ProjectDocument, TimelineTrack
 
-### Community 45 - "Foundation and Testing"
-Cohesion: 0.35
-Nodes (4): Foundation, FramewiseCore, Testing, XCTest
-
-### Community 46 - "HTTPURLResponse Type"
+### Community 49 - "First-run Setup"
 Cohesion: 0.22
-Nodes (8): HTTPURLResponse, NSObject, LocalOnlySessionDelegate, URL, URLSession, URLSessionTask, URLSessionTaskDelegate, Void
+Nodes (4): FirstRunSetupView, Bool, String, Void
 
-### Community 47 - "Audio Video Composition"
-Cohesion: 0.29
-Nodes (5): AudioStreamBasicDescription, AudioMeterReading, AudioMeterState, Int, AudioMeterTapContext
-
-### Community 48 - "Grounded Editing Architecture"
-Cohesion: 0.20
-Nodes (10): ProjectBrollGrounding and strict visual evidence, Deterministic runtime optimizer, FramewiseCore project and editing boundary, EditEngine multitrack and transcript edits, ProjectEditorialPlanCompiler, Recovery checkpoint and relinking, Sentence-aware transcript passages, Shared preview and export composition (+2 more)
-
-### Community 49 - "Architecture details are in"
-Cohesion: 0.20
-Nodes (10): Architecture details are in Documentation/ARCHITECTURE.md, Measured comparison and caveats are in Documentation/WORKROO_BENCHMARK.md, Benchmark state is preserved in a Git checkpoint, Graphify integrity check found no missing or dangling endpoints, self-loops, duplicate edges, or collapsed edges, Final graph counts and integrity check are in graphify-out/GRAPH_REPORT.md, Incremental Graphify diff is in graphify-out/WORKROO_BENCHMARK_UPDATE_DIFF.json, No further prompt rewrite or model download until diagnostic tests provide evidence, Next: controlled tests with a human-verified transcript excerpt and separately verified visual descriptions (+2 more)
-
-### Community 50 - "Visual Suggestion Cache"
+### Community 50 - "Foundation Data Types"
 Cohesion: 0.27
 Nodes (9): Float, Int, String, URL, WaveformRepository, WaveformServiceError, invalidDuration, noAudioTrack (+1 more)
 
-### Community 51 - "Project Recovery Repository"
+### Community 51 - "Project Recovery"
 Cohesion: 0.39
 Nodes (3): FileManager, ProjectRecoveryRepository, URL
 
-### Community 52 - "Apple Media Frameworks"
-Cohesion: 0.60
-Nodes (3): AudioToolbox, AVFoundation, CoreMedia
+### Community 52 - "Grounded Editorial Architecture"
+Cohesion: 0.25
+Nodes (8): Advisory reviewer does not gate export, Apple SpeechAnalyzer and Whisper disagreement, Cached ASR quality risk, Single contextual but non-specific cutaway, Decoded deterministic video export, InVideo Workroo reference edit, Off-brief documentary opening, Unpaired Qwen3 raw Workroo run
 
-### Community 53 - "Vision Model Research"
+### Community 53 - "Project File Access"
+Cohesion: 0.48
+Nodes (4): Entry, ProjectVisualSuggestionCacheKey, Int64, String
+
+### Community 54 - "Native Media Frameworks"
+Cohesion: 0.33
+Nodes (3): App, Scene, FramewiseApp
+
+### Community 55 - "Grounded Editorial Architecture"
+Cohesion: 0.33
+Nodes (6): Cached on-device transcript preparation, Deterministic runtime optimizer, Project editorial plan compiler, Local project-wide creative planning, Incomplete or uncertain opening-anchor warning, Structured transcript-beat outline
+
+### Community 56 - "Local Vision Research"
 Cohesion: 0.33
 Nodes (6): Local Visual Models for Framewise, Apple Vision Framework Documentation, MLX Swift Supported-Model Registry, MLX Swift MLXVLM README, Qwen3-VL Technical Report, SmolVLM Paper
 
-### Community 55 - "FCPXML Error Cases"
-Cohesion: 0.33
-Nodes (6): FCPXMLExportError, invalidDestination, invalidXML, missingSequenceDimensions, noVideoClips, overlappingClipsOnTrack
+### Community 59 - "Visual Cutaway Grounding"
+Cohesion: 0.67
+Nodes (3): Apple Vision footage sampling, Deterministic B-roll grounding, Local vision subject and action fallback
 
-### Community 56 - "Silence Detection Errors"
-Cohesion: 0.40
-Nodes (4): SilenceRegion, Int64, Range, UUID
-
-### Community 57 - "Audio Video Composition"
-Cohesion: 0.70
-Nodes (4): AVAudioMix, AVMutableComposition, AVVideoComposition, TimelineComposition
-
-### Community 59 - "Visual Sampling and Provenance"
+### Community 60 - "Vision Suggestion Provenance"
 Cohesion: 0.67
 Nodes (3): Deterministic AVFoundation Frame Sampler, Provenance-Bearing Unverified Visual Suggestion, Advisory Visual Review and Deterministic Gate
 
-### Community 60 - "Brief Anchor Logic"
-Cohesion: 0.67
-Nodes (3): NarrativeAnchorPosition, closing, opening
-
 ## Knowledge Gaps
-- **192 isolated node(s):** `UTType`, `CoreImage`, `CoreVideo`, `invalidRequest`, `invalidDestination` (+187 more)
+- **184 isolated node(s):** `UTType`, `CoreImage`, `CoreVideo`, `invalidRequest`, `invalidDestination` (+179 more)
   These have ≤1 connection - possible missing edges or undocumented components.
-- **34 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
+- **36 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `EditorStore` connect `Audio Meter Data` to `Asset and Crypto Types`, `First Run and App Scene`, `AI Presets and Inspector`, `Media Export and Locale`, `Audio Meter Interface`, `Transcript Analysis Data`, `Transcript Analysis Data`, `MediaBrowser Type`, `Timeline Operations and Effects`, `Project Editing State`, `.canMoveSelectedAssemblyPassage() Type`, `Clip Trim Controls`, `.applyTranscriptDraft() Type`, `Prompt Context Utilities`, `Project Task Cancellation`?**
-  _High betweenness centrality (0.170) - this node is a cross-community bridge._
-- **Why does `Foundation` connect `Foundation and Testing` to `Asset and Crypto Types`, `First Run and App Scene`, `SRT Parser`, `Media Export and Locale`, `Timeline Numeric Utilities`, `Filler Word Detection`, `JSON Serialization`, `System and Process Access`, `Video Composition Renderer`, `ProjectEditorialPreparationError Type`, `Audio Video Composition`, `FCPXML Exporter`, `Timeline and Caption Models`, `Project Recovery Repository`, `Apple Media Frameworks`, `Audio Composition Tracks`, `Native Graphics Frameworks`?**
-  _High betweenness centrality (0.052) - this node is a cross-community bridge._
-- **Why does `MediaAsset` connect `MediaBrowser Type` to `Asset and Crypto Types`, `First Run and App Scene`, `Audio Meter Interface`, `Timeline Thumbnail Cache`, `Project Persistence`, `FCPXML Exporter`, `Timeline and Caption Models`, `Transcript Editing Engine`, `Audio Composition Tracks`, `Creative Edit Plan Records`?**
-  _High betweenness centrality (0.048) - this node is a cross-community bridge._
-- **Are the 30 inferred relationships involving `OllamaCreativePlanProvider` (e.g. with `CreativeAssistantPanel` and `LocalAISetupController`) actually correct?**
-  _`OllamaCreativePlanProvider` has 30 INFERRED edges - model-reasoned connections that need verification._
+- **Why does `EditorStore` connect `Audio Metering and Export` to `Codable · Decodable`, `Project Library Actions`, `Platform and Media Runtime`, `Inspector Context Views`, `Filler Word Review`, `Silence Detection and Audio`, `Timeline Gesture Controls`, `Resizable Workspace Dock`, `Editor Import and Export`, `Caption and Color Styling`, `Project Media Context`, `Native Media Frameworks`, `Pending Project Actions`, `Audio Metering and Export`, `Pending Project Actions`, `Clip Trim and Delete`, `AI Assistant Inspector`, `Editing and Cancellation Commands`?**
+  _High betweenness centrality (0.168) - this node is a cross-community bridge._
+- **Why does `Foundation` connect `Editorial Media Preparation` to `Codable · Decodable`, `Color and Audio Data Types`, `Platform and Media Runtime`, `Transcription and Filler Tools`, `Editorial Plan Validation`, `Platform and Media Runtime`, `Vision Observation Cache`, `Project Save and Load`, `Video Composition Protocols`, `Timeline Track Models`, `Equatable · Error`, `Project Recovery`, `FCPXML Export`, `Project File Access`, `Subtitle Parsing`?**
+  _High betweenness centrality (0.050) - this node is a cross-community bridge._
+- **Why does `OllamaCreativePlanProvider` connect `Codable · Decodable` to `Local AI Plan Configuration`, `Deterministic Plan Compiler`, `Editorial Plan Validation`, `AI Assistant Inspector`, `AI Setup Errors`?**
+  _High betweenness centrality (0.050) - this node is a cross-community bridge._
+- **Are the 33 inferred relationships involving `OllamaCreativePlanProvider` (e.g. with `CreativeAssistantPanel` and `LocalAISetupController`) actually correct?**
+  _`OllamaCreativePlanProvider` has 33 INFERRED edges - model-reasoned connections that need verification._
 - **Are the 32 inferred relationships involving `ProjectDocument` (e.g. with `.colorAdjustmentRejectsValuesOutsideEditorRanges()` and `.crossDissolveOverlapsLinkedPictureAndAudioWithoutChangingSequenceEnd()`) actually correct?**
   _`ProjectDocument` has 32 INFERRED edges - model-reasoned connections that need verification._
 - **What connects `UTType`, `CoreImage`, `CoreVideo` to the rest of the system?**
-  _200 weakly-connected nodes found - possible documentation gaps or missing edges._
-- **Should `Asset and Crypto Types` be split into smaller, more focused modules?**
-  _Cohesion score 0.06130268199233716 - nodes in this community are weakly interconnected._
+  _194 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Should `Codable · Decodable` be split into smaller, more focused modules?**
+  _Cohesion score 0.052371633584940826 - nodes in this community are weakly interconnected._
