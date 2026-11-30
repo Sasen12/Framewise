@@ -1,5 +1,11 @@
 # Workroo autonomous edit benchmark — 1 December 2026
 
+## Quality-preset passage budget correction — 1 December 2026
+
+The project's 1,024-cue context limit is followed by a separate model/preset `maximumBeats` limit (36 passages for Fast, 96 for Balanced, 180 for Maximum Quality). Previously, passages beyond that second limit were sampled out silently, and a brief-matched opening or ending could be removed before anchor validation saw it. The current Workroo Balanced diagnostic has 92 passages, so it is below the 96-passage budget; this was not the cause of the existing failed benchmark.
+
+The provider now retains one reliable explicit opening match and the supported closing passage window before sampling other passages. It adds a plan warning with the retained and omitted counts whenever the preset leaves complete passages outside the model context. Their source captions remain untouched. `fastPlanningBudgetReportsOmissionsAndPreservesBriefAnchors` exercises a 100-passage transcript under the 36-passage Fast budget: both middle opening and final closing anchors remain available, the provider sees them as required anchors, and the returned plan reports 36 evaluated / 64 omitted. The complete arm64 suite passed 142 tests across five suites. This is a synthetic regression test, not another Workroo edit or measured editorial improvement; it makes no model call and downloaded no models.
+
 ## Whole-passage transcript context correction — 1 December 2026
 
 The previous context builder applied its 320-cue limit to individual subtitle cues before grouping them into editorial passages. That could remove cues from the middle of a passage the model was then allowed to select; the deterministic compiler could restore those same cues from the project, so the model's transcript evidence and the exported captions diverged. The earlier B038 log showed the incomplete model-facing wording “as soon as I need to be replaced” while the project had additional cues in that source range. This is a confirmed shared-pipeline defect, alongside the separately corrected source-gap compiler defect. It does not explain the invalid Qwen2 outline retry by itself and is not evidence that the model's editorial decisions improved.

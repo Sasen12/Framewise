@@ -142,6 +142,102 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func fastPlanningBudgetReportsOmissionsAndPreservesBriefAnchors() async throws {
+        var fixture = makeFixture()
+        let trackID = fixture.project.captionTrack!.id
+        let openingID = UUID()
+        let closingID = UUID()
+        fixture.project.captions = (0..<100).map { index in
+            let text: String
+            if index == 50 {
+                text = "The brake pad dispute made the customer furious."
+            } else if index == 99 {
+                text = "Our business is built on trust."
+            } else {
+                text = "Supporting passage number \(index) explains the workshop process."
+            }
+            return Caption(
+                id: index == 50 ? openingID : index == 99 ? closingID : UUID(),
+                trackID: trackID, startFrame: Int64(index * 300), endFrame: Int64(index * 300 + 50),
+                text: text
+            )
+        }
+        let brief = "Begin with the brake pad dispute. End on the business built on trust."
+        var request = try ProjectEditorialContextBuilder.request(for: brief, in: fixture.project)
+        request.beats = (0..<100).map { index in
+            let id = index == 50 ? openingID : index == 99 ? closingID : UUID()
+            let text = index == 50
+                ? "The brake pad dispute made the customer furious."
+                : index == 99
+                    ? "Our business is built on trust."
+                    : "Passage \(index) contributes unique evidence about topic \(index) in this interview."
+            let start = Double(index * 12)
+            return ProjectEditorialBeatContext(
+                id: id, captionIDs: [id], startSeconds: start, endSeconds: start + 2,
+                cueCount: 1, isImportant: false, transcript: text
+            )
+        }
+        #expect(request.beats.count == 100)
+
+        let fast = LocalAIPlanningOptions(qualityPreset: .fast)
+        let fastBudget = fast.budget(hardware: .current)
+        let bounded = OllamaCreativePlanProvider.boundedBeats(
+            request.beats, limit: fastBudget.maximumBeats, preserving: [openingID, closingID]
+        )
+        #expect(bounded.count == fastBudget.maximumBeats)
+        #expect(bounded.contains(where: { $0.id == openingID }))
+        #expect(bounded.contains(where: { $0.id == closingID }))
+
+        let tokens = Dictionary(uniqueKeysWithValues: bounded.enumerated().map {
+            ($0.element.id, String(format: "B%03d", $0.offset + 1))
+        })
+        let openingToken = try #require(tokens[openingID])
+        let closingToken = try #require(tokens[closingID])
+        let ranks = Dictionary(uniqueKeysWithValues: bounded.compactMap { beat -> (String, Int)? in
+            guard beat.id != openingID, beat.id != closingID, let token = tokens[beat.id] else { return nil }
+            return (token, 0)
+        })
+        let outline = try responseJSON([
+            "schemaVersion": 1,
+            "intent": "Open on the customer dispute and resolve on trust.",
+            "summary": "The brake pad dispute opens the interview, and the business's trust commitment gives the story a clear ending.",
+            "primaryAssetID": "A001",
+            "openingBeatID": openingToken,
+            "candidateRanks": ranks,
+            "closingBeatIDs": [closingToken]
+        ])
+        let finishing = try responseJSON([
+            "brollPlacements": [], "openingTitleText": NSNull(), "dialogueGainDB": NSNull()
+        ])
+        ProjectEditorialURLProtocol.configure(contents: [outline, finishing])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let plan = try await provider.generateProjectPlan(for: request, model: "small-local-model", options: fast)
+
+        #expect(plan.orderedBeatIDs == [openingID, closingID])
+        #expect(plan.planningWarnings?.contains(where: {
+            $0.contains("evaluated 36 of 100 complete transcript passages; 64 were outside the AI context")
+        }) == true)
+        let captured = ProjectEditorialURLProtocol.capturedRequests()
+        #expect(captured.count == 2)
+        let outlineBody = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
+        let schema = try #require(outlineBody["format"] as? [String: Any])
+        let properties = try #require(schema["properties"] as? [String: Any])
+        let openingSchema = try #require(properties["openingBeatID"] as? [String: Any])
+        #expect(openingSchema["enum"] as? [String] == [openingToken])
+        let closingSchema = try #require(properties["closingBeatIDs"] as? [String: Any])
+        #expect(closingSchema["const"] as? [String] == [closingToken])
+        let messages = try #require(outlineBody["messages"] as? [[String: Any]])
+        let prompt = messages.last?["content"] as? String ?? ""
+        #expect(prompt.contains("The brake pad dispute made the customer furious."))
+        #expect(prompt.contains("Our business is built on trust."))
+    }
+
+    @Test
     func compiledPlanRejectsStaleProjectAndOutOfContextBeat() throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(for: "Tell the story.", in: fixture.project)

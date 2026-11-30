@@ -647,8 +647,22 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         guard !model.isEmpty else { throw OllamaProviderError.modelRequired }
         guard !request.beats.isEmpty else { throw ProjectEditorialPlanError.missingTranscript }
         let budget = options.budget(hardware: .current, modelCapabilities: modelCapabilities)
+        let fullRequestIDs = ProjectEditorialModelIDs(request: request)
+        var protectedAnchorBeatIDs = Set<UUID>()
+        if let openingToken = Self.explicitOpeningBeatTokens(request: request, ids: fullRequestIDs).first,
+           let openingID = fullRequestIDs.beatIDsByToken[openingToken] {
+            protectedAnchorBeatIDs.insert(openingID)
+        }
+        for closingToken in Self.explicitClosingBeatTokens(request: request, ids: fullRequestIDs) {
+            if let closingID = fullRequestIDs.beatIDsByToken[closingToken] {
+                protectedAnchorBeatIDs.insert(closingID)
+            }
+        }
         var boundedRequest = request
-        boundedRequest.beats = Self.boundedBeats(request.beats, limit: budget.maximumBeats)
+        boundedRequest.beats = Self.boundedBeats(
+            request.beats, limit: budget.maximumBeats, preserving: protectedAnchorBeatIDs
+        )
+        boundedRequest.omittedTranscriptPassageCount = max(0, request.beats.count - boundedRequest.beats.count)
         boundedRequest.segments = Array(request.segments.prefix(budget.maximumFootageSegments))
         let boundedSegmentIDs = Set(boundedRequest.segments.map(\.id))
         boundedRequest.segmentCatalog = request.segmentCatalog.filter { boundedSegmentIDs.contains($0.id) }
@@ -813,6 +827,11 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         )
         var outline = try ids.outline(from: outlineChoice)
         var planningWarnings: [String] = []
+        if boundedRequest.omittedTranscriptPassageCount > 0 {
+            planningWarnings.append(
+                "The local planning budget evaluated \(boundedRequest.beats.count) of \(request.beats.count) complete transcript passages; \(boundedRequest.omittedTranscriptPassageCount) were outside the AI context. All source captions remain in the project for manual review."
+            )
+        }
         if boundedRequest.omittedTranscriptCueCount > 0 {
             planningWarnings.append(
                 "Framewise left \(boundedRequest.omittedTranscriptCueCount) transcript cue(s) out of the AI context as complete passages to fit its context budget. The full captions remain in the project for manual review."
@@ -2511,14 +2530,21 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         }
     }
 
-    private static func boundedBeats(_ beats: [ProjectEditorialBeatContext], limit: Int) -> [ProjectEditorialBeatContext] {
+    static func boundedBeats(
+        _ beats: [ProjectEditorialBeatContext],
+        limit: Int,
+        preserving protectedIDs: Set<UUID> = []
+    ) -> [ProjectEditorialBeatContext] {
         guard beats.count > limit else { return beats }
         guard limit > 0 else { return [] }
-        let important = beats.filter(\.isImportant)
-        let retainedImportant = Array(important.prefix(limit))
-        let importantIDs = Set(retainedImportant.map(\.id))
+        let protected = beats.filter { protectedIDs.contains($0.id) }
+        let retainedProtected = Array(protected.prefix(limit))
+        let selectedIDs = Set(retainedProtected.map(\.id))
+        let important = beats.filter { $0.isImportant && !selectedIDs.contains($0.id) }
+        let retainedImportant = Array(important.prefix(max(0, limit - selectedIDs.count)))
+        let importantIDs = selectedIDs.union(retainedImportant.map(\.id))
         let remaining = beats.filter { !importantIDs.contains($0.id) }
-        let slots = max(0, limit - retainedImportant.count)
+        let slots = max(0, limit - importantIDs.count)
         let sampled: [ProjectEditorialBeatContext]
         if slots == 0 || remaining.isEmpty {
             sampled = []
@@ -2530,8 +2556,8 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 return remaining[min(remaining.count - 1, Int(position.rounded()))]
             }
         }
-        let selectedIDs = Set((retainedImportant + sampled).map(\.id))
-        return beats.filter { selectedIDs.contains($0.id) }
+        let boundedIDs = selectedIDs.union(retainedImportant.map(\.id)).union(sampled.map(\.id))
+        return beats.filter { boundedIDs.contains($0.id) }
     }
 
     private struct ProjectEditorialAssetPromptContext: Codable {

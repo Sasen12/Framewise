@@ -380,6 +380,9 @@ public struct ProjectEditorialRequest: Hashable, Sendable {
     /// Number of transcript cues excluded only because the context builder's
     /// complete-passage budget was reached. Those cues remain in the project.
     public var omittedTranscriptCueCount: Int = 0
+    /// Number of complete passages omitted later to fit the selected model budget.
+    /// The original captions and source project remain unchanged.
+    public var omittedTranscriptPassageCount: Int = 0
     public var segments: [ProjectEditorialSegmentContext]
     public var segmentCatalog: [ProjectEditorialFootageSegment]
     public var primaryVideoAssetIDs: Set<UUID>

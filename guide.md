@@ -2,6 +2,12 @@
 
 Status: ACTIVE
 
+## Checkpoint — model-budget omissions and narrative anchors — 1 December 2026
+- The selected quality preset applies an additional `maximumBeats` cap after complete-passage grouping. `Sources/FramewiseCore/CreativePlanning.swift` now retains one reliable brief-matched opening plus the supported closing passage window before sampling other beats, and records how many complete passages were outside AI context. Plans surface that count; original captions stay untouched.
+- Regression `fastPlanningBudgetReportsOmissionsAndPreservesBriefAnchors` uses 100 distinct passages under Fast's 36-passage cap, verifies the mid-source explicit opening and final trust ending survive, and checks the warning reports 36 evaluated / 64 omitted. `xcodebuild build-for-testing` succeeded and direct `xcrun xctest` passed **142 tests across five suites**; logs: `build/FramewiseTranscriptBudgetPreserveBuild.log` and `build/FramewiseTranscriptBudgetAnchorRegression.log`.
+- This cap does not explain the current Workroo Balanced failure: its 92 passages fit the 96-passage budget. The correction is a regression hardening checkpoint, not an editorial-quality result. No local inference, model download, or Workroo render was run.
+- Next: continue the human-verified ASR excerpt comparison. A 10-second source-audio sample is staged at `build/WorkrooHumanTranscriptCheck.wav`; compare Apple, Whisper, and the supplied SRT only after the spoken wording is checked. Keep the UI frozen, use cached media analysis, and do not download models.
+
 ## Checkpoint — passage context and recoverable finishing verified — 1 December 2026
 - The active checkpoint’s complete-passage context correction and optional finishing recovery both pass the full arm64 regression suite: **141 tests across five suites**. Build/test logs are in `build/FramewiseGranularFinishingBuild.log` and `build/FramewiseGranularFinishingRegression.log`.
 - Graphify refresh is complete. It preserved prior project concepts and added 74 nodes (1,677 total; 5,088 edges; 158 labeled communities); the integrity report found zero missing/dangling/collapsed links or self-loops. Updated outputs are `graphify-out/graph.json`, `graphify-out/graph.html`, and `graphify-out/GRAPH_REPORT.md`; semantic token usage is unmetered and explicitly labeled.
