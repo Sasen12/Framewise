@@ -136,6 +136,15 @@ public struct ProjectEditorialAgentResult: Sendable {
 /// Deterministic local executor for the experimental agent's small tool set.
 /// It owns a draft copy and never commits changes to the caller's project.
 public struct ProjectEditorialAgentDraft: Sendable {
+    /// Search-only vocabulary families help a natural-language request find
+    /// evidence described with a nearby, common label (for example, workshop →
+    /// garage). They do not grant cutaway eligibility; `ProjectBrollGrounding`
+    /// remains the independent safety gate when an edit is applied.
+    private static let footageSearchConceptFamilies: [[String]] = [
+        ["workshop", "garage", "mechanic", "technician", "automotive"],
+        ["tool", "machine", "equipment"]
+    ]
+
     private struct Arguments: Decodable {
         var query: String?
         var limit: Int?
@@ -343,10 +352,17 @@ public struct ProjectEditorialAgentDraft: Sendable {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ["ok": false, "error": "Enter one visible subject or scene to find.", "results": []]
         }
-        let terms = words(query)
+        let terms = footageSearchTerms(query)
         let hits = request.segmentCatalog.enumerated().compactMap { index, segment -> (Int, Int, ProjectEditorialFootageSegment)? in
-            let evidence = words(segment.context.semanticDescription + " " + segment.context.sourceName + " " + segment.context.visualLabels.map(\.name).joined(separator: " "))
-            let score = terms.intersection(evidence).count
+            let evidence = footageSearchTerms(segment.context.semanticDescription + " " + segment.context.sourceName + " " + segment.context.visualLabels.map(\.name).joined(separator: " "))
+            let exactMatches = terms.intersection(evidence).count
+            let relatedConcepts = Self.footageSearchConceptFamilies.reduce(into: 0) { count, family in
+                let familyTerms = Set(family)
+                if !terms.isDisjoint(with: familyTerms), !evidence.isDisjoint(with: familyTerms) {
+                    count += 1
+                }
+            }
+            let score = exactMatches * 3 + relatedConcepts
             return score > 0 ? (score, index, segment) : nil
         }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
         let results = hits.prefix(min(10, max(1, limit))).map { _, _, segment -> [String: Any] in
@@ -517,6 +533,22 @@ public struct ProjectEditorialAgentDraft: Sendable {
 
     private func words(_ value: String) -> Set<String> {
         Set(value.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 })
+    }
+
+    private func footageSearchTerms(_ value: String) -> Set<String> {
+        Set(words(value).map { term in
+            switch term {
+            case "machinery", "machines": return "machine"
+            case "tools": return "tool"
+            case "workshops": return "workshop"
+            case "garages": return "garage"
+            case "mechanics": return "mechanic"
+            case "technicians": return "technician"
+            case "vehicles": return "vehicle"
+            case "automobiles": return "automobile"
+            default: return term
+            }
+        })
     }
 
     private func rounded(_ value: Double) -> Double { (value * 100).rounded() / 100 }

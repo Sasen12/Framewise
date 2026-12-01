@@ -84,6 +84,48 @@ struct ProjectEditorialAgentTests {
     }
 
     @Test
+    func footageSearchMatchesNaturalLanguageWorkshopAndMachineryTerms() throws {
+        var fixture = makeFixture()
+        let garageAsset = MediaAsset(
+            name: "Workshop machinery shot", path: "/private/garage.mov",
+            duration: .init(value: 10, timescale: 1), width: 1_920, height: 1_080, nominalFrameRate: 25
+        )
+        fixture.project.mediaAssets.append(garageAsset)
+        let garageSegment = ProjectEditorialFootageSegment(
+            context: .init(
+                id: "garage-machine-1", assetID: garageAsset.id, sourceName: "C0042.MP4",
+                semanticDescription: "A short local footage excerpt.", availableDurationSeconds: 8,
+                visualLabels: [
+                    .init(name: "garage", confidence: 0.85),
+                    .init(name: "machine", confidence: 0.81)
+                ]
+            ),
+            sourceStartFrame: 0, durationFrames: 200
+        )
+        var request = try ProjectEditorialContextBuilder.request(
+            for: "Tell a short story about a workshop.", in: fixture.project,
+            footageSegments: [garageSegment]
+        )
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 3, maximumSeconds: 3)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        _ = draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B001", "B002", "B003"],
+            "intent": "Tell the supplied interview clearly.",
+            "summary": "Three complete thoughts introduce, develop, and resolve the story.",
+            "picture_asset_id": "A001"
+        ]))
+
+        let search = try object(draft.execute(name: "search_footage", arguments: try json([
+            "query": "workshop tools machinery", "limit": 6
+        ])))
+        let results = try #require(search["results"] as? [[String: Any]])
+        #expect(results.count == 1)
+        #expect(results.first?["id"] as? String == "S001")
+        #expect(results.first?["source"] as? String == "C0042.MP4")
+        #expect(draft.hasDraft)
+    }
+
+    @Test
     func toolSurfaceNarrowsByStageAndRequiresReviewAfterTheLastEdit() throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)
