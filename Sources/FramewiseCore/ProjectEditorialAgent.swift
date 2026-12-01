@@ -329,8 +329,13 @@ public struct ProjectEditorialAgentDraft: Sendable {
     /// Selects a bounded, diverse pool before the model is asked to make a cut.
     /// The model still owns narrative order and choices; this pool removes the
     /// need for it to discover enough duration through repeated searches.
-    private func runtimeCandidatePool(excluding excluded: Set<UUID> = []) -> [ProjectEditorialBeatContext] {
-        let briefTerms = words(request.creativeBrief)
+    private func runtimeCandidatePool(
+        excluding excluded: Set<UUID> = [], matching relevanceQuery: String? = nil
+    ) -> [ProjectEditorialBeatContext] {
+        let query = relevanceQuery
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .flatMap { $0.isEmpty ? nil : $0 } ?? request.creativeBrief
+        let briefTerms = words(query)
         let embedding = NLEmbedding.sentenceEmbedding(for: .english)
         let ranked = request.beats.compactMap { beat -> (ProjectEditorialBeatContext, Double)? in
             guard !excluded.contains(beat.id), !beat.isRepeatedStatement,
@@ -338,7 +343,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
                   beat.availableDurationSeconds >= 0.8 else { return nil }
             let terms = words(beat.transcript)
             let lexical = Double(terms.intersection(briefTerms).count) / Double(max(1, terms.count))
-            let semanticDistance = embedding?.distance(between: request.creativeBrief, and: beat.transcript) ?? 1
+            let semanticDistance = embedding?.distance(between: query, and: beat.transcript) ?? 1
             let semantic = semanticDistance.isFinite ? 1 - semanticDistance : 0
             let confidence = beat.transcriptionConfidence ?? 0.5
             let score = lexical * 4 + semantic + (confidence - 0.5) * 0.1
@@ -507,7 +512,9 @@ public struct ProjectEditorialAgentDraft: Sendable {
         }
         let requestedClosingIntent = directive ?? ""
         let embedding = NLEmbedding.sentenceEmbedding(for: .english)
-        let closingOptions = beats + runtimeCandidatePool(excluding: Set(beats.map(\.id)))
+        let closingOptions = beats + runtimeCandidatePool(
+            excluding: Set(beats.map(\.id)), matching: directive ?? request.creativeBrief
+        )
         let closing: ProjectEditorialBeatContext
         if directive != nil || beats.count < 2 {
             let closingIntent = directive ?? request.creativeBrief
@@ -539,10 +546,17 @@ public struct ProjectEditorialAgentDraft: Sendable {
         if preferredSelection.warning == nil { selection = preferredSelection }
         else {
             let occupied = [opening, closing] + preferred.compactMap { id in request.beats.first(where: { $0.id == id }) }
-            let expanded = runtimeCandidatePool(excluding: Set(beats.map(\.id))).filter { candidate in
-                occupied.allSatisfy { !Self.transcriptRangesOverlap($0, candidate) }
+            let expanded = runtimeCandidatePool(
+                excluding: Set(beats.map(\.id)), matching: proposedIntent + " " + proposedSummary
+            ).filter { candidate in
+                !candidate.isGreetingOrIntroduction && !candidate.isConclusionOrFarewell
+                    && occupied.allSatisfy { !Self.transcriptRangesOverlap($0, candidate) }
             }
-            let ordered = [opening.id] + preferred + expanded.map(\.id).filter { $0 != opening.id && $0 != closing.id } + (closing.id == opening.id ? [] : [closing.id])
+            let spine = [opening] + preferred.compactMap { id in request.beats.first(where: { $0.id == id }) }
+                + (closing.id == opening.id ? [] : [closing])
+            let ordered = interleaveRuntimeAlternatives(
+                spine: spine, candidates: expanded, openingID: opening.id, closingID: closing.id
+            )
             selection = try ProjectEditorialRuntimeOptimizer.selectBestEffort(
                 orderedBeatIDs: ordered, requiredBeatIDs: protected, request: request
             )
@@ -703,6 +717,48 @@ public struct ProjectEditorialAgentDraft: Sendable {
 
     private static func transcriptRangesOverlap(_ lhs: ProjectEditorialBeatContext, _ rhs: ProjectEditorialBeatContext) -> Bool {
         max(lhs.startSeconds, rhs.startSeconds) < min(lhs.endSeconds, rhs.endSeconds) - 0.05
+    }
+
+    /// Places deterministic duration alternatives beside the model's chosen
+    /// story beats, using local text similarity and source order within each
+    /// group. The model's order and both protected boundaries remain intact.
+    private func interleaveRuntimeAlternatives(
+        spine: [ProjectEditorialBeatContext], candidates: [ProjectEditorialBeatContext],
+        openingID: UUID, closingID: UUID
+    ) -> [UUID] {
+        guard !spine.isEmpty else { return [] }
+        let embedding = NLEmbedding.sentenceEmbedding(for: .english)
+        func similarity(_ lhs: ProjectEditorialBeatContext, _ rhs: ProjectEditorialBeatContext) -> Double {
+            let left = words(lhs.transcript)
+            let right = words(rhs.transcript)
+            let lexical = Double(left.intersection(right).count) / sqrt(Double(max(1, left.count * right.count)))
+            let distance = embedding?.distance(between: lhs.transcript, and: rhs.transcript)
+            let semantic = distance.flatMap { $0.isFinite ? 1 - $0 : nil } ?? 0
+            return lexical + semantic
+        }
+        var groups: [UUID: [ProjectEditorialBeatContext]] = [:]
+        for candidate in candidates where !spine.contains(where: { $0.id == candidate.id }) {
+            guard let anchor = spine.max(by: { similarity($0, candidate) < similarity($1, candidate) }) else { continue }
+            groups[anchor.id, default: []].append(candidate)
+        }
+        var ordered: [UUID] = []
+        for anchor in spine {
+            let additions = (groups[anchor.id] ?? []).sorted {
+                if $0.startSeconds != $1.startSeconds { return $0.startSeconds < $1.startSeconds }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            if anchor.id == closingID {
+                ordered.append(contentsOf: additions.map(\.id))
+                ordered.append(anchor.id)
+                continue
+            }
+            if anchor.id != openingID {
+                ordered.append(contentsOf: additions.filter { $0.startSeconds < anchor.startSeconds }.map(\.id))
+            }
+            ordered.append(anchor.id)
+            ordered.append(contentsOf: additions.filter { $0.startSeconds >= anchor.startSeconds }.map(\.id))
+        }
+        return ordered
     }
 
     private func rounded(_ value: Double) -> Double { (value * 100).rounded() / 100 }

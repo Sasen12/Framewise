@@ -1211,7 +1211,8 @@ public enum ProjectEditorialContextBuilder {
             .joined(separator: " ")
         let phrases = [
             "thanks for watching", "thank you for watching", "thanks for listening", "thank you for listening",
-            "to sum up", "in conclusion", "to conclude", "that's all", "that is all", "see you next time"
+            "to sum up", "in conclusion", "to conclude", "that's all", "that is all", "see you next time",
+            "we'll see you", "we will see you", "see you guys", "see you in the future"
         ]
         return phrases.contains(where: normalized.contains)
     }

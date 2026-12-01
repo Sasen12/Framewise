@@ -206,6 +206,33 @@ struct ProjectEditorialAgentTests {
     }
 
     @Test
+    func runtimeExpansionKeepsAlternativesBesideChosenStoryBeatsAndSkipsFarewellFiller() throws {
+        let fixture = makeFixture()
+        var project = fixture.project
+        let captionTrackID = try #require(project.captionTrack?.id)
+        project.captions.append(contentsOf: [
+            Caption(trackID: captionTrackID, startFrame: 150, endFrame: 175, text: "A supporting thought about the outdoor work."),
+            Caption(trackID: captionTrackID, startFrame: 200, endFrame: 225, text: "We'll see you guys in the future."),
+            Caption(trackID: captionTrackID, startFrame: 250, endFrame: 275, text: "A final supporting thought about outdoor work.")
+        ])
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a four-second story about outdoor work.", in: project)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 4, maximumSeconds: 4)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: project)
+        let made = try object(draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B001", "B003"], "intent": "Tell a coherent story about outdoor work.",
+            "summary": "Keep the complete opening and conclusion, then add nearby supporting thoughts.",
+            "picture_asset_id": "A001"
+        ])))
+        #expect(made["ok"] as? Bool == true)
+        #expect(made["durationSeconds"] as? Double == 4)
+        let selected = (made["passages"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        #expect(selected.first == "B001")
+        #expect(selected.last == "B003")
+        #expect(!selected.contains("B005"))
+        #expect(selected.count == 4)
+    }
+
+    @Test
     func insufficientMaterialProducesAnExplicitValidReviewableDraft() throws {
         let fixture = makeFixture()
         var request = try ProjectEditorialContextBuilder.request(for: "Tell a coherent five-second story.", in: fixture.project)

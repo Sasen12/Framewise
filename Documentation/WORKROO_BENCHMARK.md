@@ -6,7 +6,29 @@ Before spending another Gemma request, the agent was exercised against each of t
 
 The diagnostic reused the same brief, 12 source assets, 366 transcript cues, 81 passages, and 33 visual segments. All 12 transcript caches hit; visual analysis was cached. After normalizing generated footage UUIDs, the input manifest was exactly equal to `FramewiseA10f568InputManifest.json`. Probe log and manifest: `build/FramewiseRuntimePoolWorkrooDiagnostic.log` and `build/FramewiseRuntimePoolDiagnosticInputManifest.json`.
 
-Focused arm64 tests passed 91 tests across the agent and planning suites; the complete arm64 suite then passed 160 tests across six suites (`build/FramewiseDeterministicPoolFocused.log`, `build/FramewiseRuntimePoolFullRegression.log`). These results verify duration sufficiency and project-level technical integrity, not editorial quality; the matched Gemma render below still needs to run and be inspected.
+Focused arm64 tests initially passed 91 tests across the agent and planning suites; the complete arm64 suite then passed 160 tests across six suites (`build/FramewiseDeterministicPoolFocused.log`, `build/FramewiseRuntimePoolFullRegression.log`). The matched Gemma render is now complete and reviewed below. The latest narrow sequencing follow-up passed 92 focused tests in the agent and planning suites (`build/DerivedDataRuntimeSequencingFocused/Logs/Test/`), but has not been model-benchmarked. These tests verify technical behavior, not editorial quality.
+
+## Matched Gemma run after runtime sufficiency correction — 1 December 2026
+
+One matched run used the installed `gemma4:12b-it-qat`, the exact cached brief and evidence, 12,288-token context, 14 model requests / 20 tool-call ceilings, and the same disposable compile/save/export pipeline. The normalized manifest matched the prior input; 12/12 transcript caches hit (366 cues), no retranscription occurred, and the model received no raw frames or paths. The runtime pool held 17 non-overlapping passages totaling 146.60 seconds before selection. Gemma selected six creative passages and Framewise expanded that to a 150-second draft without another search or a runtime retry.
+
+| Measure | Result |
+| --- | ---: |
+| Model requests / tool calls / invalid or repeated calls | 8 / 7 / 0 |
+| Model time / planning / render / full run | 134.82 s / 145.99 s / 53.95 s / 200.31 s |
+| Timeline / selected dialogue passages / captions | 150.00 s / 17 / 84 |
+| Cutaways / title | 1 / 0 |
+| Peak sampled Ollama runner RSS / minimum sampled free memory | 8,328.5 MiB / 11% |
+| Export | 3840×2160 H.264 25 fps, stereo AAC 48 kHz; 416 MiB |
+| Full FFmpeg decode | Passed with zero logged errors |
+
+The duration failure is fixed, but this is an **editorial failure**. B036 starts the edit as requested but begins mid-thought with garbled automatic transcription (“So replacing the brake pad, as soon as I ran her…”). B056, the trust/good-mechanic passage, remains last. The deterministic expansion placed its additions after the model's five chosen middle passages; the result inserted an interview farewell and an interviewer prompt into the middle of the story. The ending is in the correct position, but the story has major continuity breaks.
+
+The sole cutaway is C0043 over B008 for 3.2 seconds. The sampled rendered frame shows the same interview-room setup, not a workshop or vehicle cutaway, despite its broad vehicle/car labels; relevance therefore fails visual review. The export contains 84 timed/burned-in captions, but ASR accuracy has no human-verified transcript baseline. Linked interview audio was structurally retained under the overlay; the export was not listened to for mix or continuity. No title was generated. No numerical editorial score or fresh InVideo comparison is claimed.
+
+Artifacts and measurements: `build/FramewiseWorkrooRuntimePoolGemma12B.frameproj`, `.mov`, `.srt`, `FramewiseWorkrooRuntimePoolGemma12BContact.jpg`, `FramewiseWorkrooRuntimePoolGemma12BBroll.jpg`, `FramewiseWorkrooRuntimePoolGemma12BDecode.log`, `FramewiseWorkrooRuntimePoolGemma12BRun.log`, `FramewiseWorkrooRuntimePoolGemma12BMetrics.json`, and `FramewiseWorkrooRuntimePoolGemma12BMemory1s.jsonl`. Runner memory is a one-second process sample, not an OS unified-memory high-water mark. Ollama unloaded after the run; sampled free memory returned to 78%.
+
+After inspecting the render, the narrow follow-up groups automatic duration alternatives beside the closest model-selected beat, orders them by source time within each group, and excludes greeting/farewell passages from middle filler. Before this change, fill passages were appended after the model's selected middle spine in retrieval order. The additional passages therefore had no narrative role or adjacency to the beat they supported, which introduced topic jumps and placed an interview farewell and interviewer prompt in the story body. The follow-up is covered by 92 focused agent/planning tests but has not been benchmarked with Gemma. Do not treat it as a verified editorial fix.
 
 ## A10f568 matched agent replay — 1 December 2026
 
