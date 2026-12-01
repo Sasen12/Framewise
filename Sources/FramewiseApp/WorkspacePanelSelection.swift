@@ -1,5 +1,14 @@
 import SwiftUI
 
+enum FramewiseStudioPalette {
+    /// A quiet sea-glass accent for active tools, selection and focus. This keeps
+    /// the dense neutral editing surface distinct from Resolve's red identity.
+    static let accent = Color(red: 0.30, green: 0.76, blue: 0.69)
+    static let canvas = Color(red: 0.075, green: 0.078, blue: 0.082)
+    static let chrome = Color(red: 0.105, green: 0.11, blue: 0.115)
+    static let separator = Color.white.opacity(0.09)
+}
+
 enum WorkspaceRightPanel: String {
     case hidden
     case inspector

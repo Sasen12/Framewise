@@ -4,6 +4,35 @@ import FramewiseCore
 import Observation
 import SwiftUI
 
+/// Keeps the media pool and timeline from opening a 4K decoder for every visible
+/// thumbnail at once. This is shared across all thumbnail consumers and avoids
+/// a burst of decoders competing with the live program monitor on 16 GB Macs.
+private actor ThumbnailDecodeLimiter {
+    static let shared = ThumbnailDecodeLimiter()
+
+    private let maximumConcurrentDecodes = 2
+    private var activeDecodes = 0
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        guard activeDecodes >= maximumConcurrentDecodes else {
+            activeDecodes += 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        if waiters.isEmpty {
+            activeDecodes = max(0, activeDecodes - 1)
+        } else {
+            waiters.removeFirst().resume()
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class TimelineThumbnailRepository {
@@ -55,6 +84,7 @@ final class TimelineThumbnailRepository {
         }
 
         let worker = Task.detached(priority: .utility) {
+            await ThumbnailDecodeLimiter.shared.acquire()
             let asset = AVURLAsset(url: URL(fileURLWithPath: path))
             let generator = AVAssetImageGenerator(asset: asset)
             generator.appliesPreferredTrackTransform = true
@@ -71,6 +101,7 @@ final class TimelineThumbnailRepository {
                     failedKeys.append(request.key)
                 }
             }
+            await ThumbnailDecodeLimiter.shared.release()
             return TimelineThumbnailLoadResult(frames: frames, failedKeys: failedKeys)
         }
         // This repository is shared by the media pool and timeline. A SwiftUI

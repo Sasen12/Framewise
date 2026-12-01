@@ -106,6 +106,7 @@ final class EditorStore {
     var status = "Ready"
     private(set) var sourcePreviewStatus = "No media selected"
     private(set) var programPreviewStatus = "No timeline clip"
+    private(set) var programPreviewWarnings: [String] = []
     var errorMessage: String?
     var isBusy = false
 
@@ -2698,7 +2699,6 @@ final class EditorStore {
                     self.sourceLoadingTask?.cancel()
                     self.sourceLoadingTask = nil
                     self.sourcePreviewStatus = "Ready"
-                    if self.status == "Preview is taking longer than expected" { self.status = "Ready" }
                     self.sourcePlayheadSeconds = time.seconds
                     self.sourcePlayer.seek(to: time.cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
                 case AVPlayerItem.Status.failed.rawValue:
@@ -2717,7 +2717,6 @@ final class EditorStore {
                   self.sourcePreviewStatus == "Preparing",
                   self.sourcePlayer.currentItem?.status == .unknown else { return }
             self.sourcePreviewStatus = "Taking longer than expected"
-            self.status = "Preview is taking longer than expected"
         }
     }
 
@@ -2758,6 +2757,7 @@ final class EditorStore {
         programItemToken = nil
         let requestToken = UUID()
         programPreviewRequestToken = requestToken
+        programPreviewWarnings = []
         guard !project.clips.isEmpty else {
             programPreviewRequestToken = nil
             programPlayer.pause()
@@ -2777,13 +2777,18 @@ final class EditorStore {
                   self.programPreviewRequestToken == requestToken,
                   ["Building preview", "Preparing", "Preparing player"].contains(self.programPreviewStatus) else { return }
             self.programPreviewStatus = "Taking longer than expected"
-            self.status = "Program preview is taking longer than expected"
         }
         previewTask = Task { [weak self] in
             guard let self else { return }
             do {
-                let composition = try await VideoExporter.makePreviewComposition(project, includeAudioMeter: true)
+                let composition = try await VideoExporter.makePreviewComposition(
+                    project,
+                    includeAudioMeter: true,
+                    maximumPreviewDimension: 1_920,
+                    allowUnavailableMediaLayers: true
+                )
                 guard !Task.isCancelled, programPreviewRequestToken == requestToken else { return }
+                programPreviewWarnings = composition.previewWarnings
                 let item = AVPlayerItem(asset: composition.asset)
                 item.videoComposition = composition.videoComposition
                 item.audioMix = composition.audioMix
@@ -2821,6 +2826,7 @@ final class EditorStore {
                 programLoadingTask?.cancel()
                 programLoadingTask = nil
                 programPlayer.replaceCurrentItem(with: nil)
+                programPreviewWarnings = []
                 previewAudioMeter = nil
                 audioMeterReading = .silence
                 programItemStatusObservation = nil

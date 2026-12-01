@@ -1,5 +1,7 @@
 import Foundation
+import AVFoundation
 import CoreMedia
+import CoreVideo
 import FramewiseCore
 import Testing
 
@@ -32,6 +34,71 @@ struct TimelineTests {
 
         let longSequence = TimelineRulerScale(pixelsPerSecond: 72, durationSeconds: 86_400)
         #expect(longSequence.majorTickSeconds(through: 86_400).count <= 601)
+    }
+
+    @Test
+    func livePreviewSizeCapsLargeSourcesWithoutUpscaling() {
+        #expect(VideoExporter.previewRenderSize(
+            for: CGSize(width: 3_840, height: 2_160),
+            maximumDimension: 1_920
+        ) == CGSize(width: 1_920, height: 1_080))
+        #expect(VideoExporter.previewRenderSize(
+            for: CGSize(width: 2_160, height: 3_840),
+            maximumDimension: 1_920
+        ) == CGSize(width: 1_080, height: 1_920))
+        #expect(VideoExporter.previewRenderSize(
+            for: CGSize(width: 1_280, height: 720),
+            maximumDimension: 1_920
+        ) == CGSize(width: 1_280, height: 720))
+    }
+
+    @Test
+    func livePreviewKeepsReadableBaseTrackWhenAnOverlayIsOffline() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewisePreviewFallback-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let baseURL = directory.appending(path: "base.mov")
+        try await makeTinyVideoFile(at: baseURL)
+
+        var project = ProjectDocument(name: "Preview fallback")
+        let baseTrack = project.videoTrack!
+        let overlayTrack = TimelineTrack(name: "V2", kind: .video)
+        let baseAsset = MediaAsset(
+            name: "base.mov",
+            path: baseURL.path,
+            duration: RationalTime(value: 1, timescale: 1),
+            width: 64,
+            height: 36,
+            nominalFrameRate: 25
+        )
+        let missingAsset = MediaAsset(
+            name: "offline-overlay.mov",
+            path: directory.appending(path: "offline-overlay.mov").path,
+            duration: RationalTime(value: 1, timescale: 1),
+            width: 64,
+            height: 36,
+            nominalFrameRate: 25
+        )
+        project.tracks.append(overlayTrack)
+        project.mediaAssets = [baseAsset, missingAsset]
+        project.clips = [
+            TimelineClip(assetID: baseAsset.id, trackID: baseTrack.id, timelineStartFrame: 0, durationFrames: 25),
+            TimelineClip(assetID: missingAsset.id, trackID: overlayTrack.id, timelineStartFrame: 0, durationFrames: 25)
+        ]
+
+        let preview = try await VideoExporter.makePreviewComposition(
+            project,
+            maximumPreviewDimension: 1920,
+            allowUnavailableMediaLayers: true
+        )
+
+        #expect(preview.asset.tracks(withMediaType: .video).count == 1)
+        #expect(preview.previewWarnings == ["Video layer unavailable: offline-overlay.mov"])
+        await #expect(throws: (any Error).self) {
+            _ = try await VideoExporter.makePreviewComposition(project)
+        }
     }
 
     @Test(arguments: [
@@ -1026,5 +1093,66 @@ struct TimelineTests {
         #expect(assembled.markers?.map(\.frame) == [0, 10, 20, 25])
         #expect(assembled.markers?.allSatisfy { marker in !(project.markers ?? []).contains(where: { $0.id == marker.id }) } == true)
         try EditEngine.validate(assembled)
+    }
+
+    private func makeTinyVideoFile(at url: URL) async throws {
+        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264,
+            AVVideoWidthKey: 64,
+            AVVideoHeightKey: 36
+        ])
+        let adaptor = AVAssetWriterInputPixelBufferAdaptor(
+            assetWriterInput: input,
+            sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: 64,
+                kCVPixelBufferHeightKey as String: 36
+            ]
+        )
+        guard writer.canAdd(input) else { throw writer.error ?? NSError(domain: "FramewiseTimelineTests", code: 1) }
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? NSError(domain: "FramewiseTimelineTests", code: 2) }
+        writer.startSession(atSourceTime: .zero)
+
+        guard let pool = adaptor.pixelBufferPool else {
+            throw writer.error ?? NSError(domain: "FramewiseTimelineTests", code: 3)
+        }
+        for frame in 0..<25 {
+            while !input.isReadyForMoreMediaData {
+                try await Task.sleep(for: .milliseconds(2))
+            }
+            var buffer: CVPixelBuffer?
+            let status = CVPixelBufferPoolCreatePixelBuffer(kCFAllocatorDefault, pool, &buffer)
+            guard status == kCVReturnSuccess, let buffer else {
+                throw NSError(domain: "FramewiseTimelineTests", code: Int(status))
+            }
+            CVPixelBufferLockBaseAddress(buffer, [])
+            if let baseAddress = CVPixelBufferGetBaseAddress(buffer) {
+                let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
+                let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
+                for y in 0..<36 {
+                    for x in 0..<64 {
+                        let offset = y * bytesPerRow + x * 4
+                        bytes[offset] = 40
+                        bytes[offset + 1] = 130
+                        bytes[offset + 2] = 220
+                        bytes[offset + 3] = 255
+                    }
+                }
+            }
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 25)) else {
+                throw writer.error ?? NSError(domain: "FramewiseTimelineTests", code: 4)
+            }
+        }
+
+        input.markAsFinished()
+        await withCheckedContinuation { continuation in
+            writer.finishWriting { continuation.resume() }
+        }
+        guard writer.status == .completed else {
+            throw writer.error ?? NSError(domain: "FramewiseTimelineTests", code: 5)
+        }
     }
 }

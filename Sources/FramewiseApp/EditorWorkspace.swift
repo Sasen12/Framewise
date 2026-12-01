@@ -41,8 +41,8 @@ struct EditorWorkspace: View {
                 case .cut: cutWorkspace
                 case .edit: editWorkspace
                 case .color:
-                    focusedWorkspace(title: "Color", subtitle: "Picture adjustments", focus: .picture, timelineFraction: 0.34, sidePanelWidth: 318) {
-                        InspectorPanel(store: store)
+                    focusedWorkspace(title: "Color", subtitle: "Primary picture correction", focus: .picture, timelineFraction: 0.36, sidePanelWidth: 340) {
+                        colorCorrectionPanel
                     }
                 case .audio:
                     focusedWorkspace(title: "Audio", subtitle: "Track balance and clip level", focus: .audio, timelineFraction: 0.46, sidePanelWidth: 330) {
@@ -55,7 +55,7 @@ struct EditorWorkspace: View {
 
             workspacePageNavigation
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.canvas)
         .onAppear {
             migrateRightPanelPreference()
             applyWorkspaceDefaults(workspacePage)
@@ -234,11 +234,16 @@ struct EditorWorkspace: View {
                         }
                         .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
                         .frame(width: 68, height: 48)
+                        .background(
+                            isSelected ? FramewiseStudioPalette.accent.opacity(0.09) : .clear,
+                            in: RoundedRectangle(cornerRadius: 4)
+                        )
                         .contentShape(Rectangle())
                         .overlay(alignment: .top) {
                             Rectangle()
                                 .fill(isSelected ? Color.accentColor : .clear)
                                 .frame(height: 2)
+                                .padding(.horizontal, 8)
                         }
                     }
                     .buttonStyle(.plain)
@@ -268,9 +273,12 @@ struct EditorWorkspace: View {
             .frame(width: 210, alignment: .trailing)
             .padding(.trailing, 16)
         }
-        .frame(height: 54)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.72))
-        .overlay(alignment: .top) { Divider() }
+        .frame(minHeight: 54, maxHeight: 54)
+        .layoutPriority(1)
+        .background(FramewiseStudioPalette.chrome)
+        .overlay(alignment: .top) {
+            Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1)
+        }
     }
 
     private func applyWorkspaceDefaults(_ page: EditorWorkspacePage) {
@@ -346,6 +354,8 @@ struct EditorWorkspace: View {
                 }
                 .frame(maxHeight: .infinity)
 
+                cutAssemblyToolbar
+
                 WorkspaceResizeHandle(axis: .vertical, initialValue: timelineHeight) { proposedHeight in
                     timelinePanelHeight = Double(min(max(240, proposedHeight), geometry.size.height * 0.62))
                 }
@@ -357,6 +367,167 @@ struct EditorWorkspace: View {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var cutAssemblyToolbar: some View {
+        let selectedClip = store.selectedClip
+        let selectedTrack = selectedClip.flatMap { clip in store.project.tracks.first(where: { $0.id == clip.trackID }) }
+        let playheadInsideSelection = selectedClip.map {
+            $0.timelineStartFrame < store.playheadFrame && store.playheadFrame < $0.timelineEndFrame
+        } ?? false
+
+        return HStack(spacing: 7) {
+            Label("Quick Edit", systemImage: "scissors")
+                .font(.system(size: 10, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .padding(.leading, 11)
+
+            Divider().frame(height: 19)
+
+            Button { store.addSelectedMediaToTimeline() } label: {
+                Label("Append", systemImage: "plus.square.on.square")
+            }
+            .disabled(store.selectedAsset == nil || store.isBusy)
+            .help("Append the selected media to the timeline")
+
+            Button { store.splitSelectedClip() } label: {
+                Label("Split", systemImage: "scissors")
+            }
+            .disabled(!playheadInsideSelection || store.isBusy)
+            .help("Split the selected clip at the playhead")
+
+            Button { store.addCrossDissolveBeforeSelected(durationFrames: max(2, Int64((store.project.frameRate.framesPerSecond * 0.5).rounded()))) } label: {
+                Label("Dissolve", systemImage: "circle.lefthalf.filled")
+            }
+            .disabled(selectedTrack?.kind != .video || store.isBusy)
+            .help("Add a half-second cross dissolve before the selected video clip")
+
+            Menu {
+                Button("Video Track", systemImage: "film") { store.addTrack(kind: .video) }
+                Button("Audio Track", systemImage: "waveform") { store.addTrack(kind: .audio) }
+            } label: {
+                Label("Track", systemImage: "plus")
+            }
+            .disabled(store.isBusy)
+            .help("Add a video or audio track")
+
+            Spacer(minLength: 4)
+
+            Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                .disabled(!store.canUndo || store.isBusy)
+                .help("Undo · ⌘Z")
+                .accessibilityLabel("Undo")
+            Button { store.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                .disabled(!store.canRedo || store.isBusy)
+                .help("Redo · ⇧⌘Z")
+                .accessibilityLabel("Redo")
+                .padding(.trailing, 9)
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .padding(.vertical, 5)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private var colorCorrectionPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "slider.horizontal.3")
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Primary")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(store.selectedClip.flatMap { clip in store.project.mediaAssets.first(where: { $0.id == clip.assetID })?.name } ?? "Select a timeline clip")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer()
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 10)
+
+            Divider()
+
+            if let clip = store.selectedClip,
+               store.project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video {
+                let color = clip.colorAdjustment ?? ColorAdjustment()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("CLIP CORRECTION")
+                                .font(.system(size: 9, weight: .semibold))
+                                .tracking(0.7)
+                                .foregroundStyle(.secondary)
+                            Text("Adjustments are applied to this shot and remain editable in the Inspector.")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+
+                        VStack(spacing: 15) {
+                            InspectorSlider(
+                                title: "Exposure",
+                                value: $store.selectedExposure,
+                                range: -2...2,
+                                valueLabel: String(format: "%+.2f EV", color.exposureEV),
+                                accessibilityHint: "Adjusts the selected video clip's exposure.",
+                                onEditingChanged: { isEditing in
+                                    if isEditing { store.beginSelectedColorAdjustmentEditing() }
+                                    else { store.endSelectedColorAdjustmentEditing() }
+                                }
+                            )
+                            InspectorSlider(
+                                title: "Contrast",
+                                value: $store.selectedContrast,
+                                range: 0.5...1.5,
+                                valueLabel: String(format: "%.2f", color.contrast),
+                                accessibilityHint: "Adjusts the selected video clip's contrast.",
+                                onEditingChanged: { isEditing in
+                                    if isEditing { store.beginSelectedColorAdjustmentEditing() }
+                                    else { store.endSelectedColorAdjustmentEditing() }
+                                }
+                            )
+                            InspectorSlider(
+                                title: "Saturation",
+                                value: $store.selectedSaturation,
+                                range: 0...2,
+                                valueLabel: String(format: "%.2f", color.saturation),
+                                accessibilityHint: "Adjusts the selected video clip's saturation.",
+                                onEditingChanged: { isEditing in
+                                    if isEditing { store.beginSelectedColorAdjustmentEditing() }
+                                    else { store.endSelectedColorAdjustmentEditing() }
+                                }
+                            )
+                        }
+
+                        Button { store.resetSelectedColorAdjustment() } label: {
+                            Label("Reset Clip Grade", systemImage: "arrow.counterclockwise")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(clip.colorAdjustment == nil || store.isBusy)
+
+                        Label("Preview and export use the same correction values.", systemImage: "checkmark.circle")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(12)
+                }
+            } else {
+                ContentUnavailableView(
+                    "Select a Video Clip",
+                    systemImage: "slider.horizontal.3",
+                    description: Text("Choose a shot in the timeline to adjust exposure, contrast and saturation.")
+                )
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
+        .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
+        .onDisappear { store.endSelectedColorAdjustmentEditing() }
     }
 
     private func focusedWorkspace<SidePanel: View>(
@@ -831,19 +1002,28 @@ struct EditorWorkspace: View {
                     .accessibilityHint("Try loading the selected footage again")
                 }
 
-                if let asset = activeViewerProblemAsset {
-                    Button {
-                        relinkPreviewMedia(asset)
+                if !activeViewerProblemAssets.isEmpty {
+                    Menu {
+                        ForEach(activeViewerProblemAssets) { asset in
+                            Button {
+                                relinkPreviewMedia(asset)
+                            } label: {
+                                Label(
+                                    "\(FileManager.default.fileExists(atPath: asset.path) ? "Replace" : "Relink") \(asset.name)",
+                                    systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
+                                )
+                            }
+                        }
                     } label: {
                         Label(
-                            FileManager.default.fileExists(atPath: asset.path) ? "Replace" : "Relink",
+                            activeViewerProblemAssets.count == 1 ? "Relink" : "Relink (\(activeViewerProblemAssets.count))",
                             systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
                         )
                     }
-                    .buttonStyle(.borderless)
+                    .menuStyle(.borderlessButton)
                     .controlSize(.small)
-                    .help("Choose a readable source for \(asset.name). Existing timeline edits will be preserved.")
-                    .accessibilityLabel("\(FileManager.default.fileExists(atPath: asset.path) ? "Replace" : "Relink") source for \(asset.name)")
+                    .help("Choose which unavailable media source to replace. Existing timeline edits will be preserved.")
+                    .accessibilityLabel("Relink unavailable media")
                 }
 
                 Spacer(minLength: 8)
@@ -888,17 +1068,27 @@ struct EditorWorkspace: View {
         case .source:
             concisePreviewStatus(store.sourcePreviewStatus)
         case .program:
-            concisePreviewStatus(store.programPreviewStatus)
+            programPreviewStatusSummary
         case .compare:
-            "Source \(concisePreviewStatus(store.sourcePreviewStatus)) · Program \(concisePreviewStatus(store.programPreviewStatus))"
+            "Source \(concisePreviewStatus(store.sourcePreviewStatus)) · Program \(programPreviewStatusSummary)"
         }
+    }
+
+    private var programPreviewStatusSummary: String {
+        let status = concisePreviewStatus(store.programPreviewStatus)
+        guard !store.programPreviewWarnings.isEmpty else { return status }
+        let unavailableMedia = Set(store.programPreviewWarnings.compactMap { $0.components(separatedBy: ": ").last }).count
+        let summary = unavailableMedia == 1 ? "1 unavailable media item" : "\(unavailableMedia) unavailable media items"
+        return "\(status) · \(summary)"
     }
 
     private var activeViewerStatusDetail: String {
         switch viewerLayout {
         case .source: store.sourcePreviewStatus
-        case .program: store.programPreviewStatus
-        case .compare: "Source: \(store.sourcePreviewStatus) · Program: \(store.programPreviewStatus)"
+        case .program:
+            ([store.programPreviewStatus] + store.programPreviewWarnings).joined(separator: " · ")
+        case .compare:
+            (["Source: \(store.sourcePreviewStatus)", "Program: \(store.programPreviewStatus)"] + store.programPreviewWarnings).joined(separator: " · ")
         }
     }
 
@@ -911,11 +1101,11 @@ struct EditorWorkspace: View {
         }
     }
 
-    private var activeViewerProblemAsset: MediaAsset? {
+    private var activeViewerProblemAssets: [MediaAsset] {
         let status = activeViewerStatusDetail
         return store.project.mediaAssets
             .filter { !$0.name.isEmpty && status.localizedCaseInsensitiveContains($0.name) }
-            .max { $0.name.count < $1.name.count }
+            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
     }
 
     private func retryActivePreview() {

@@ -29,6 +29,8 @@ struct FramewiseApp: App {
                 }
             }
                 .frame(minWidth: store.isInWorkspace ? 1_280 : 1_000, minHeight: store.isInWorkspace ? 760 : 680)
+                .background(FramewiseStudioPalette.canvas)
+                .tint(FramewiseStudioPalette.accent)
                 .preferredColorScheme(.dark)
                 .sheet(isPresented: $showFirstRunSetup) {
                     FirstRunSetupView(library: library) {

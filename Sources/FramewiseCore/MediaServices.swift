@@ -61,17 +61,20 @@ public struct TimelineComposition {
     public let videoComposition: AVVideoComposition
     public let audioMix: AVAudioMix?
     public let audioMeterState: AudioMeterState?
+    public let previewWarnings: [String]
 
     public init(
         asset: AVMutableComposition,
         videoComposition: AVVideoComposition,
         audioMix: AVAudioMix?,
-        audioMeterState: AudioMeterState? = nil
+        audioMeterState: AudioMeterState? = nil,
+        previewWarnings: [String] = []
     ) {
         self.asset = asset
         self.videoComposition = videoComposition
         self.audioMix = audioMix
         self.audioMeterState = audioMeterState
+        self.previewWarnings = previewWarnings
     }
 }
 
@@ -92,7 +95,9 @@ public enum VideoExporter {
     public static func makePreviewComposition(
         _ project: ProjectDocument,
         includeAudioMeter: Bool = false,
-        includeCoreAnimationOverlays: Bool = false
+        includeCoreAnimationOverlays: Bool = false,
+        maximumPreviewDimension: Int? = nil,
+        allowUnavailableMediaLayers: Bool = false
     ) async throws -> TimelineComposition {
         try EditEngine.validate(project)
         let trackByID = Dictionary(uniqueKeysWithValues: project.tracks.map { ($0.id, $0) })
@@ -106,12 +111,22 @@ public enum VideoExporter {
         let composition = AVMutableComposition()
         var videoLayers: [VideoLayer] = []
         var audioLayers: [AudioLayer] = []
+        var previewWarnings: [String] = []
+        var recordedWarnings = Set<String>()
+        func recordPreviewWarning(_ warning: String) {
+            guard recordedWarnings.insert(warning).inserted else { return }
+            previewWarnings.append(warning)
+        }
 
         for clip in videoClips {
             guard let media = project.mediaAssets.first(where: { $0.id == clip.assetID }) else {
                 throw TimelineError.unknownAsset(clip.assetID)
             }
             guard FileManager.default.fileExists(atPath: media.path) else {
+                if allowUnavailableMediaLayers {
+                    recordPreviewWarning("Video layer unavailable: \(media.name)")
+                    continue
+                }
                 throw MediaServiceError.missingMedia(media.path)
             }
 
@@ -129,8 +144,16 @@ public enum VideoExporter {
                 naturalSize = try await sourceVideo.load(.naturalSize)
                 sourceDuration = try await source.load(.duration)
             } catch let error as MediaServiceError {
+                if allowUnavailableMediaLayers {
+                    recordPreviewWarning("Video layer unavailable: \(media.name)")
+                    continue
+                }
                 throw error
             } catch {
+                if allowUnavailableMediaLayers {
+                    recordPreviewWarning("Video layer unavailable: \(media.name)")
+                    continue
+                }
                 throw MediaServiceError.unreadableMedia(media.name)
             }
             guard let sourceVideo = sourceTracks.first(where: { $0.mediaType == .video }) else {
@@ -150,6 +173,11 @@ public enum VideoExporter {
             do {
                 try destination.insertTimeRange(range, of: sourceVideo, at: timelineStart)
             } catch {
+                composition.removeTrack(destination)
+                if allowUnavailableMediaLayers {
+                    recordPreviewWarning("Video layer unavailable: \(media.name)")
+                    continue
+                }
                 throw MediaServiceError.unreadableMedia(media.name)
             }
             videoLayers.append(VideoLayer(
@@ -166,21 +194,38 @@ public enum VideoExporter {
             return track.kind == .audio && !track.isMuted
         }
         for clip in audioClips {
-            if let audioLayer = try await insertAudio(clip, from: project, into: composition) {
-                audioLayers.append(audioLayer)
+            do {
+                if let audioLayer = try await insertAudio(clip, from: project, into: composition) {
+                    audioLayers.append(audioLayer)
+                }
+            } catch {
+                guard allowUnavailableMediaLayers,
+                      let media = project.mediaAssets.first(where: { $0.id == clip.assetID }) else { throw error }
+                recordPreviewWarning("Audio layer unavailable: \(media.name)")
             }
         }
 
         // Schema-1 projects placed source audio inside each video clip. Keep that behavior
         // for older/unlinked clips; newly-created clips use linked audio-lane clips instead.
-        for clip in videoClips where clip.linkedGroupID == nil {
-            if let audioLayer = try await insertAudio(clip, from: project, into: composition, optional: true) {
-                audioLayers.append(audioLayer)
+        for clip in videoLayers.map(\.clip) where clip.linkedGroupID == nil {
+            do {
+                if let audioLayer = try await insertAudio(clip, from: project, into: composition, optional: true) {
+                    audioLayers.append(audioLayer)
+                }
+            } catch {
+                guard allowUnavailableMediaLayers,
+                      let media = project.mediaAssets.first(where: { $0.id == clip.assetID }) else { throw error }
+                recordPreviewWarning("Audio layer unavailable: \(media.name)")
             }
         }
 
-        let baseLayer = videoLayers.min(by: { $0.trackOrder < $1.trackOrder })!
-        let renderSize = outputSize(for: baseLayer)
+        guard let baseLayer = videoLayers.min(by: { $0.trackOrder < $1.trackOrder }) else {
+            throw MediaServiceError.emptyTimeline
+        }
+        let sourceRenderSize = outputSize(for: baseLayer)
+        let renderSize = maximumPreviewDimension.map {
+            previewRenderSize(for: sourceRenderSize, maximumDimension: $0)
+        } ?? sourceRenderSize
         let videoComposition = makeVideoComposition(
             for: videoLayers,
             durationFrames: project.durationFrames,
@@ -230,7 +275,23 @@ public enum VideoExporter {
             asset: composition,
             videoComposition: videoComposition,
             audioMix: audioMix,
-            audioMeterState: audioMeterState
+            audioMeterState: audioMeterState,
+            previewWarnings: previewWarnings
+        )
+    }
+
+    /// Caps only the live-monitor raster size; timeline timing, transforms, titles,
+    /// captions and colour parameters continue through the same composition path.
+    public static func previewRenderSize(for sourceSize: CGSize, maximumDimension: Int) -> CGSize {
+        guard sourceSize.width > 0, sourceSize.height > 0, maximumDimension > 0 else { return sourceSize }
+        let scale = min(1, CGFloat(maximumDimension) / max(sourceSize.width, sourceSize.height))
+        func evenDimension(_ value: CGFloat) -> CGFloat {
+            let rounded = max(2, Int(value.rounded(.down)))
+            return CGFloat(rounded - rounded % 2)
+        }
+        return CGSize(
+            width: evenDimension(sourceSize.width * scale),
+            height: evenDimension(sourceSize.height * scale)
         )
     }
 
