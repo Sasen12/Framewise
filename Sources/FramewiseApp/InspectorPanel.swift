@@ -327,31 +327,34 @@ struct InspectorPanel: View {
            store.project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video {
             let color = clip.colorAdjustment ?? ColorAdjustment()
             section("Color") {
-                ColorAdjustmentSlider(
+                InspectorSlider(
                     title: "Exposure",
                     value: $store.selectedExposure,
                     range: -2...2,
                     valueLabel: String(format: "%+.2f EV", color.exposureEV),
+                    accessibilityHint: "Adjusts the selected video clip's exposure.",
                     onEditingChanged: { isEditing in
                         if isEditing { store.beginSelectedColorAdjustmentEditing() }
                         else { store.endSelectedColorAdjustmentEditing() }
                     }
                 )
-                ColorAdjustmentSlider(
+                InspectorSlider(
                     title: "Contrast",
                     value: $store.selectedContrast,
                     range: 0.5...1.5,
                     valueLabel: String(format: "%.2f", color.contrast),
+                    accessibilityHint: "Adjusts the selected video clip's contrast.",
                     onEditingChanged: { isEditing in
                         if isEditing { store.beginSelectedColorAdjustmentEditing() }
                         else { store.endSelectedColorAdjustmentEditing() }
                     }
                 )
-                ColorAdjustmentSlider(
+                InspectorSlider(
                     title: "Saturation",
                     value: $store.selectedSaturation,
                     range: 0...2,
                     valueLabel: String(format: "%.2f", color.saturation),
+                    accessibilityHint: "Adjusts the selected video clip's saturation.",
                     onEditingChanged: { isEditing in
                         if isEditing { store.beginSelectedColorAdjustmentEditing() }
                         else { store.endSelectedColorAdjustmentEditing() }
@@ -376,8 +379,17 @@ struct InspectorPanel: View {
             if trackKind == .audio || audioClip != nil {
                 section("Audio") {
                     let gain = audioClip?.audioGain ?? 1
-                    Text(String(format: "Clip gain %.1f dB", 20 * log10(max(gain, 0.0001))))
-                        .font(.system(size: 10, design: .monospaced))
+                    InspectorSlider(
+                        title: "Clip volume",
+                        value: $store.selectedAudioGainDB,
+                        range: -60...12,
+                        valueLabel: gain <= 0 ? "−∞ dB" : String(format: "%+.1f dB", 20 * log10(gain)),
+                        accessibilityHint: "Adjusts the selected audio clip and its linked audio.",
+                        onEditingChanged: { isEditing in
+                            if isEditing { store.beginSelectedAudioGainEditing() }
+                            else { store.endSelectedAudioGainEditing() }
+                        }
+                    )
                     if let measured = audioClip?.integratedLoudnessLUFS {
                         Text(String(format: "Source loudness %.1f LUFS", measured))
                             .font(.system(size: 10, design: .monospaced))
@@ -387,17 +399,19 @@ struct InspectorPanel: View {
                                 .font(.system(size: 10, design: .monospaced))
                         }
                     }
-                    HStack {
-                        Button("− 0.5 dB") { store.adjustSelectedAudioGain(by: -0.5) }
-                        Button("+ 0.5 dB") { store.adjustSelectedAudioGain(by: 0.5) }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text("Loudness target")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                        Picker("Loudness target", selection: $normalizationTargetLUFS) {
+                            Text("−23 LUFS").tag(-23.0)
+                            Text("−16 LUFS").tag(-16.0)
+                            Text("−14 LUFS").tag(-14.0)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .help("Select the integrated loudness target for this clip")
                     }
-                    Picker("Target", selection: $normalizationTargetLUFS) {
-                        Text("−23 LUFS").tag(-23.0)
-                        Text("−16 LUFS").tag(-16.0)
-                        Text("−14 LUFS").tag(-14.0)
-                    }
-                    .pickerStyle(.segmented)
-                    .help("Select the integrated loudness target for this clip")
                     Button(store.normalizingClipID == audioClip?.id ? "Measuring…" : "Analyze & Normalize") {
                         store.normalizeSelectedAudio(targetLUFS: normalizationTargetLUFS)
                     }
@@ -436,6 +450,7 @@ struct InspectorPanel: View {
                         if !status.isEmpty { showsQuietPauseReview = true }
                     }
                 }
+                .onDisappear { store.endSelectedAudioGainEditing() }
             } else {
                 ContentUnavailableView("No Linked Audio", systemImage: "waveform", description: Text("Select an audio clip or a video clip with linked audio to edit gain, fades, and loudness."))
                     .font(.callout)

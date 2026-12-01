@@ -117,6 +117,10 @@ final class EditorStore {
     @ObservationIgnored private var colorAdjustmentPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var colorAdjustmentUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var colorAdjustmentClipID: UUID?
+    @ObservationIgnored private var audioGainPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var audioGainUndoSnapshot: ProjectDocument?
+    @ObservationIgnored private var audioGainClipIDs: [UUID] = []
+    @ObservationIgnored private var audioGainWasDirty = false
     @ObservationIgnored private var sourceLoadingTask: Task<Void, Never>?
     @ObservationIgnored private var sourceItemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var programItemStatusObservation: NSKeyValueObservation?
@@ -153,6 +157,16 @@ final class EditorStore {
     var selectedSaturation: Double {
         get { selectedClip?.colorAdjustment?.saturation ?? 1 }
         set { setSelectedSaturation(newValue) }
+    }
+    var selectedAudioGainDB: Double {
+        get {
+            guard let clip = selectedClip,
+                  let audioID = audioLinkedClipIDs(for: clip).first,
+                  let audioClip = project.clips.first(where: { $0.id == audioID }) else { return 0 }
+            let gain = audioClip.audioGain ?? 1
+            return gain <= 0 ? -60 : min(12, max(-60, 20 * log10(gain)))
+        }
+        set { setSelectedAudioGainDB(newValue) }
     }
     var selectedTimelineMarker: TimelineMarker? { project.markers?.first(where: { $0.id == selectedTimelineMarkerID }) }
     var canRippleCutSelectedCaption: Bool {
@@ -883,6 +897,74 @@ final class EditorStore {
             document.clips[index].colorAdjustment = nil
         }
         rebuildProgramPreview()
+    }
+
+    func beginSelectedAudioGainEditing() {
+        guard let clip = selectedClip else { return }
+        let clipIDs = audioLinkedClipIDs(for: clip)
+        guard !clipIDs.isEmpty, audioGainUndoSnapshot == nil else { return }
+        audioGainUndoSnapshot = project
+        audioGainClipIDs = clipIDs
+        audioGainWasDirty = hasUnsavedChanges
+    }
+
+    func setSelectedAudioGainDB(_ decibels: Double) {
+        guard decibels.isFinite, let clip = selectedClip else { return }
+        let clipIDs = audioLinkedClipIDs(for: clip)
+        guard !clipIDs.isEmpty else { return }
+        if audioGainUndoSnapshot == nil || audioGainClipIDs != clipIDs {
+            endSelectedAudioGainEditing()
+            beginSelectedAudioGainEditing()
+        }
+        guard audioGainUndoSnapshot != nil else { return }
+
+        let boundedDB = min(12, max(-60, decibels))
+        let gain = boundedDB <= -60 ? 0 : min(4, pow(10, boundedDB / 20))
+        var updated = project
+        for clipID in clipIDs {
+            guard let index = updated.clips.firstIndex(where: { $0.id == clipID }) else { continue }
+            updated.clips[index].audioGain = gain
+        }
+        project = updated
+        hasUnsavedChanges = true
+        audioGainPreviewTask?.cancel()
+        audioGainPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
+    }
+
+    func endSelectedAudioGainEditing() {
+        guard let snapshot = audioGainUndoSnapshot else { return }
+        let clipIDs = audioGainClipIDs
+        let wasDirty = audioGainWasDirty
+        audioGainUndoSnapshot = nil
+        audioGainClipIDs = []
+        audioGainWasDirty = false
+        audioGainPreviewTask?.cancel()
+        audioGainPreviewTask = nil
+
+        let changed = clipIDs.contains { clipID in
+            let previous = snapshot.clips.first(where: { $0.id == clipID })?.audioGain ?? 1
+            let current = project.clips.first(where: { $0.id == clipID })?.audioGain ?? 1
+            return abs(previous - current) > 0.000_001
+        }
+        guard changed else {
+            project = snapshot
+            hasUnsavedChanges = wasDirty
+            rebuildProgramPreview()
+            return
+        }
+
+        undoHistory.append(snapshot)
+        if undoHistory.count > 100 { undoHistory.removeFirst() }
+        redoHistory.removeAll()
+        project.modifiedAt = Date()
+        hasUnsavedChanges = true
+        scheduleRecoveryCheckpoint()
+        rebuildProgramPreview()
+        status = "Adjusted clip volume"
     }
 
     private func editSelectedColorAdjustment(_ edit: (inout ColorAdjustment) -> Void) {
@@ -2040,6 +2122,7 @@ final class EditorStore {
     }
 
     func undo() {
+        endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         guard let previous = undoHistory.popLast() else { return }
         cancelSilenceDetection(clearSuggestions: true)
@@ -2057,6 +2140,7 @@ final class EditorStore {
     }
 
     func redo() {
+        endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         guard let next = redoHistory.popLast() else { return }
         cancelSilenceDetection(clearSuggestions: true)
@@ -2237,6 +2321,7 @@ final class EditorStore {
     }
 
     private func commit(_ mutation: (inout ProjectDocument) -> Void) {
+        endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         cancelSilenceDetection(clearSuggestions: true)
         invalidateFillerWordSuggestions()
