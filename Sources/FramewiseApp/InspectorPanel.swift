@@ -567,16 +567,28 @@ struct InspectorPanel: View {
                     ForEach(StylePalette.fontNames, id: \.self) { Text($0).tag($0) }
                 }
                 .pickerStyle(.menu)
-                HStack {
-                    Button("Text −") { store.adjustSelectedTitleSize(by: 1 / 1.1) }
-                    Text("\(Int((title.fontScale * 100).rounded()))% frame")
-                        .font(.system(size: 10, design: .monospaced))
-                    Button("Text +") { store.adjustSelectedTitleSize(by: 1.1) }
-                }
-                HStack {
-                    Button("Move Up") { store.adjustSelectedTitleVerticalPosition(by: 0.035) }
-                    Button("Move Down") { store.adjustSelectedTitleVerticalPosition(by: -0.035) }
-                }
+                InspectorSlider(
+                    title: "Title size",
+                    value: $store.selectedTitleFontScale,
+                    range: 0.025...0.2,
+                    valueLabel: String(format: "%.1f%% frame", title.fontScale * 100),
+                    accessibilityHint: "Sets the title size relative to the frame.",
+                    onEditingChanged: { isEditing in
+                        if isEditing { store.beginSelectedTitleStyleEditing() }
+                        else { store.endSelectedTitleStyleEditing() }
+                    }
+                )
+                InspectorSlider(
+                    title: "Vertical position",
+                    value: $store.selectedTitleVerticalPositionPercent,
+                    range: 10...90,
+                    valueLabel: String(format: "%.0f%%", title.verticalPositionFraction * 100),
+                    accessibilityHint: "Moves the title vertically within the frame.",
+                    onEditingChanged: { isEditing in
+                        if isEditing { store.beginSelectedTitleStyleEditing() }
+                        else { store.endSelectedTitleStyleEditing() }
+                    }
+                )
                 Button(title.background.alpha > 0 ? "Hide Backplate" : "Show Backplate") {
                     store.toggleSelectedTitleBackplate()
                 }
@@ -587,6 +599,7 @@ struct InspectorPanel: View {
                     store.setSelectedTitleBackground($0)
                 }
             }
+            .onDisappear { store.endSelectedTitleStyleEditing() }
         } else if !store.project.captions.isEmpty {
             let captionStyle = store.project.captionStyle ?? CaptionStyle()
             TranscriptEditingPanel(store: store)

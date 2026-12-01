@@ -125,6 +125,10 @@ final class EditorStore {
     @ObservationIgnored private var audioGainUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var audioGainClipIDs: [UUID] = []
     @ObservationIgnored private var audioGainWasDirty = false
+    @ObservationIgnored private var titleStylePreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var titleStyleUndoSnapshot: ProjectDocument?
+    @ObservationIgnored private var titleStyleID: UUID?
+    @ObservationIgnored private var titleStyleWasDirty = false
     @ObservationIgnored private var sourceLoadingTask: Task<Void, Never>?
     @ObservationIgnored private var sourceItemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var programItemStatusObservation: NSKeyValueObservation?
@@ -181,6 +185,14 @@ final class EditorStore {
     var selectedCropPercent: Double {
         get { (selectedClip?.videoAdjustment?.cropLeft ?? 0) * 100 }
         set { setSelectedCropPercent(newValue) }
+    }
+    var selectedTitleFontScale: Double {
+        get { selectedTitle?.fontScale ?? 0.045 }
+        set { setSelectedTitleFontScale(newValue) }
+    }
+    var selectedTitleVerticalPositionPercent: Double {
+        get { (selectedTitle?.verticalPositionFraction ?? 0.26) * 100 }
+        set { setSelectedTitleVerticalPositionPercent(newValue) }
     }
     var selectedAudioGainDB: Double {
         get {
@@ -483,6 +495,7 @@ final class EditorStore {
     }
 
     func selectAsset(_ asset: MediaAsset) {
+        endSelectedTitleStyleEditing()
         if isTranscribing { cancelTranscription() }
         cancelSilenceDetection(clearSuggestions: true)
         invalidateFillerWordSuggestions()
@@ -506,6 +519,7 @@ final class EditorStore {
     }
 
     func selectClip(_ clip: TimelineClip) {
+        endSelectedTitleStyleEditing()
         if isTranscribing && selectedClipID != clip.id { cancelTranscription() }
         cancelSilenceDetection(clearSuggestions: true)
         if selectedClipID != clip.id { invalidateFillerWordSuggestions() }
@@ -630,6 +644,7 @@ final class EditorStore {
     }
 
     func selectTitle(_ title: TitleOverlay) {
+        endSelectedTitleStyleEditing()
         selectedTitleID = title.id
         selectedClipID = nil
         selectedAssetID = nil
@@ -685,20 +700,72 @@ final class EditorStore {
         rebuildProgramPreview()
     }
 
-    func adjustSelectedTitleSize(by multiplier: Double) {
-        guard let selectedTitleID, var titles = project.titles,
-              let index = titles.firstIndex(where: { $0.id == selectedTitleID }) else { return }
-        titles[index].fontScale = min(0.2, max(0.025, titles[index].fontScale * multiplier))
-        commit { $0.titles = titles }
-        rebuildProgramPreview()
+    func beginSelectedTitleStyleEditing() {
+        guard let title = selectedTitle else { return }
+        if titleStyleID == title.id, titleStyleUndoSnapshot != nil { return }
+        endSelectedTitleStyleEditing()
+        titleStyleUndoSnapshot = project
+        titleStyleID = title.id
+        titleStyleWasDirty = hasUnsavedChanges
     }
 
-    func adjustSelectedTitleVerticalPosition(by delta: Double) {
-        guard let selectedTitleID, var titles = project.titles,
-              let index = titles.firstIndex(where: { $0.id == selectedTitleID }) else { return }
-        titles[index].verticalPositionFraction = min(0.9, max(0.1, titles[index].verticalPositionFraction + delta))
-        commit { $0.titles = titles }
+    func setSelectedTitleFontScale(_ value: Double) {
+        guard value.isFinite else { return }
+        editSelectedTitleStyle { $0.fontScale = min(0.2, max(0.025, value)) }
+    }
+
+    func setSelectedTitleVerticalPositionPercent(_ value: Double) {
+        guard value.isFinite else { return }
+        editSelectedTitleStyle { $0.verticalPositionFraction = min(0.9, max(0.1, value / 100)) }
+    }
+
+    func endSelectedTitleStyleEditing() {
+        guard let snapshot = titleStyleUndoSnapshot,
+              let titleID = titleStyleID else { return }
+        titleStyleUndoSnapshot = nil
+        titleStyleID = nil
+        titleStylePreviewTask?.cancel()
+        titleStylePreviewTask = nil
+
+        let previous = snapshot.titles?.first(where: { $0.id == titleID })
+        let current = project.titles?.first(where: { $0.id == titleID })
+        guard previous?.fontScale != current?.fontScale
+                || previous?.verticalPositionFraction != current?.verticalPositionFraction else {
+            project = snapshot
+            hasUnsavedChanges = titleStyleWasDirty
+            titleStyleWasDirty = false
+            rebuildProgramPreview()
+            return
+        }
+
+        titleStyleWasDirty = false
+        undoHistory.append(snapshot)
+        if undoHistory.count > 100 { undoHistory.removeFirst() }
+        redoHistory.removeAll()
+        project.modifiedAt = Date()
+        hasUnsavedChanges = true
+        scheduleRecoveryCheckpoint()
         rebuildProgramPreview()
+        status = "Adjusted title style"
+    }
+
+    private func editSelectedTitleStyle(_ edit: (inout TitleOverlay) -> Void) {
+        guard let title = selectedTitle else { return }
+        if titleStyleUndoSnapshot == nil || titleStyleID != title.id {
+            beginSelectedTitleStyleEditing()
+        }
+        guard titleStyleID == title.id,
+              var titles = project.titles,
+              let index = titles.firstIndex(where: { $0.id == title.id }) else { return }
+        edit(&titles[index])
+        project.titles = titles
+        hasUnsavedChanges = true
+        titleStylePreviewTask?.cancel()
+        titleStylePreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
     }
 
     func setSelectedTitleFontName(_ fontName: String) {
@@ -1679,6 +1746,7 @@ final class EditorStore {
 
     func selectTranscriptCaption(_ captionID: UUID) {
         guard let caption = project.captions.first(where: { $0.id == captionID }) else { return }
+        endSelectedTitleStyleEditing()
         selectedCaptionID = caption.id
         selectedTitleID = nil
         selectedClipID = nil
@@ -2154,6 +2222,7 @@ final class EditorStore {
 
     func selectTimelineMarker(_ marker: TimelineMarker) {
         guard project.markers?.contains(where: { $0.id == marker.id }) == true else { return }
+        endSelectedTitleStyleEditing()
         selectedTimelineMarkerID = marker.id
         selectedAssetID = nil
         selectedClipID = nil
@@ -2238,6 +2307,7 @@ final class EditorStore {
     }
 
     func undo() {
+        endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
@@ -2254,6 +2324,7 @@ final class EditorStore {
     }
 
     func redo() {
+        endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
@@ -2448,6 +2519,7 @@ final class EditorStore {
     }
 
     private func commit(_ mutation: (inout ProjectDocument) -> Void) {
+        endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
