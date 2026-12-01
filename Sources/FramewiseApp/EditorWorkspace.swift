@@ -1151,6 +1151,14 @@ private struct TimelineToolbar: View {
     let onFitTimeline: () -> Void
 
     private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
+    private var selectedClip: TimelineClip? {
+        store.project.clips.first(where: { $0.id == store.selectedClipID })
+    }
+    private var playheadInsideSelectedClip: Bool {
+        guard let selectedClip else { return false }
+        return store.playheadFrame > selectedClip.timelineStartFrame
+            && store.playheadFrame < selectedClip.timelineEndFrame
+    }
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
@@ -1192,10 +1200,20 @@ private struct TimelineToolbar: View {
         HStack(spacing: 6) {
             Button { store.splitSelectedClip() } label: { Image(systemName: "scissors") }
                 .help("Split selected clip at playhead · ⌘B")
+                .disabled(!playheadInsideSelectedClip)
             Button { store.trimSelectedClipEndToPlayhead() } label: { Image(systemName: "arrow.left.to.line") }
                 .help("Trim selected clip end to playhead")
-            Button { store.deleteSelectedClip() } label: { Image(systemName: "trash") }
-                .help("Remove selected timeline clip · Delete")
+                .disabled(!playheadInsideSelectedClip)
+            Button {
+                if selectedClip != nil {
+                    store.deleteSelectedClip()
+                } else if store.selectedTitleID != nil {
+                    store.deleteSelectedTitle()
+                }
+            } label: { Image(systemName: "trash") }
+                .disabled(selectedClip == nil && store.selectedTitleID == nil)
+                .accessibilityLabel("Delete selected item")
+                .help("Remove selected clip or title · Delete")
             Divider().frame(height: 16)
             Button { store.undo() } label: { Image(systemName: "arrow.uturn.backward") }
                 .disabled(!store.canUndo)
