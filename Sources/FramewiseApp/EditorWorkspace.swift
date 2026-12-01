@@ -1680,19 +1680,26 @@ private struct TimelineTrackRow: View {
                 .offset(x: max(0, Double(clip.timelineStartFrame) * pixelsPerFrame), y: 5)
             }
             ForEach(captions.sorted(by: { $0.startFrame < $1.startFrame })) { caption in
+                let captionWidth = max(4, Double(caption.endFrame - caption.startFrame) * pixelsPerFrame)
                 Button {
                     onSelectCaption(caption)
                 } label: {
-                    Text(caption.text)
-                    .lineLimit(1)
-                    .font(.system(size: 9))
-                    .padding(.horizontal, 6)
-                    .frame(width: max(32, Double(caption.endFrame - caption.startFrame) * pixelsPerFrame), height: 30)
-                    .background(.orange.opacity(caption.id == selectedCaptionID ? 0.42 : 0.17), in: RoundedRectangle(cornerRadius: 3))
+                    ZStack(alignment: .leading) {
+                        if captionWidth >= 58 {
+                            Text(caption.text)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                                .font(.system(size: 9))
+                                .padding(.horizontal, 6)
+                        }
+                    }
+                    .frame(width: captionWidth, height: 30)
+                    .background(.orange.opacity(caption.id == selectedCaptionID ? 0.42 : 0.17))
                     .overlay(RoundedRectangle(cornerRadius: 3).stroke(.orange.opacity(caption.id == selectedCaptionID ? 0.95 : 0.55), lineWidth: caption.id == selectedCaptionID ? 2 : 1))
+                    .clipShape(RoundedRectangle(cornerRadius: 3))
                 }
                 .buttonStyle(.plain)
-                .help("Select caption and move the playhead to its start")
+                .help("\(caption.text) · Select caption and move the playhead to its start")
                 .accessibilityLabel("Caption: \(caption.text)")
                 .offset(x: max(0, Double(caption.startFrame) * pixelsPerFrame), y: 5)
             }
