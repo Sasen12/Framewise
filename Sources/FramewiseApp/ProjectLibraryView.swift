@@ -381,6 +381,14 @@ private struct NewProjectSheet: View {
         let defaultFolder = library.defaultProjectFolderURL
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/Framewise Projects", isDirectory: true)
         _folderURL = State(initialValue: defaultFolder)
+        let preferredRate = UserDefaults.standard.string(forKey: "Framewise.Project.defaultFrameRate") ?? "25"
+        let initialRate: FrameRate = switch preferredRate {
+        case "24": .fps24
+        case "29.97": .fps2997
+        case "30": .fps30
+        default: .fps25
+        }
+        _frameRate = State(initialValue: initialRate)
     }
 
     var body: some View {

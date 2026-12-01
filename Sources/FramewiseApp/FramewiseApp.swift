@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import FramewiseCore
 
 @main
 struct FramewiseApp: App {
@@ -164,6 +165,10 @@ struct FramewiseApp: App {
                     .disabled(store.selectedClipID == nil)
             }
         }
+
+        Settings {
+            FramewisePreferencesView()
+        }
     }
 
     private func openProject() {
@@ -200,5 +205,162 @@ struct FramewiseApp: App {
         panel.message = "Create an editable timeline XML and a separate SRT when captions are present. Source media stays in place."
         panel.directoryURL = library.defaultProjectFolderURL
         if panel.runModal() == .OK, let url = panel.url { store.exportFCPXML(to: url) }
+    }
+}
+
+private struct FramewisePreferencesView: View {
+    @State private var library = RecentProjectsLibrary()
+    @State private var showsLocalAISetup = false
+    @AppStorage("Framewise.OpenLastProject") private var openLastProject = false
+    @AppStorage("Framewise.Timeline.snappingEnabled") private var snappingEnabled = true
+    @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
+    @AppStorage("Framewise.Project.defaultFrameRate") private var defaultFrameRate = "25"
+    @AppStorage("Framewise.AI.selectedModel") private var selectedModel = ""
+    @AppStorage("Framewise.AI.qualityPreset") private var qualityPreset = EditorialQualityPreset.balanced.rawValue
+    @AppStorage("Framewise.AI.contextWindow") private var contextWindow = 0
+    @AppStorage("Framewise.AI.inferenceTokenBudget") private var inferenceTokenBudget = 0
+    @AppStorage("Framewise.AI.deepEditorialReasoning") private var deepReasoning = false
+
+    private var projectFolderLabel: String {
+        (library.defaultProjectFolderURL
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies/Framewise Projects", isDirectory: true))
+            .abbreviatedPath
+    }
+
+    private var modelLabel: String {
+        guard !selectedModel.isEmpty else { return "No local model selected" }
+        return LocalAIModelMemoryPolicy.downloadCatalog.first(where: {
+            $0.name.caseInsensitiveCompare(selectedModel) == .orderedSame
+        })?.displayName ?? selectedModel
+    }
+
+    var body: some View {
+        TabView {
+            generalSettings
+                .tabItem { Label("General", systemImage: "gearshape") }
+            editingSettings
+                .tabItem { Label("Editing", systemImage: "timeline.selection") }
+            aiSettings
+                .tabItem { Label("Local AI", systemImage: "sparkles") }
+        }
+        .frame(width: 620, height: 460)
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showsLocalAISetup) {
+            LocalAISetupSheet { _ in }
+        }
+    }
+
+    private var generalSettings: some View {
+        Form {
+            Section("Projects") {
+                LabeledContent("Default project folder") {
+                    HStack(spacing: 10) {
+                        Text(projectFolderLabel)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Button("Choose…", action: chooseProjectFolder)
+                    }
+                }
+                Toggle("Reopen the last project when Framewise starts", isOn: $openLastProject)
+                LabeledContent("Recovery", value: "Automatic project recovery is on")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .formStyle(.grouped)
+        .padding(18)
+    }
+
+    private var editingSettings: some View {
+        Form {
+            Section("Timeline") {
+                Toggle("Snap clips to the playhead and neighboring edits", isOn: $snappingEnabled)
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("Timeline zoom")
+                        Spacer()
+                        Text("\(Int(pixelsPerSecond.rounded())) px/s")
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                    }
+                    Slider(value: $pixelsPerSecond, in: 1...72, step: 1)
+                        .accessibilityLabel("Timeline zoom")
+                }
+                Picker("Default project frame rate", selection: $defaultFrameRate) {
+                    Text("24 fps · Film").tag("24")
+                    Text("25 fps · PAL").tag("25")
+                    Text("29.97 fps · NTSC").tag("29.97")
+                    Text("30 fps").tag("30")
+                }
+            }
+            Section {
+                Text("Timeline zoom and snapping update the editing workspace immediately. The frame rate is used when creating the next project.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        .padding(18)
+    }
+
+    private var aiSettings: some View {
+        Form {
+            Section("Model") {
+                LabeledContent("Current model", value: modelLabel)
+                Button("Configure Local AI…") { showsLocalAISetup = true }
+                Text("Choose an installed model or set one up for this Mac. Local AI is optional; manual editing remains available.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Section("Editing quality") {
+                Picker("Quality preset", selection: $qualityPreset) {
+                    ForEach(EditorialQualityPreset.allCases) { preset in
+                        Text(preset.title).tag(preset.rawValue)
+                    }
+                }
+                DisclosureGroup("Advanced performance settings") {
+                    Picker("Context window", selection: $contextWindow) {
+                        Text("Automatic").tag(0)
+                        Text("8K").tag(8_192)
+                        Text("16K").tag(16_384)
+                        Text("32K").tag(32_768)
+                        Text("64K").tag(65_536)
+                        Text("128K").tag(131_072)
+                    }
+                    Picker("Generation budget", selection: $inferenceTokenBudget) {
+                        Text("Preset default").tag(0)
+                        Text("1K tokens").tag(1_024)
+                        Text("2K tokens").tag(2_048)
+                        Text("4K tokens").tag(4_096)
+                        Text("8K tokens").tag(8_192)
+                        Text("16K tokens").tag(16_384)
+                    }
+                    Toggle("Deeper editorial reasoning", isOn: $deepReasoning)
+                }
+                Text("Model choice, planning budgets, and review depth apply to the existing local editing workflow.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .formStyle(.grouped)
+        .padding(18)
+    }
+
+    private func chooseProjectFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Default Project Folder"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = library.defaultProjectFolderURL
+            ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies", isDirectory: true)
+        panel.message = "Choose where Framewise should save new projects"
+        if panel.runModal() == .OK, let url = panel.url {
+            library.setDefaultProjectFolder(url)
+        }
     }
 }
