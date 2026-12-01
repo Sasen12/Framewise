@@ -173,6 +173,7 @@ struct TimelineTests {
     func versionOneProjectMigratesLegacyBlackCaptionBackplateToPlainText() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = directory.appending(path: "Legacy.frameproj")
         var project = ProjectDocument(name: "Legacy captions")
         project.schemaVersion = 1
@@ -193,6 +194,7 @@ struct TimelineTests {
     func versionOneProjectKeepsCustomCaptionBackplateColors() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let file = directory.appending(path: "Custom.frameproj")
         var project = ProjectDocument(name: "Custom captions")
         project.schemaVersion = 1

@@ -13,6 +13,8 @@ struct EditorWorkspace: View {
     @AppStorage("Framewise.Workspace.sourceMonitorFraction") private var sourceMonitorFraction = 0.5
     @AppStorage("Framewise.Workspace.timelinePanelHeight") private var timelinePanelHeight = 360.0
     @AppStorage("Framewise.Workspace.viewerLayout") private var viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
+    @AppStorage("Framewise.Workspace.page") private var workspacePageRawValue = EditorWorkspacePage.edit.rawValue
+    @AppStorage("Framewise.Workspace.inspectorSection") private var inspectorSectionRawValue = "clip"
     @AppStorage("Framewise.Workspace.showMediaBrowser") private var showMediaBrowser = true
     @AppStorage("Framewise.Workspace.inspectorVisible") private var showInspector = true
     @AppStorage("Framewise.Workspace.assistantVisible") private var showAssistant = false
@@ -27,36 +29,40 @@ struct EditorWorkspace: View {
         ViewerLayoutMode(rawValue: viewerLayoutRawValue) ?? .program
     }
 
+    private var workspacePage: EditorWorkspacePage {
+        EditorWorkspacePage(rawValue: workspacePageRawValue) ?? .edit
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            GeometryReader { geometry in
-                let statusHeight: CGFloat = 25
-                let dividerHeight: CGFloat = 8
-                let minimumUpperHeight: CGFloat = 270
-                let maximumTimelineHeight = max(220, geometry.size.height - statusHeight - dividerHeight - minimumUpperHeight - 1)
-                let visibleTimelineHeight = min(max(220, CGFloat(timelinePanelHeight)), maximumTimelineHeight)
-
-                VStack(spacing: 0) {
-                    upperWorkspace
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color(nsColor: .windowBackgroundColor))
-
-                    WorkspaceResizeHandle(axis: .vertical, initialValue: visibleTimelineHeight) { proposedHeight in
-                        timelinePanelHeight = Double(min(max(220, proposedHeight), maximumTimelineHeight))
+            Group {
+                switch workspacePage {
+                case .media: mediaWorkspace
+                case .cut: cutWorkspace
+                case .edit: editWorkspace
+                case .color:
+                    focusedWorkspace(title: "Color", subtitle: "Picture adjustments", focus: .picture, timelineFraction: 0.34, sidePanelWidth: 318) {
+                        InspectorPanel(store: store)
                     }
-
-                    TimelinePanel(store: store)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: visibleTimelineHeight)
-
-                    Divider()
-                    statusBar.frame(height: statusHeight)
+                case .audio:
+                    focusedWorkspace(title: "Audio", subtitle: "Track balance and clip level", focus: .audio, timelineFraction: 0.46, sidePanelWidth: 330) {
+                        audioMixerPanel
+                    }
+                case .deliver: deliverWorkspace
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            workspacePageNavigation
         }
         .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear(perform: migrateRightPanelPreference)
+        .onAppear {
+            migrateRightPanelPreference()
+            applyWorkspaceDefaults(workspacePage)
+        }
+        .onChange(of: workspacePageRawValue) { _, rawValue in
+            applyWorkspaceDefaults(EditorWorkspacePage(rawValue: rawValue) ?? .edit)
+        }
         .onChange(of: store.selectedClipID) { _, selectedID in
             if selectedID != nil { showProgramForTimelineSelection() }
         }
@@ -169,6 +175,529 @@ struct EditorWorkspace: View {
             }
         }
         .toolbarBackground(.visible, for: .windowToolbar)
+    }
+
+    private var editWorkspace: some View {
+        GeometryReader { geometry in
+            let statusHeight: CGFloat = 25
+            let dividerHeight: CGFloat = 8
+            let minimumUpperHeight: CGFloat = 270
+            let maximumTimelineHeight = max(220, geometry.size.height - statusHeight - dividerHeight - minimumUpperHeight - 1)
+            let visibleTimelineHeight = min(max(220, CGFloat(timelinePanelHeight)), maximumTimelineHeight)
+
+            VStack(spacing: 0) {
+                upperWorkspace
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(nsColor: .windowBackgroundColor))
+
+                WorkspaceResizeHandle(axis: .vertical, initialValue: visibleTimelineHeight) { proposedHeight in
+                    timelinePanelHeight = Double(min(max(220, proposedHeight), maximumTimelineHeight))
+                }
+
+                TimelinePanel(store: store)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: visibleTimelineHeight)
+
+                Divider()
+                statusBar.frame(height: statusHeight)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    private var workspacePageNavigation: some View {
+        HStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "film.stack")
+                    .foregroundStyle(.secondary)
+                Text(store.project.name)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .frame(width: 210, alignment: .leading)
+            .padding(.leading, 16)
+
+            Spacer(minLength: 12)
+
+            HStack(spacing: 5) {
+                ForEach(EditorWorkspacePage.allCases) { page in
+                    let isSelected = page == workspacePage
+                    Button {
+                        workspacePageRawValue = page.rawValue
+                    } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: page.symbol)
+                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
+                            Text(page.title)
+                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                        }
+                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+                        .frame(width: 68, height: 48)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .top) {
+                            Rectangle()
+                                .fill(isSelected ? Color.accentColor : .clear)
+                                .frame(height: 2)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open the \(page.title) workspace")
+                    .accessibilityLabel("\(page.title) workspace")
+                    .accessibilityValue(isSelected ? "Selected" : "")
+                }
+            }
+            .padding(.horizontal, 8)
+
+            Spacer(minLength: 12)
+
+            HStack(spacing: 7) {
+                Circle()
+                    .fill(store.isBusy ? Color.orange : Color.green)
+                    .frame(width: 6, height: 6)
+                Text(statusBarMessage)
+                    .lineLimit(1)
+                    .font(.system(size: 10))
+                Text("·")
+                    .foregroundStyle(.tertiary)
+                Text("\(Int(store.project.frameRate.framesPerSecond.rounded())) fps")
+                    .font(.system(size: 10, design: .monospaced))
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+            }
+            .frame(width: 210, alignment: .trailing)
+            .padding(.trailing, 16)
+        }
+        .frame(height: 54)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.72))
+        .overlay(alignment: .top) { Divider() }
+    }
+
+    private func applyWorkspaceDefaults(_ page: EditorWorkspacePage) {
+        switch page {
+        case .media:
+            viewerLayoutRawValue = ViewerLayoutMode.source.rawValue
+        case .cut:
+            viewerLayoutRawValue = ViewerLayoutMode.compare.rawValue
+        case .edit, .deliver:
+            viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
+        case .color:
+            viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
+            inspectorSectionRawValue = "color"
+        case .audio:
+            viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
+            inspectorSectionRawValue = "audio"
+        }
+    }
+
+    private var mediaWorkspace: some View {
+        GeometryReader { geometry in
+            let divider: CGFloat = 8
+            let metadataWidth = min(420, max(250, CGFloat(inspectorPanelWidth)))
+            let browserWidth = min(max(300, CGFloat(mediaPanelWidth)), max(280, geometry.size.width * 0.31))
+
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    MediaBrowser(store: store)
+                        .frame(width: browserWidth)
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: browserWidth) { proposedWidth in
+                        mediaPanelWidth = Double(min(500, max(260, proposedWidth)))
+                    }
+
+                    VStack(spacing: 0) {
+                        workspaceHeading("Media", subtitle: "Browse, preview and organise source footage", symbol: "square.grid.2x2")
+                        viewerWorkspace(dividerWidth: divider)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: metadataWidth) { proposedWidth in
+                        inspectorPanelWidth = Double(min(420, max(230, proposedWidth)))
+                    }
+                    mediaMetadataPanel
+                        .frame(width: metadataWidth)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                Divider()
+                statusBar.frame(height: 25)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var cutWorkspace: some View {
+        GeometryReader { geometry in
+            let divider: CGFloat = 8
+            let browserWidth = min(360, max(285, geometry.size.width * 0.25))
+            let timelineHeight = min(max(255, CGFloat(timelinePanelHeight)), max(255, geometry.size.height * 0.43))
+
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    MediaBrowser(store: store)
+                        .frame(width: browserWidth)
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: browserWidth) { proposedWidth in
+                        mediaPanelWidth = Double(min(440, max(240, proposedWidth)))
+                    }
+                    VStack(spacing: 0) {
+                        workspaceHeading("Cut", subtitle: "Source and program views for fast assembly", symbol: "scissors")
+                        viewerWorkspace(dividerWidth: divider)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+                .frame(maxHeight: .infinity)
+
+                WorkspaceResizeHandle(axis: .vertical, initialValue: timelineHeight) { proposedHeight in
+                    timelinePanelHeight = Double(min(max(240, proposedHeight), geometry.size.height * 0.62))
+                }
+                TimelinePanel(store: store)
+                    .frame(height: timelineHeight)
+
+                Divider()
+                statusBar.frame(height: 25)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private func focusedWorkspace<SidePanel: View>(
+        title: String,
+        subtitle: String,
+        focus: TimelineDisplayFocus,
+        timelineFraction: CGFloat,
+        sidePanelWidth: CGFloat,
+        @ViewBuilder sidePanel: @escaping () -> SidePanel
+    ) -> some View {
+        GeometryReader { geometry in
+            let divider: CGFloat = 8
+            let timelineHeight = min(max(235, geometry.size.height * timelineFraction), max(235, geometry.size.height * 0.62))
+            let panelWidth = min(max(sidePanelWidth, CGFloat(inspectorPanelWidth)), max(270, geometry.size.width * 0.38))
+
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        workspaceHeading(title, subtitle: subtitle, symbol: workspacePage.symbol)
+                        viewerWorkspace(dividerWidth: divider)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: panelWidth) { proposedWidth in
+                        inspectorPanelWidth = Double(min(440, max(250, proposedWidth)))
+                    }
+                    sidePanel()
+                        .frame(width: panelWidth)
+                        .frame(maxHeight: .infinity)
+                }
+                .frame(maxHeight: .infinity)
+
+                WorkspaceResizeHandle(axis: .vertical, initialValue: timelineHeight) { proposedHeight in
+                    timelinePanelHeight = Double(min(max(220, proposedHeight), geometry.size.height * 0.68))
+                }
+                TimelinePanel(store: store, focus: focus)
+                    .frame(height: timelineHeight)
+
+                Divider()
+                statusBar.frame(height: 25)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var audioMixerPanel: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Mixer")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Audio tracks")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                AudioMeterView(reading: store.audioMeterReading)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+
+            Divider()
+
+            ScrollView {
+                VStack(spacing: 4) {
+                    ForEach(store.project.tracks.filter { $0.kind == .audio }) { track in
+                        HStack(spacing: 8) {
+                            Image(systemName: "waveform")
+                                .foregroundStyle(track.isMuted ? .secondary : Color.accentColor)
+                                .frame(width: 18)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(track.name)
+                                    .font(.system(size: 11, weight: .medium))
+                                Text("\(store.project.clips.filter { $0.trackID == track.id }.count) clips")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                            }
+                            Spacer(minLength: 4)
+                            Button {
+                                store.toggleTrackMuted(track.id)
+                            } label: {
+                                Image(systemName: track.isMuted ? "speaker.slash.fill" : "speaker.wave.2")
+                                    .frame(width: 25, height: 24)
+                            }
+                            .buttonStyle(.borderless)
+                            .help(track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)")
+                            .accessibilityLabel(track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)")
+                        }
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 5)
+                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
+                    }
+
+                    if store.project.tracks.allSatisfy({ $0.kind != .audio }) {
+                        ContentUnavailableView("No Audio Tracks", systemImage: "waveform", description: Text("Add a source with audio to create an audio track."))
+                            .frame(minHeight: 150)
+                    }
+                }
+                .padding(9)
+            }
+            .frame(maxHeight: 210)
+
+            Divider()
+            InspectorPanel(store: store)
+                .frame(maxHeight: .infinity)
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.25))
+    }
+
+    private var mediaMetadataPanel: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Metadata")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Image(systemName: "info.circle")
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 11)
+            Divider()
+
+            if let asset = store.selectedAsset {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(asset.name).font(.system(size: 12, weight: .semibold)).lineLimit(3)
+                            Text(asset.width > 0 ? "Video" : "Audio")
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        Divider()
+                        metadataValue("Duration", formatTime(asset.duration.seconds))
+                        if asset.width > 0, asset.height > 0 {
+                            metadataValue("Frame size", "\(asset.width) × \(asset.height)")
+                        }
+                        if asset.nominalFrameRate > 0 {
+                            metadataValue("Frame rate", "\(asset.nominalFrameRate.formatted(.number.precision(.fractionLength(0...3)))) fps")
+                        }
+                        if let fileSize = asset.fileSize {
+                            metadataValue("File size", ByteCountFormatter.string(fromByteCount: fileSize, countStyle: .file))
+                        }
+                        metadataValue("Source", asset.path)
+
+                        if !FileManager.default.fileExists(atPath: asset.path) {
+                            Label("Source file is missing", systemImage: "exclamationmark.triangle.fill")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.orange)
+                        }
+
+                        Button {
+                            relinkPreviewMedia(asset)
+                        } label: {
+                            Label(FileManager.default.fileExists(atPath: asset.path) ? "Replace Source…" : "Relink Source…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(store.isBusy)
+
+                        Button {
+                            NSWorkspace.shared.activateFileViewerSelecting([asset.url])
+                        } label: {
+                            Label("Reveal in Finder", systemImage: "folder")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderless)
+                        .controlSize(.small)
+                        .disabled(!FileManager.default.fileExists(atPath: asset.path))
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+                }
+            } else {
+                ContentUnavailableView("Select a Clip", systemImage: "film", description: Text("Choose a media item to inspect its details."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.32))
+        .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
+    }
+
+    private func metadataValue(_ title: String, _ value: String) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title.uppercased())
+                .font(.system(size: 8, weight: .semibold))
+                .tracking(0.6)
+                .foregroundStyle(.tertiary)
+            Text(value)
+                .font(.system(size: 10, design: title == "Source" ? .monospaced : .default))
+                .foregroundStyle(.secondary)
+                .textSelection(.enabled)
+                .lineLimit(title == "Source" ? 4 : 2)
+                .truncationMode(.middle)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var deliverWorkspace: some View {
+        GeometryReader { geometry in
+            let divider: CGFloat = 8
+            let detailsWidth = min(440, max(320, CGFloat(inspectorPanelWidth)))
+
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        workspaceHeading("Deliver", subtitle: "Review the current export profile and render", symbol: "square.and.arrow.up")
+                        viewerWorkspace(dividerWidth: divider)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: detailsWidth) { proposedWidth in
+                        inspectorPanelWidth = Double(min(440, max(280, proposedWidth)))
+                    }
+                    deliverySummaryPanel
+                        .frame(width: detailsWidth)
+                }
+                .frame(maxHeight: .infinity)
+                Divider()
+                statusBar.frame(height: 25)
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+    }
+
+    private var deliverySummaryPanel: some View {
+        let videoAsset = store.project.tracks
+            .filter { $0.kind == .video }
+            .compactMap { track in store.project.clips.first(where: { $0.trackID == track.id }) }
+            .compactMap { clip in store.project.mediaAssets.first(where: { $0.id == clip.assetID }) }
+            .first
+        let duration = Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond
+
+        return VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Export")
+                    .font(.system(size: 13, weight: .semibold))
+                Spacer()
+                Image(systemName: "square.and.arrow.up")
+                    .foregroundStyle(Color.accentColor)
+            }
+            .padding(.horizontal, 13)
+            .padding(.vertical, 11)
+            Divider()
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: 14) {
+                    Text(store.project.name)
+                        .font(.system(size: 16, weight: .semibold))
+                        .lineLimit(2)
+
+                    VStack(spacing: 0) {
+                        deliveryValue("Format", "QuickTime Movie (.mov)")
+                        deliveryValue("Quality", "Highest Quality")
+                        deliveryValue("Frame rate", "\(store.project.frameRate.framesPerSecond.formatted(.number.precision(.fractionLength(0...3)))) fps")
+                        deliveryValue("Duration", formatTime(duration))
+                        if let videoAsset, videoAsset.width > 0, videoAsset.height > 0 {
+                            deliveryValue("Picture size", "\(videoAsset.width) × \(videoAsset.height)")
+                        }
+                    }
+                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+
+                    VStack(alignment: .leading, spacing: 7) {
+                        Text("DELIVERABLES")
+                            .font(.system(size: 9, weight: .semibold))
+                            .tracking(0.7)
+                            .foregroundStyle(.secondary)
+                        Label("Timeline picture and mixed audio", systemImage: "film")
+                        if store.project.captions.isEmpty {
+                            Label("No caption cues", systemImage: "captions.bubble")
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Label("Captions burned into movie", systemImage: "captions.bubble")
+                            Label("Companion SRT subtitle file", systemImage: "doc.text")
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.system(size: 10))
+
+                    if store.isBusy {
+                        Label("\(store.status)", systemImage: "hourglass")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(13)
+            }
+
+            Divider()
+            Button {
+                showsExportSettings = true
+            } label: {
+                Label("Export Video…", systemImage: "square.and.arrow.up")
+                    .frame(maxWidth: .infinity)
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.regular)
+            .keyboardShortcut("e", modifiers: [.command, .shift])
+            .disabled(store.isBusy || store.project.clips.isEmpty)
+            .padding(12)
+        }
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.34))
+        .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
+    }
+
+    private func deliveryValue(_ title: String, _ value: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Text(title)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            Text(value)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .multilineTextAlignment(.trailing)
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 7)
+        .overlay(alignment: .bottom) { Divider() }
+    }
+
+    private func workspaceHeading(_ title: String, subtitle: String, symbol: String) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 20)
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+            Text("·")
+                .foregroundStyle(.tertiary)
+            Text(subtitle)
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 12)
+        .frame(height: 34)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.42))
+        .overlay(alignment: .bottom) { Divider() }
     }
 
     private var upperWorkspace: some View {
@@ -1395,6 +1924,7 @@ private struct TimelineToolbar: View {
 
 private struct TimelinePanel: View {
     @Bindable var store: EditorStore
+    var focus: TimelineDisplayFocus = .all
     @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
     @AppStorage("Framewise.Timeline.snappingEnabled") private var snappingEnabled = true
     @State private var trackFrames: [UUID: CGRect] = [:]
@@ -1407,10 +1937,17 @@ private struct TimelinePanel: View {
     private var timelineWidth: Double { max(600, (durationSeconds + 10) * pixelsPerSecond) }
     private var orderedTracks: [TimelineTrack] {
         let video = store.project.tracks.filter { $0.kind == .video }.reversed()
-        let titles = store.project.tracks.filter { $0.kind == .titles }
-        let audio = store.project.tracks.filter { $0.kind == .audio }
-        let captions = store.project.tracks.filter { $0.kind == .captions }
-        return Array(video) + titles + audio + captions
+        switch focus {
+        case .all:
+            let titles = store.project.tracks.filter { $0.kind == .titles }
+            let audio = store.project.tracks.filter { $0.kind == .audio }
+            let captions = store.project.tracks.filter { $0.kind == .captions }
+            return Array(video) + titles + audio + captions
+        case .picture:
+            return Array(video) + store.project.tracks.filter { $0.kind == .titles }
+        case .audio:
+            return store.project.tracks.filter { $0.kind == .audio }
+        }
     }
 
     var body: some View {
@@ -1956,23 +2493,33 @@ private struct ClipBlock: View {
                 .opacity(0.72)
                 RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.24))
             }
-            VStack(alignment: .leading, spacing: 3) {
-                Text(asset?.name ?? "Missing media").lineLimit(1)
-                if !visibleWaveform.isEmpty {
-                    WaveformBars(peaks: visibleWaveform)
-                        .frame(height: 16)
-                        .opacity(0.8)
-                } else {
-                    Text("\(formatTime(Double(clip.durationFrames) / frameRate))")
-                        .font(.system(size: 9, design: .monospaced))
-                        .foregroundStyle(.white.opacity(0.66))
+            if width >= 88 {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(asset?.name ?? "Missing media")
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    if !visibleWaveform.isEmpty {
+                        WaveformBars(peaks: visibleWaveform)
+                            .frame(height: 16)
+                            .opacity(0.8)
+                    } else {
+                        Text(formatTime(Double(clip.durationFrames) / frameRate))
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.white.opacity(0.66))
+                    }
                 }
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .allowsHitTesting(false)
+            } else if !visibleWaveform.isEmpty && width >= 30 {
+                WaveformBars(peaks: visibleWaveform)
+                    .frame(height: 16)
+                    .padding(.horizontal, 4)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
+                    .allowsHitTesting(false)
             }
-            .font(.system(size: 10, weight: .medium))
-            .foregroundStyle(.white)
-            .padding(.horizontal, 8)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-            .allowsHitTesting(false)
             HStack(spacing: 0) {
                 Rectangle().fill(.white.opacity(0.28)).frame(width: trimHandleWidth)
                     .contentShape(Rectangle())

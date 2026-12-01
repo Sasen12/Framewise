@@ -16,6 +16,7 @@ struct FramewiseApp: App {
     @AppStorage("Framewise.Workspace.inspectorVisible") private var showInspector = true
     @AppStorage("Framewise.Workspace.assistantVisible") private var showAssistant = false
     @AppStorage("Framewise.Workspace.viewerLayout") private var viewerLayout = "program"
+    @AppStorage("Framewise.Workspace.page") private var workspacePage = EditorWorkspacePage.edit.rawValue
 
     var body: some Scene {
         WindowGroup {
@@ -98,6 +99,19 @@ struct FramewiseApp: App {
                     .disabled(store.isBusy || store.project.clips.isEmpty)
             }
             CommandMenu("Workspace") {
+                Button("Media Workspace") { workspacePage = EditorWorkspacePage.media.rawValue }
+                    .keyboardShortcut("1", modifiers: [.command, .shift])
+                Button("Cut Workspace") { workspacePage = EditorWorkspacePage.cut.rawValue }
+                    .keyboardShortcut("2", modifiers: [.command, .shift])
+                Button("Edit Workspace") { workspacePage = EditorWorkspacePage.edit.rawValue }
+                    .keyboardShortcut("3", modifiers: [.command, .shift])
+                Button("Color Workspace") { workspacePage = EditorWorkspacePage.color.rawValue }
+                    .keyboardShortcut("4", modifiers: [.command, .shift])
+                Button("Audio Workspace") { workspacePage = EditorWorkspacePage.audio.rawValue }
+                    .keyboardShortcut("5", modifiers: [.command, .shift])
+                Button("Deliver Workspace") { workspacePage = EditorWorkspacePage.deliver.rawValue }
+                    .keyboardShortcut("6", modifiers: [.command, .shift])
+                Divider()
                 Toggle("Media Browser", isOn: $showMediaBrowser)
                     .keyboardShortcut("1", modifiers: [.command, .option])
                 Toggle("Inspector", isOn: $showInspector)

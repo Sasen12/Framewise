@@ -3,6 +3,14 @@
 Status: ACTIVE
 
 ## Active handoff — Resolve-led native UI overhaul — 2 December 2026
+
+### Latest milestone — six editing workspaces, 2 December 2026
+- Inspected Resolve's Project Manager and Media, Cut, Edit, Fusion, Color, Fairlight, and Deliver pages. Framewise now has separate Media, Cut, Edit, Color, Audio, and Deliver compositions, persistent bottom navigation, `⌘⇧1…6` shortcuts, and workspace-specific timeline focus.
+- Verified live against the populated Workroo review copy: browser/source/metadata, compare viewers, full multitrack Edit, existing Color Inspector, Audio mixer/waveforms/meters, and supported Deliver action. No project edit/save/export or AI request was made.
+- Fusion nodes, grading scopes, and audio processors were not represented because Framewise does not implement them. Existing project model, preview/export, media services, Inspector, and timeline operations are reused.
+- Arm64 Debug build succeeded. Full suite: 173/174 passed; the one remaining editorial-agent test failed because its test agent returned without a compiled rough cut. Two caption-migration temp-directory fixtures were fixed. `git diff --check` passed.
+- Sources: `Sources/FramewiseApp/EditorWorkspace.swift`, `WorkspacePanelSelection.swift`, `FramewiseApp.swift`; preview cancellation/timeout in `EditorStore.swift`; fixtures in `Tests/FramewiseCoreTests/TimelineTests.swift`.
+- Next: verify compact clip-label layout after relaunch, continue Library/New Project/setup/preferences/AI Mentor interior work, and push each major milestone. Dock icon and launch banner remain deferred until the app interiors are accepted.
 - Goal: redesign the screens and interactions people use inside Framewise first: project library, new-project flow, setup, editing workspace, contextual Inspector, timeline, mentor and export. Use Resolve's professional density while retaining Framewise's own identity and the existing editing engine/project format.
 - Product direction: Framewise is a professional local-first editor with a conversational editing mentor. Manual editing remains central; the mentor gives read-only advice by default, and Edit mode makes reviewable proposals. Fully autonomous editing stays optional/experimental rather than the main product promise.
 - Branding order is explicit: no Framewise logo inside any app screen. Finish and accept the interactive screens first; create the app mark for the Dock next, then the branded launch banner.

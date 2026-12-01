@@ -114,6 +114,8 @@ final class EditorStore {
     @ObservationIgnored private var undoHistory: [ProjectDocument] = []
     @ObservationIgnored private var redoHistory: [ProjectDocument] = []
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var programLoadingTask: Task<Void, Never>?
+    @ObservationIgnored private var programPreviewRequestToken: UUID?
     @ObservationIgnored private var videoAdjustmentPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var videoAdjustmentUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var videoAdjustmentClipID: UUID?
@@ -2656,6 +2658,9 @@ final class EditorStore {
 
     private func showProjectLibrary() {
         recoveryTask?.cancel()
+        previewTask?.cancel()
+        programLoadingTask?.cancel()
+        programPreviewRequestToken = nil
         sourcePlayer.pause()
         programPlayer.pause()
         isInWorkspace = false
@@ -2747,9 +2752,14 @@ final class EditorStore {
 
     private func rebuildProgramPreview() {
         previewTask?.cancel()
+        programLoadingTask?.cancel()
+        programLoadingTask = nil
         programItemStatusObservation = nil
         programItemToken = nil
+        let requestToken = UUID()
+        programPreviewRequestToken = requestToken
         guard !project.clips.isEmpty else {
+            programPreviewRequestToken = nil
             programPlayer.pause()
             programPlayer.replaceCurrentItem(with: nil)
             programItemStatusObservation = nil
@@ -2761,11 +2771,19 @@ final class EditorStore {
             return
         }
         programPreviewStatus = "Building preview"
+        programLoadingTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self,
+                  self.programPreviewRequestToken == requestToken,
+                  ["Building preview", "Preparing", "Preparing player"].contains(self.programPreviewStatus) else { return }
+            self.programPreviewStatus = "Taking longer than expected"
+            self.status = "Program preview is taking longer than expected"
+        }
         previewTask = Task { [weak self] in
             guard let self else { return }
             do {
                 let composition = try await VideoExporter.makePreviewComposition(project, includeAudioMeter: true)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, programPreviewRequestToken == requestToken else { return }
                 let item = AVPlayerItem(asset: composition.asset)
                 item.videoComposition = composition.videoComposition
                 item.audioMix = composition.audioMix
@@ -2778,10 +2796,14 @@ final class EditorStore {
                         guard let self, programItemToken == token else { return }
                         switch itemStatus {
                         case AVPlayerItem.Status.readyToPlay.rawValue:
+                            programLoadingTask?.cancel()
+                            programLoadingTask = nil
                             programPreviewStatus = "Ready"
                             seekProgram(to: playheadFrame)
                             prepareSourceAndWaveforms()
                         case AVPlayerItem.Status.failed.rawValue:
+                            programLoadingTask?.cancel()
+                            programLoadingTask = nil
                             programPreviewStatus = "Unavailable: \(errorDescription ?? "Preview failed")"
                             prepareSourceAndWaveforms()
                         default:
@@ -2795,7 +2817,9 @@ final class EditorStore {
                 previewAudioMeter = composition.audioMeterState
                 audioMeterReading = .silence
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled, programPreviewRequestToken == requestToken else { return }
+                programLoadingTask?.cancel()
+                programLoadingTask = nil
                 programPlayer.replaceCurrentItem(with: nil)
                 previewAudioMeter = nil
                 audioMeterReading = .silence
