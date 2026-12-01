@@ -21,6 +21,7 @@ struct EditorWorkspace: View {
     @AppStorage("Framewise.Workspace.showInspector") private var legacyShowInspector = true
     @AppStorage("Framewise.Workspace.showAssistant") private var legacyShowAssistant = false
     @State private var creativeAssistantSession = CreativeAssistantSession()
+    @State private var showsExportSettings = false
 
     private var viewerLayout: ViewerLayoutMode {
         ViewerLayoutMode(rawValue: viewerLayoutRawValue) ?? .program
@@ -70,8 +71,8 @@ struct EditorWorkspace: View {
                 ? "FCPXML Export Complete"
                 : (store.recoveryCandidate == nil ? "Framewise" : "Recover previous session?"),
             isPresented: Binding(
-                get: {
-                    store.fcpxmlExportReport != nil || store.errorMessage != nil
+                    get: {
+                    store.fcpxmlExportReport != nil || (store.errorMessage != nil && !showsExportSettings)
                         || (store.recoveryCandidate != nil && !recoveryPromptDismissed)
                 },
                 set: {
@@ -109,6 +110,9 @@ struct EditorWorkspace: View {
         } message: {
             Text("Discarding removes these unsaved changes and their recovery checkpoint.")
         }
+        .sheet(isPresented: $showsExportSettings) {
+            ExportSettingsSheet(store: store)
+        }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
                 Toggle(isOn: $showMediaBrowser) {
@@ -145,7 +149,7 @@ struct EditorWorkspace: View {
                 .keyboardShortcut("s", modifiers: .command)
                 .help("Save project")
 
-                Button { exportVideo() } label: {
+                Button { showsExportSettings = true } label: {
                     Label("Export", systemImage: "square.and.arrow.up")
                 }
                 .disabled(store.isBusy || store.project.clips.isEmpty)
@@ -458,14 +462,6 @@ struct EditorWorkspace: View {
         panel.nameFieldStringValue = "\(store.project.name).frameproj"
         panel.allowedContentTypes = [.framewiseProject]
         if panel.runModal() == .OK, let url = panel.url { store.saveProject(to: url) }
-    }
-
-    private func exportVideo() {
-        let panel = NSSavePanel()
-        panel.title = "Export Video"
-        panel.nameFieldStringValue = "\(store.project.name).mov"
-        panel.allowedContentTypes = [.quickTimeMovie]
-        if panel.runModal() == .OK, let url = panel.url { Task { await store.export(to: url) } }
     }
 
     private var sourceMonitor: some View {

@@ -51,6 +51,7 @@
 		DE720D875FAF3C8AAA12714D /* OnDeviceSpeechTranscription.swift in Sources */ = {isa = PBXBuildFile; fileRef = D26C6BDF860775557C37A6E8 /* OnDeviceSpeechTranscription.swift */; };
 		DF97B0BFCCF35C14043EF6B3 /* FCPXMLExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = FF4C0640EAED558D4B964E9A /* FCPXMLExporter.swift */; };
 		E68B36810D21C975FA9046F7 /* EditorWorkspace.swift in Sources */ = {isa = PBXBuildFile; fileRef = F3A5EFC524FA979191DD46BC /* EditorWorkspace.swift */; };
+		E71C1B8A67014F42A0B7D6C9 /* ExportSettingsSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = E71C1B8A67014F42A0B7D6CA /* ExportSettingsSheet.swift */; };
 		EDF1F96F7D958E583BC08D6F /* ProjectMediaVisionAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = B88D62553779E650E886A1DD /* ProjectMediaVisionAnalysis.swift */; };
 		EF07A6AC263418FD2B04CED6 /* ProjectEditorialAgentTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3EE338D4D09D5CCAA59C43FF /* ProjectEditorialAgentTests.swift */; };
 		FE5BEC1DE5C0FEB498671D04 /* LocalAISetup.swift in Sources */ = {isa = PBXBuildFile; fileRef = E8105FBBC64FC0A7ACA1AE1D /* LocalAISetup.swift */; };
@@ -142,6 +143,7 @@
 		F02CF4A21F7CDBD7835C3386 /* SRTParser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SRTParser.swift; sourceTree = "<group>"; };
 		F0DC5DE3578795D7FD2142A7 /* TimelineThumbnailRepository.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineThumbnailRepository.swift; sourceTree = "<group>"; };
 		F3A5EFC524FA979191DD46BC /* EditorWorkspace.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = EditorWorkspace.swift; sourceTree = "<group>"; };
+		E71C1B8A67014F42A0B7D6CA /* ExportSettingsSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ExportSettingsSheet.swift; sourceTree = "<group>"; };
 		F58B05B3D2D30378346FF419 /* TimelineTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TimelineTests.swift; sourceTree = "<group>"; };
 		FC6398E8F0068C0BAE64A8B9 /* ProjectEditorialPlanning.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProjectEditorialPlanning.swift; sourceTree = "<group>"; };
 		FF4C0640EAED558D4B964E9A /* FCPXMLExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FCPXMLExporter.swift; sourceTree = "<group>"; };
@@ -220,6 +222,7 @@
 			children = (
 				4CFE37FA382C0B252F3C01D2 /* EditorStore.swift */,
 				F3A5EFC524FA979191DD46BC /* EditorWorkspace.swift */,
+				E71C1B8A67014F42A0B7D6CA /* ExportSettingsSheet.swift */,
 				E0062D7121153C0C8A561F50 /* FirstRunSetupView.swift */,
 				5537482B6D206E68A737558A /* FramewiseApp.swift */,
 				CF1092AD10277223EF9C9D75 /* FramewiseProjectType.swift */,
@@ -411,6 +414,7 @@
 			files = (
 				7E08C1512126DDA8E53743E6 /* EditorStore.swift in Sources */,
 				E68B36810D21C975FA9046F7 /* EditorWorkspace.swift in Sources */,
+				E71C1B8A67014F42A0B7D6C9 /* ExportSettingsSheet.swift in Sources */,
 				B9AD0DEFD50A0AD6E4F57428 /* FirstRunSetupView.swift in Sources */,
 				B24CEA8D2E97879BDA3C9DA4 /* FramewiseApp.swift in Sources */,
 				6EC7B3AB3347318F42C7DFF4 /* FramewiseProjectType.swift in Sources */,
