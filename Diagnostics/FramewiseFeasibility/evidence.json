@@ -1,0 +1,364 @@
+{
+  "cachedTranscriptSources" : 12,
+  "creativeBrief" : "Create a concise documentary profile about the future of local workshops. Open with the brake-pad misunderstanding and the customer's reaction, preserving that this is the mechanic's account of how he felt; do not imply a verified repair detail. Explain the motivation to build trust, show how progress messages and photographs help customers understand work, and close on trust and the value of a good mechanic. Preserve complete spoken thoughts, avoid invented dialogue, and prioritize coherent storytelling over runtime. Use contextual or illustrative workshop footage only where it supports the edit without implying it depicts the specific brake-pad incident.",
+  "durationObjective" : "Prioritize quality over exact runtime; the supplied passages support only a short diagnostic cut.",
+  "footage" : [
+    {
+      "automaticDescription" : "A short local footage excerpt whose midpoint sample is classified as consumer_electronics, machine, computer, computer_monitor, document. These visual categories describe the sampled frame, not every action in the excerpt.",
+      "automaticLabels" : [
+        {
+          "confidence" : 0.59677970409393311,
+          "label" : "consumer_electronics"
+        },
+        {
+          "confidence" : 0.59677970409393311,
+          "label" : "machine"
+        },
+        {
+          "confidence" : 0.59669947624206543,
+          "label" : "computer"
+        },
+        {
+          "confidence" : 0.5966796875,
+          "label" : "computer_monitor"
+        },
+        {
+          "confidence" : 0.26757872104644775,
+          "label" : "document"
+        },
+        {
+          "confidence" : 0.267578125,
+          "label" : "screenshot"
+        },
+        {
+          "confidence" : 0.093994140625,
+          "label" : "television"
+        },
+        {
+          "confidence" : 0.06494140625,
+          "label" : "computer_keyboard"
+        }
+      ],
+      "availableSeconds" : 3.2000000000000002,
+      "id" : "S008",
+      "source" : "C0037.MP4",
+      "sourceStartSeconds" : 18.640000000000001
+    },
+    {
+      "automaticDescription" : "A short local footage excerpt whose midpoint sample is classified as structure, wood_processed, machine, consumer_electronics, computer. These visual categories describe the sampled frame, not every action in the excerpt.",
+      "automaticLabels" : [
+        {
+          "confidence" : 0.87701773643493652,
+          "label" : "structure"
+        },
+        {
+          "confidence" : 0.876953125,
+          "label" : "wood_processed"
+        },
+        {
+          "confidence" : 0.69142353534698486,
+          "label" : "machine"
+        },
+        {
+          "confidence" : 0.68935734033584595,
+          "label" : "consumer_electronics"
+        },
+        {
+          "confidence" : 0.68910485506057739,
+          "label" : "computer"
+        },
+        {
+          "confidence" : 0.65673828125,
+          "label" : "computer_keyboard"
+        },
+        {
+          "confidence" : 0.62695378065109253,
+          "label" : "people"
+        },
+        {
+          "confidence" : 0.626953125,
+          "label" : "adult"
+        }
+      ],
+      "availableSeconds" : 3.2000000000000002,
+      "id" : "S021",
+      "source" : "C0041.MP4",
+      "sourceStartSeconds" : 140.80000000000001
+    }
+  ],
+  "manuallyInspectedFrameObservations" : [
+    {
+      "basis" : "Direct inspection of one representative rendered still; not a full-clip review.",
+      "description" : "Tight view of a desktop monitor showing a browser or web application page. The interface text is too blurred to read. No vehicle repair is visible in this still.",
+      "segmentID" : "S008",
+      "sourceName" : "C0037.MP4"
+    },
+    {
+      "basis" : "Direct inspection of one representative rendered still; not a full-clip review.",
+      "description" : "Over-the-shoulder view of a seated person looking at a smartphone at a desk, with a keyboard, calculator and two monitors. Screen contents are not legible. No brake-pad repair is visible in this still.",
+      "segmentID" : "S021",
+      "sourceName" : "C0041.MP4"
+    }
+  ],
+  "neighboringTranscriptContext" : [
+    {
+      "availableSeconds" : 6.4400000000000004,
+      "id" : "B007",
+      "minimumWordConfidence" : 0.068000000000000005,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 77.840000000000003,
+      "sourceStartSeconds" : 71.400000000000006,
+      "text" : "So, actually, finally, he did a great job in sort of the workshop is a bit busy, so that's why he makes you the noises.",
+      "transcriptConfidence" : 0.71674603174603169
+    },
+    {
+      "availableSeconds" : 9.6400000000000006,
+      "id" : "B009",
+      "minimumWordConfidence" : 0.182,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 102.59999999999999,
+      "sourceStartSeconds" : 92.959999999999994,
+      "text" : "So infinite. I had to mention the name once again that they have created this opportunity for us to be transparent and to be outstanding among all the other workshops.",
+      "transcriptConfidence" : 0.87427499999999991
+    },
+    {
+      "availableSeconds" : 0.44,
+      "id" : "B011",
+      "minimumWordConfidence" : 0.502,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 111.68000000000001,
+      "sourceStartSeconds" : 111.23999999999999,
+      "text" : "Right?",
+      "transcriptConfidence" : 0.502
+    },
+    {
+      "availableSeconds" : 13.199999999999999,
+      "id" : "B014",
+      "minimumWordConfidence" : 0.095000000000000001,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 131.12,
+      "sourceStartSeconds" : 117.92,
+      "text" : "So yeah, because when someone  say that your wife comes in, even though I show it to her on the phone or on the computer, saying that this is what's the problem with it, they can understand that it's low on the brain.",
+      "transcriptConfidence" : 0.85972619047619048
+    },
+    {
+      "availableSeconds" : 5.5999999999999996,
+      "id" : "B016",
+      "minimumWordConfidence" : 0.19500000000000001,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 147.80000000000001,
+      "sourceStartSeconds" : 142.19999999999999,
+      "text" : "Better here. Yeah, I remember when you made me very early years, 10 years ago, when we actually had this conversation.",
+      "transcriptConfidence" : 0.66819642857142858
+    },
+    {
+      "availableSeconds" : 7.1200000000000001,
+      "id" : "B034",
+      "minimumWordConfidence" : 0.436,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 289.56,
+      "sourceStartSeconds" : 282.44,
+      "text" : "There's basically the examples of that people are quite interested in know what's going on in their car, right?",
+      "transcriptConfidence" : 0.80649206349206348
+    },
+    {
+      "availableSeconds" : 13.56,
+      "id" : "B035",
+      "minimumWordConfidence" : 0.085999999999999993,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 303.31999999999999,
+      "sourceStartSeconds" : 289.75999999999999,
+      "text" : "Yeah, if you, what made me think that I need to do software like this, I told you, because one person brought a vehicle in, Once the vehicle was brought in here, I told them that they need the brake test, then they will actually read this.",
+      "transcriptConfidence" : 0.7307420634920635
+    },
+    {
+      "availableSeconds" : 8.7599999999999998,
+      "id" : "B036",
+      "minimumWordConfidence" : 0.001,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 312.12,
+      "sourceStartSeconds" : 303.36000000000001,
+      "text" : "So replacing the brake pad, as soon as I ran her, and when I said that the brake pad is going to be replaced, she was furious about it, saying that the previous person has replaced it.",
+      "transcriptConfidence" : 0.74886722222222224
+    },
+    {
+      "availableSeconds" : 7.6799999999999997,
+      "id" : "B037",
+      "minimumWordConfidence" : 0.18099999999999999,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 320.12,
+      "sourceStartSeconds" : 312.44,
+      "text" : "If I felt like, I'm like a thief. That how they're spoken. I feel bad about it. So let's talk, I'm not touching your vehicle.",
+      "transcriptConfidence" : 0.78387142857142855
+    },
+    {
+      "availableSeconds" : 7,
+      "id" : "B041",
+      "minimumWordConfidence" : 0.14999999999999999,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 340.92000000000002,
+      "sourceStartSeconds" : 333.92000000000002,
+      "text" : "So it took us a while. We had to wait until she comes down here. And at the same time, I had to wait until she comes and inspect the vehicle.",
+      "transcriptConfidence" : 0.84279166666666661
+    },
+    {
+      "availableSeconds" : 9.9600000000000009,
+      "id" : "B043",
+      "minimumWordConfidence" : 0.55100000000000005,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 361.16000000000003,
+      "sourceStartSeconds" : 351.19999999999999,
+      "text" : "And at the same time, when they have chased the one who has started recommending me saying that they don't, you know, it's, you know, I know what has been done previously and now I  know what's getting done.",
+      "transcriptConfidence" : 0.90045337301587303
+    },
+    {
+      "availableSeconds" : 8.2799999999999994,
+      "id" : "B044",
+      "minimumWordConfidence" : 0.13400000000000001,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : true,
+      "sourceEndSeconds" : 369.48000000000002,
+      "sourceStartSeconds" : 361.19999999999999,
+      "text" : "And then at the same time, even though, say that they say that they moved from where we are to another, say, or something.",
+      "transcriptConfidence" : 0.6039107142857143
+    },
+    {
+      "availableSeconds" : 7.7199999999999998,
+      "id" : "B046",
+      "minimumWordConfidence" : 0.043999999999999997,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 394.19999999999999,
+      "sourceStartSeconds" : 386.48000000000002,
+      "text" : "So they can always click on the link and see, okay, so the last time when I had the car service that had on Monday, it was at 20,000, 30,000 bother the number of kids.",
+      "transcriptConfidence" : 0.78672380952380949
+    },
+    {
+      "availableSeconds" : 7.7599999999999998,
+      "id" : "B055",
+      "minimumWordConfidence" : 0.042999999999999997,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : true,
+      "sourceEndSeconds" : 491.36000000000001,
+      "sourceStartSeconds" : 483.60000000000002,
+      "text" : "And then obviously with the help of infinite in the CEO of Charik. So I think that we can take it to the next level.",
+      "transcriptConfidence" : 0.82786785714285716
+    },
+    {
+      "availableSeconds" : 17.84,
+      "id" : "B057",
+      "minimumWordConfidence" : 0.17000000000000001,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 525.44000000000005,
+      "sourceStartSeconds" : 507.60000000000002,
+      "text" : "So it's a built pieces, we don't transfer it, right? And as an extent, I think for high tech as well as for the future, I think we'll be running thisly. So any time if you guys and I try to innovate with you and try to get the best experience.",
+      "transcriptConfidence" : 0.735720634920635
+    }
+  ],
+  "passages" : [
+    {
+      "availableSeconds" : 13.119999999999999,
+      "id" : "B008",
+      "minimumWordConfidence" : 0.20899999999999999,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 92.640000000000001,
+      "sourceStartSeconds" : 79.519999999999996,
+      "text" : "Yeah, so now it has become easy, baby. As soon as we start on the job, the customer receives a text message saying that the job has been started and then it gives you an option of looking into the progress on a live platform.",
+      "transcriptConfidence" : 0.87465879629629628
+    },
+    {
+      "availableSeconds" : 8.0800000000000001,
+      "id" : "B010",
+      "minimumWordConfidence" : 0.629,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 110.76000000000001,
+      "sourceStartSeconds" : 102.68000000000001,
+      "text" : "So we are not claiming on something which is not wrong on the car. We are always saying with valet photos just to say that this has to be done.",
+      "transcriptConfidence" : 0.93616666666666659
+    },
+    {
+      "availableSeconds" : 10.880000000000001,
+      "id" : "B015",
+      "minimumWordConfidence" : 0.40600000000000003,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 142.03999999999999,
+      "sourceStartSeconds" : 131.16,
+      "text" : "Yes, right? So that has given us a good transparency, which has created a lot more, you know, there's a lot of more customers in the interaction has become better.",
+      "transcriptConfidence" : 0.83160218253968266
+    },
+    {
+      "availableSeconds" : 13.56,
+      "id" : "B035",
+      "minimumWordConfidence" : 0.085999999999999993,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 303.31999999999999,
+      "sourceStartSeconds" : 289.75999999999999,
+      "text" : "Yeah, if you, what made me think that I need to do software like this, I told you, because one person brought a vehicle in, Once the vehicle was brought in here, I told them that they need the brake test, then they will actually read this.",
+      "transcriptConfidence" : 0.7307420634920635
+    },
+    {
+      "availableSeconds" : 8.7599999999999998,
+      "id" : "B036",
+      "minimumWordConfidence" : 0.001,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 312.12,
+      "sourceStartSeconds" : 303.36000000000001,
+      "text" : "So replacing the brake pad, as soon as I ran her, and when I said that the brake pad is going to be replaced, she was furious about it, saying that the previous person has replaced it.",
+      "transcriptConfidence" : 0.74886722222222224
+    },
+    {
+      "availableSeconds" : 8.9600000000000009,
+      "id" : "B042",
+      "minimumWordConfidence" : 0.219,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 350.95999999999998,
+      "sourceStartSeconds" : 342,
+      "text" : "The whole, so that's the whole reason why I thought, okay, you know, I need to build a, I need to come, come up with something that we can build the trust most since the reason that I spoke to you.",
+      "transcriptConfidence" : 0.88117142857142849
+    },
+    {
+      "availableSeconds" : 16.68,
+      "id" : "B045",
+      "minimumWordConfidence" : 0.049000000000000002,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 386.16000000000003,
+      "sourceStartSeconds" : 369.48000000000002,
+      "text" : "Yeah. So even though they go there, and if it's not coming, it's not going to come down here, they can go to another place and say, hey, look, this is the last time that we had the service because it becomes a service history as well because that link doesn't expire, right?",
+      "transcriptConfidence" : 0.73857242063492068
+    },
+    {
+      "availableSeconds" : 15.880000000000001,
+      "id" : "B056",
+      "minimumWordConfidence" : 0.11600000000000001,
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "sourceEndSeconds" : 507.36000000000001,
+      "sourceStartSeconds" : 491.48000000000002,
+      "text" : "Yeah, absolutely. So I think like the thing is like, you know, this business is pretty much built on trust, right? And transparency, it should be trust, you know, it's like the people say that you have a good doctor, you have to have a good lawyer, you have a good accountant, I would say that you need to have a good mechanic in your life as well, right?",
+      "transcriptConfidence" : 0.78476857864357863
+    }
+  ],
+  "sourceProject" : "Workroo Raw Import Review AI Edit",
+  "transcribedSources" : 0,
+  "transcriptSource" : "Cached Apple Speech on-device transcript; not manually verified against source audio.",
+  "visualAnalysisReused" : true
+}

@@ -1,0 +1,14 @@
+{
+  "model": "GPT-6 Luna diagnostic control",
+  "intent": "Build a short cause-to-response story: the mechanic's account of a customer's reaction, why it led him to focus on trust, and the ways customer visibility helps, ending on the value of a good mechanic.",
+  "summary": "The mechanic recounts a customer's reaction to a replacement recommendation as he experienced it, then connects the moment to his motivation to build trust. He describes customer progress updates, photographs and service history before closing on the value of a good mechanic. The account does not establish whether the underlying repair recommendation was correct.",
+  "orderedPassageIDs": ["B035", "B036", "B042", "B008", "B010", "B045", "B056"],
+  "cutaways": [
+    {
+      "segmentID": "S008",
+      "overPassageID": "B008",
+      "rationale": "Brief monitor/browser view under the live-platform passage. Screen text is unreadable; it suggests digital access, not a view of this customer's vehicle or repair."
+    }
+  ],
+  "openingTitleText": null
+}

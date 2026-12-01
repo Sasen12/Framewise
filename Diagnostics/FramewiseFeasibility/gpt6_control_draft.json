@@ -1,0 +1,75 @@
+{
+  "captions" : 45,
+  "compilerValidation" : "passed",
+  "cutaways" : [
+    {
+      "overPassageID" : "B008",
+      "rationale" : "Brief monitor\/browser view under the live-platform passage. Screen text is unreadable; it suggests digital access, not a view of this customer's vehicle or repair.",
+      "segmentID" : "S008"
+    }
+  ],
+  "durationSeconds" : 85.040000000000006,
+  "intent" : "Build a short cause-to-response story: the mechanic's account of a customer's reaction, why it led him to focus on trust, and the ways customer visibility helps, ending on the value of a good mechanic.",
+  "model" : "GPT-6 Luna diagnostic control",
+  "orderedPassageIDs" : [
+    "B035",
+    "B036",
+    "B042",
+    "B008",
+    "B010",
+    "B045",
+    "B056"
+  ],
+  "passages" : [
+    {
+      "availableSeconds" : 13.56,
+      "id" : "B035",
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "text" : "Yeah, if you, what made me think that I need to do software like this, I told you, because one person brought a vehicle in, Once the vehicle was brought in here, I told them that they need the brake test, then they will actually read this."
+    },
+    {
+      "availableSeconds" : 8.7599999999999998,
+      "id" : "B036",
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "text" : "So replacing the brake pad, as soon as I ran her, and when I said that the brake pad is going to be replaced, she was furious about it, saying that the previous person has replaced it."
+    },
+    {
+      "availableSeconds" : 8.9600000000000009,
+      "id" : "B042",
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "text" : "The whole, so that's the whole reason why I thought, okay, you know, I need to build a, I need to come, come up with something that we can build the trust most since the reason that I spoke to you."
+    },
+    {
+      "availableSeconds" : 13.119999999999999,
+      "id" : "B008",
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "text" : "Yeah, so now it has become easy, baby. As soon as we start on the job, the customer receives a text message saying that the job has been started and then it gives you an option of looking into the progress on a live platform."
+    },
+    {
+      "availableSeconds" : 8.0800000000000001,
+      "id" : "B010",
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "text" : "So we are not claiming on something which is not wrong on the car. We are always saying with valet photos just to say that this has to be done."
+    },
+    {
+      "availableSeconds" : 16.68,
+      "id" : "B045",
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "text" : "Yeah. So even though they go there, and if it's not coming, it's not going to come down here, they can go to another place and say, hey, look, this is the last time that we had the service because it becomes a service history as well because that link doesn't expire, right?"
+    },
+    {
+      "availableSeconds" : 15.880000000000001,
+      "id" : "B056",
+      "possibleIncompleteEnding" : false,
+      "possibleIncompleteOpening" : false,
+      "text" : "Yeah, absolutely. So I think like the thing is like, you know, this business is pretty much built on trust, right? And transparency, it should be trust, you know, it's like the people say that you have a good doctor, you have to have a good lawyer, you have a good accountant, I would say that you need to have a good mechanic in your life as well, right?"
+    }
+  ],
+  "summary" : "The mechanic recounts a customer's reaction to a replacement recommendation as he experienced it, then connects the moment to his motivation to build trust. He describes customer progress updates, photographs and service history before closing on the value of a good mechanic. The account does not establish whether the underlying repair recommendation was correct."
+}

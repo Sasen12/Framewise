@@ -1,0 +1,16 @@
+{
+  "model": "gemma4:12b-it-qat",
+  "intent": "Create a documentary profile about the future of local workshops, focusing on building customer trust through transparency.",
+  "summary": "The film begins with a mechanic's personal account of a tense interaction where a customer was furious about a brake pad replacement, leading him to feel like a 'thief' and highlighting the need for trust. He explains his motivation to build a software platform that provides transparency through progress messages and photos. The narrative concludes by emphasizing that a good mechanic is a vital pillar of trust in a person's life, much like a doctor or lawyer.",
+  "orderedPassageIDs": [
+    "B036",
+    "B042",
+    "B008",
+    "B010",
+    "B015",
+    "B045",
+    "B056"
+  ],
+  "cutaways": [],
+  "openingTitleText": null
+}
