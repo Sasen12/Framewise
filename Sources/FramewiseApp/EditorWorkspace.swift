@@ -1388,6 +1388,10 @@ private struct TimelinePanel: View {
                                                     toleranceFrames: Int64((7 / pixelsPerSecond * framesPerSecond).rounded())
                                                 )
                                             },
+                                            onDeleteClip: { clip in
+                                                store.selectClip(clip)
+                                                store.deleteSelectedClip()
+                                            },
                                             onDropAsset: { assetID, frame in
                                                 store.addMediaToTimeline(assetID: assetID, trackID: track.id, at: frame)
                                             },
@@ -1611,6 +1615,7 @@ private struct TimelineTrackRow: View {
     let onMoveTitle: (UUID, Int64, UUID?) -> Void
     let onResizeTitle: (UUID, EditorStore.ClipTrimEdge, Int64) -> Void
     let onMoveClip: (UUID, Int64, UUID) -> Void
+    let onDeleteClip: (TimelineClip) -> Void
     let onDropAsset: (UUID, Int64) -> Void
     let onDropClip: (UUID, Int64) -> Void
 
@@ -1642,6 +1647,8 @@ private struct TimelineTrackRow: View {
                     onBladeSplit: { frame in onBladeSplit(clip, frame) },
                     onTrim: { edge, delta in onTrim(clip.id, edge, delta) },
                     trackName: track.name,
+                    playheadFrame: playheadFrame,
+                    onDelete: { onDeleteClip(clip) },
                     onMove: { delta, location in
                         let destinationTrackID = trackFrames.first(where: { $0.value.contains(location) })?.key ?? track.id
                         onMoveClip(clip.id, delta, destinationTrackID)
@@ -1768,9 +1775,14 @@ private struct ClipBlock: View {
     let onBladeSplit: (Int64) -> Void
     let onTrim: (EditorStore.ClipTrimEdge, Int64) -> Void
     let trackName: String
+    let playheadFrame: Int64
+    let onDelete: () -> Void
     let onMove: (Int64, CGPoint) -> Void
 
     private var width: Double { max(25, Double(clip.durationFrames) * pixelsPerFrame) }
+    private var playheadIsInsideClip: Bool {
+        playheadFrame > clip.timelineStartFrame && playheadFrame < clip.timelineEndFrame
+    }
     // Keep short clips easy to move: fixed-size trim zones can consume most of
     // a clip at the default zoom and make an ordinary body drag look like a trim.
     private var trimHandleWidth: Double { min(7, max(3, width * 0.10)) }
@@ -1861,14 +1873,26 @@ private struct ClipBlock: View {
                 onSelect()
             }
         }
+        .contextMenu {
+            Button("Select Clip", action: onSelect)
+            Divider()
+            Button("Split at Playhead") { onBladeSplit(playheadFrame) }
+                .disabled(!playheadIsInsideClip)
+            Button("Trim End to Playhead") {
+                onTrim(.end, playheadFrame - clip.timelineEndFrame)
+            }
+            .disabled(!playheadIsInsideClip)
+            Divider()
+            Button("Delete Clip", role: .destructive, action: onDelete)
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(asset?.name ?? "Missing media") on \(trackName), starts at frame \(clip.timelineStartFrame), duration \(clip.durationFrames) frames")
         .accessibilityValue(selected ? "Selected" : "")
         .accessibilityHint(editingTool == .blade
             ? "Click inside the clip to split it at that frame."
-            : (editingTool == .trim ? "Drag the left or right half to trim that edge." : "Select the clip. Drag to move it; drag either edge to trim it."))
+            : (editingTool == .trim ? "Drag the left or right half to trim that edge." : "Select the clip. Drag to move it; drag either edge to trim it. Right-click for edit actions."))
         .accessibilityAddTraits(.isButton)
-        .help(editingTool == .blade ? "Click to split at this frame." : (editingTool == .trim ? "Drag left or right to trim." : "Drag to move. Drag either edge to trim."))
+        .help(editingTool == .blade ? "Click to split at this frame." : (editingTool == .trim ? "Drag left or right to trim." : "Drag to move. Drag either edge to trim. Right-click for edit actions."))
     }
 }
 
