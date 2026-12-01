@@ -1317,6 +1317,10 @@ struct CreativeAssistantPanel: View {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
 
+            contextEvidenceCard
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+
             Divider()
 
             ScrollViewReader { proxy in
@@ -1583,11 +1587,78 @@ struct CreativeAssistantPanel: View {
     }
 
     private var contextLabel: String {
-        if session.scope == .project {
-            let videos = store.project.mediaAssets.filter { $0.width > 0 && $0.height > 0 }.count
-            return "\(store.project.mediaAssets.count) sources · \(videos) video · \(store.project.captions.count) transcript cues"
-        }
+        if session.scope == .project { return "Whole project" }
         return store.selectedClip.map { clipName($0) } ?? "Select a timeline clip"
+    }
+
+    @ViewBuilder
+    private var contextEvidenceCard: some View {
+        if session.scope == .clip, let clip = store.selectedClip,
+           let asset = store.project.mediaAssets.first(where: { $0.id == clip.assetID }) {
+            HStack(spacing: 8) {
+                TimelineFilmstrip(
+                    asset: asset,
+                    sourceIn: clip.sourceIn.seconds,
+                    duration: Double(clip.durationFrames) / store.project.frameRate.framesPerSecond,
+                    width: 78
+                )
+                .frame(width: 78, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(asset.name)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                    let track = store.project.tracks.first(where: { $0.id == clip.trackID })?.name ?? "Timeline"
+                    let start = store.project.frameRate.time(forFrame: clip.timelineStartFrame).seconds
+                    let end = store.project.frameRate.time(forFrame: clip.timelineEndFrame).seconds
+                    Text("\(track) · \(formatTime(start))–\(formatTime(end))")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 2)
+                Button("Go") { store.selectClip(clip) }
+                    .controlSize(.small)
+                    .help("Select this clip and move the playhead to its start")
+                    .accessibilityLabel("Go to selected clip")
+            }
+            .padding(7)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
+            .accessibilityElement(children: .contain)
+        } else if session.scope == .clip {
+            Label("Select a timeline clip to show its footage and range here.", systemImage: "cursorarrow.click")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
+        } else {
+            let project = store.project
+            let videoCount = project.mediaAssets.filter { $0.width > 0 && $0.height > 0 }.count
+            let duration = Double(project.durationFrames) / project.frameRate.framesPerSecond
+            HStack(spacing: 8) {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 34, height: 34)
+                    .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(project.name)
+                        .font(.system(size: 10, weight: .semibold))
+                        .lineLimit(1)
+                    Text("\(project.mediaAssets.count) sources · \(videoCount) video · \(project.captions.count) transcript cues · \(formatTime(duration))")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                }
+                Spacer(minLength: 2)
+            }
+            .padding(7)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 6))
+            .accessibilityElement(children: .combine)
+        }
     }
 
     private var hasScopeContext: Bool {
@@ -1693,13 +1764,61 @@ struct CreativeAssistantPanel: View {
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 18, height: 18)
                 .background(Color.accentColor.opacity(0.12), in: Circle())
-            Text(.init(text))
+            Text(.init(linkifyTimelineTimecodes(in: text)))
                 .font(.system(size: 11))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.top, 1)
+                .help("Click a timecode to move the timeline playhead")
+                .environment(\.openURL, OpenURLAction { url in
+                    handleMentorLink(url)
+                })
             Spacer(minLength: 8)
         }
+    }
+
+    private func linkifyTimelineTimecodes(in text: String) -> String {
+        guard let expression = try? NSRegularExpression(
+            pattern: #"(?<![0-9])(?:[0-9]{1,2}:)?[0-5]?[0-9]:[0-5][0-9](?:\.[0-9]{1,3})?(?![0-9])"#
+        ) else { return text }
+        let source = text as NSString
+        let matches = expression.matches(in: text, range: NSRange(location: 0, length: source.length))
+        guard !matches.isEmpty else { return text }
+        var result = text
+        for match in matches.reversed() {
+            let label = source.substring(with: match.range)
+            let prefix = source.substring(to: match.range.location)
+            let suffix = source.substring(from: NSMaxRange(match.range))
+            if prefix.hasSuffix("[") && suffix.hasPrefix("](") { continue }
+            guard let seconds = seconds(forTimelineTimecode: label) else { continue }
+            let replacement = "[\(label)](framewise://seek?seconds=\(String(format: "%.3f", seconds)))"
+            result = (result as NSString).replacingCharacters(in: match.range, with: replacement)
+        }
+        return result
+    }
+
+    private func seconds(forTimelineTimecode label: String) -> Double? {
+        let components = label.split(separator: ":")
+        guard components.count == 2 || components.count == 3,
+              let last = Double(String(components.last ?? "")) else { return nil }
+        if components.count == 3 {
+            guard let hours = Double(String(components[0])),
+                  let minutes = Double(String(components[1])) else { return nil }
+            return hours * 3_600 + minutes * 60 + last
+        }
+        guard let minutes = Double(String(components[0])) else { return nil }
+        return minutes * 60 + last
+    }
+
+    private func handleMentorLink(_ url: URL) -> OpenURLAction.Result {
+        guard url.scheme == "framewise" else { return .systemAction }
+        guard url.host == "seek",
+              let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              let value = components.queryItems?.first(where: { $0.name == "seconds" })?.value,
+              let requestedSeconds = Double(value), requestedSeconds.isFinite else { return .discarded }
+        let duration = Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond
+        store.setPlayhead(seconds: min(max(0, requestedSeconds), max(0, duration)))
+        return .handled
     }
 
     @ViewBuilder

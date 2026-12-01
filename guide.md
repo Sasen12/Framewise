@@ -839,3 +839,11 @@ Continue the native, local-first editor from the original master specification. 
 - Verification: `xcodebuild build-for-testing -project Framewise.xcodeproj -scheme Framewise -destination 'platform=macOS' -derivedDataPath build/DerivedDataRuntimeFillerCorrection -quiet` succeeded; direct XCTest passed all 161 tests in six suites. Xcode emitted the known stale CoreSimulator notice.
 - Next: continue the Workroo benchmark with this model-selected draft behavior; review actual narrative and runtime before considering a candidate complete.
 - Status ACTIVE.
+
+## 2 December 2026 — Contextual AI Mentor refinement
+- Updated `Sources/FramewiseApp/InspectorPanel.swift`: the Mentor now shows a compact filmstrip plus source, track and timeline range for a selected clip; whole-project advice shows project title, media/video/transcript counts and duration. Clip context includes a Go action to return to that moment.
+- Mentor replies containing `MM:SS` or `HH:MM:SS` time references now make those references clickable. Following one clamps the target to the active sequence duration and moves the playhead without changing project content.
+- Arm64 Debug build succeeded. Full regression remains 173/174; the only failure is `ProjectEditorialAgentTests/productionReviewAppliesOpeningCorrectionAndRequiresReinspection()` receiving the existing mock response `The agent finished without creating a compiled rough cut`. `git diff --check` passes.
+- This interaction was not live-verified: the current app instance stopped responding after the native New Project picker opened. No file was selected, project created, model request sent, project changed, saved or exported. Reopen Framewise before the next interaction check and avoid repeating the blocked picker path until responsive.
+- Next: verify Mentor context and timecode navigation on a disposable project, then continue the first-run and in-app workspace redesign. Keep Dock branding and the launch banner deferred until the interior is ready.
+- Status ACTIVE.
