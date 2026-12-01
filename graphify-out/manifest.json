@@ -27,7 +27,7 @@
   "Sources/FramewiseCore/CreativePlanning.swift": {
     "mtime": 1796094519.94164,
     "ast_hash": "76fb31a9d1b6b07a8870c17a5c55dec1",
-    "semantic_hash": ""
+    "semantic_hash": "76fb31a9d1b6b07a8870c17a5c55dec1"
   },
   "Sources/FramewiseCore/FCPXMLExporter.swift": {
     "mtime": 1795945259.099823,
@@ -107,17 +107,17 @@
   "Documentation/ARCHITECTURE.md": {
     "mtime": 1796097301.664978,
     "ast_hash": "55a6797d0363a7b8aa451b32a339a945",
-    "semantic_hash": ""
+    "semantic_hash": "55a6797d0363a7b8aa451b32a339a945"
   },
   "README.md": {
     "mtime": 1796089050.7453992,
     "ast_hash": "bb177ceb78e124a5d991f8002b41804a",
-    "semantic_hash": ""
+    "semantic_hash": "bb177ceb78e124a5d991f8002b41804a"
   },
   "guide.md": {
-    "mtime": 1796098343.2173462,
-    "ast_hash": "28a8a4a0e511ee43f80c567fb3b2a0db",
-    "semantic_hash": ""
+    "mtime": 1796103037.2248983,
+    "ast_hash": "7837f899b41d0b5acde2095f0a7f14e8",
+    "semantic_hash": "7837f899b41d0b5acde2095f0a7f14e8"
   },
   "project.yml": {
     "mtime": 1795959122.7439382,
@@ -132,7 +132,7 @@
   "Sources/FramewiseApp/InspectorPanel.swift": {
     "mtime": 1796088369.6568131,
     "ast_hash": "8aaa090ecaff2ba92d9e0227f29065a9",
-    "semantic_hash": ""
+    "semantic_hash": "8aaa090ecaff2ba92d9e0227f29065a9"
   },
   "Sources/FramewiseApp/TimelineThumbnailRepository.swift": {
     "mtime": 1795951631.0036051,
@@ -167,12 +167,12 @@
   "Sources/FramewiseApp/FirstRunSetupView.swift": {
     "mtime": 1796088916.1641507,
     "ast_hash": "1d2eb680f22c9ca5e07058d45b2826de",
-    "semantic_hash": ""
+    "semantic_hash": "1d2eb680f22c9ca5e07058d45b2826de"
   },
   "Sources/FramewiseApp/LocalAISetup.swift": {
     "mtime": 1796088904.678441,
     "ast_hash": "f3db5009f39a8b5303e1f10c804f9032",
-    "semantic_hash": ""
+    "semantic_hash": "f3db5009f39a8b5303e1f10c804f9032"
   },
   "Sources/FramewiseApp/ProjectEditorialMediaPreparer.swift": {
     "mtime": 1796038210.162288,
@@ -192,17 +192,17 @@
   "Sources/FramewiseCore/LocalAIConfiguration.swift": {
     "mtime": 1796087841.7078314,
     "ast_hash": "84fe56e256c05d408c49512c95e0ca7d",
-    "semantic_hash": ""
+    "semantic_hash": "84fe56e256c05d408c49512c95e0ca7d"
   },
   "Sources/FramewiseCore/ProjectEditorialPlanning.swift": {
-    "mtime": 1796096516.5465083,
-    "ast_hash": "4b3e7ffd0b50d2f4b72e4c9712b93a39",
-    "semantic_hash": ""
+    "mtime": 1796100453.262363,
+    "ast_hash": "d942e69beec196449ce584e15ee3acf8",
+    "semantic_hash": "d942e69beec196449ce584e15ee3acf8"
   },
   "Sources/FramewiseCore/ProjectMediaVisionAnalysis.swift": {
     "mtime": 1796092650.8129897,
     "ast_hash": "e65a93b5b53a6b704f2709a19dc3c303",
-    "semantic_hash": ""
+    "semantic_hash": "e65a93b5b53a6b704f2709a19dc3c303"
   },
   "Sources/FramewiseCore/ProjectVisualSuggestionCache.swift": {
     "mtime": 1796070721.0405908,
@@ -217,7 +217,7 @@
   "Tests/FramewiseCoreTests/ProjectEditorialPlanningTests.swift": {
     "mtime": 1796095535.7138455,
     "ast_hash": "b8ed56fed5fc826cf0c92debb152224f",
-    "semantic_hash": ""
+    "semantic_hash": "b8ed56fed5fc826cf0c92debb152224f"
   },
   "Tests/FramewiseCoreTests/TranscriptCacheTests.swift": {
     "mtime": 1796038239.302787,
@@ -230,9 +230,9 @@
     "semantic_hash": "827ea4b3fc802b1f9796810d27d7a95d"
   },
   "Documentation/WORKROO_BENCHMARK.md": {
-    "mtime": 1796098343.0828059,
-    "ast_hash": "b0a3c6292b8a03b57b8c7a71a911ef57",
-    "semantic_hash": ""
+    "mtime": 1796102720.324178,
+    "ast_hash": "d3dd513ddb3220f8f6f4d5713e346270",
+    "semantic_hash": "d3dd513ddb3220f8f6f4d5713e346270"
   },
   "Sources/FramewiseCore/ProjectMediaVisionObservationCache.swift": {
     "mtime": 1796045170.3161888,
@@ -242,7 +242,7 @@
   "Scripts/FramewiseWorkrooAgenticBenchmark.swift": {
     "mtime": 1796098096.4465466,
     "ast_hash": "1adcd36554ef2d9df99e2fe30af2db78",
-    "semantic_hash": ""
+    "semantic_hash": "1adcd36554ef2d9df99e2fe30af2db78"
   },
   "Scripts/measure_local_benchmark.py": {
     "mtime": 1796084243.1951756,
@@ -250,18 +250,18 @@
     "semantic_hash": "f120e1d94590afa8abaa28bff5e144cd"
   },
   "Sources/FramewiseCore/ProjectEditorialAgent.swift": {
-    "mtime": 1796097256.1529138,
-    "ast_hash": "3471f81848c62db6388e4197bb9e2dd0",
-    "semantic_hash": ""
+    "mtime": 1796100442.5179071,
+    "ast_hash": "01bde275f569ac36d1b7a0e4080f613a",
+    "semantic_hash": "01bde275f569ac36d1b7a0e4080f613a"
   },
   "Tests/FramewiseCoreTests/ProjectEditorialAgentTests.swift": {
-    "mtime": 1796097210.9630942,
-    "ast_hash": "56b395bf42355f15327fd0e19330c721",
-    "semantic_hash": ""
+    "mtime": 1796100643.1637008,
+    "ast_hash": "2900258c1e6d147cbc1d5c2405555c8b",
+    "semantic_hash": "2900258c1e6d147cbc1d5c2405555c8b"
   },
   "Documentation/AGENTIC_EDITING_EXPERIMENT.md": {
     "mtime": 1796094056.9698405,
     "ast_hash": "d59494743ef03bea37abfccc1fdcffbc",
-    "semantic_hash": ""
+    "semantic_hash": "d59494743ef03bea37abfccc1fdcffbc"
   }
 }

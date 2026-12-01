@@ -61,6 +61,29 @@ The full agent's earlier zero-B-roll result is therefore an agent tool-use omiss
 
 Artifacts: `build/FramewiseWorkrooMediaEvidenceProbe.log`, `build/FramewiseWorkrooMediaEvidencePostRerankProbe.log`, `build/FramewiseWorkrooMediaEvidencePostRerankModelProbe.log`, `build/FramewiseEvidencePostRerank_B008.png`, and the three before plus one after `.mov`/`.frameproj` review renders. Focused tests passed 94 cases in the agent and planning suites (`build/FramewiseMediaIntelligenceFocusedTests.log`).
 
+## Matched full Gemma benchmark after media-intelligence correction — 1 December 2026
+
+After the independent retrieval, placement, context and render checks passed, one full run reused the prior `gemma4:12b-it-qat`, 12,288-token context, 14-request / 20-tool ceilings, same Workroo creative brief, 12 source assets and cached transcript/visual evidence. Preparation reused 12/12 transcript caches (366 timed cues), 81 passages and 33 visual windows; no media was retranscribed or reanalysed. The new manifest matches the previous matched run except for newly generated footage-segment IDs and `possibleIncompleteOpening` changing from false to true for B036 and B068; all other manifest values match.
+
+| Measure | Result |
+| --- | ---: |
+| Model requests / editing-tool calls / invalid / repeated | 10 / 9 / 3 / 0 |
+| Model / planning / render / raw-import-to-export | 148.80 s / 154.05 s / 25.92 s / 180.45 s |
+| Selected passages / compiled duration | 6 / 71.48 s |
+| Cutaways / titles / burned-in captions | 0 / 0 / 39 |
+| Peak sampled Ollama runner RSS / benchmark-process RSS | 8,316.5 MiB / 250.3 MiB |
+| Minimum sampled system-free memory | 11% |
+| Export | 3840×2160 H.264 at 25 fps, stereo AAC 48 kHz; 207,908,426 bytes |
+| Full FFmpeg decode | Passed |
+
+The selected order was B036 (brake-pad reaction), B042 (motivation to build trust), B008 (live progress updates), B010 (photos), B045 (service history), and B056 (trust/good mechanic conclusion). This preserves a recognizable broad arc and a thematically appropriate ending, but the actual export remains a **creative failure**. It is only 71.48 seconds against a 120–180-second request, begins with the context-dependent “So replacing...” opening despite B035 being available immediately before it and the new warning/context metadata, and includes a fragmented B045 passage. Captions are burned in from the automatic transcript; no human-verified speech reference is available, so accuracy cannot be scored. The visual cut stays on the same interview two-shot throughout. There is no B-roll or title.
+
+The agent made three transcript searches, accepted one six-passage rough cut, then spent its remaining tool activity on two searches after transcript exploration was exhausted, a nine-passage rough-cut retry rejected by the retry limit, and `inspect_draft`. It never called `search_footage` or `add_cutaway`. That precisely locates the full-run B-roll omission before footage retrieval, relevance validation, timeline compilation, or rendering. The separate controlled placement run shows the passage-aware search can return C0037 and the existing validator/compiler/exporter can preserve a relevant cutaway when requested. Thus the production retrieval and render path is now demonstrated independently; autonomous tool choice remains unreliable.
+
+The project JSON contains six paired V1/A1 dialogue sections ending at frame 1,787 of 25 fps (71.48 seconds), with no timeline gaps. The H.264/AAC export completed and decoded fully. This verifies clip/audio structure; no listening or mix-quality review was performed. Memory figures are once-per-second process/system samples, not OS-recorded unified-memory high-water marks.
+
+The rendered contact sheet and opening/final frames were inspected at `build/FramewiseWorkrooMediaIntelligenceGemma12BContact.jpg`, `...Open.jpg`, and `...Final.jpg`. Other artifacts: `build/FramewiseWorkrooMediaIntelligenceGemma12BRun.log`, `...Metrics.json`, `...Memory1s.jsonl`, `...InputManifest.json`, `.frameproj`, and `.mov`. No second full benchmark is justified until the tool-selection and narrative-use failures are isolated.
+
 ## Deterministic candidate-sufficiency intervention — 1 December 2026
 
 Before spending another Gemma request, the agent was exercised against each of the three exact failed selections from the A10f568 run. The new `inspect_project` candidate pool contained 17 complete, non-overlapping passages totaling 146.60 seconds before any creative cut decision, above the 120-second minimum. All three previous selections (72.16, 90.84, and 113.00 seconds) compiled through the same runtime optimizer to 150-second drafts, with the requested opening B036 first and conclusion B056 last. No warning, model request, retry, retranscription, project write, or render was needed for this isolated check.
