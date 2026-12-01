@@ -183,6 +183,30 @@ struct CreativePlanningTests {
     }
 
     @Test
+    func mentorAnswerStreamsLocalChunksAndReturnsTheCompleteResponse() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockOllamaURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(
+            baseURL: URL(string: "http://127.0.0.1:11434")!,
+            session: session
+        )
+        let recorder = MentorStreamChunkRecorder()
+
+        let answer = try await provider.answerEditingMentorQuestion(
+            "How is the opening?",
+            projectContext: "A path-free project snapshot.",
+            model: "mock-small",
+            contextTokens: 4_096,
+            onPartialResponse: { chunk in await recorder.append(chunk) }
+        )
+
+        #expect(answer == "Keep the complete thought.")
+        #expect(await recorder.chunks == ["Keep the ", "complete thought."])
+    }
+
+    @Test
     func ollamaProviderRejectsRemoteHostsBeforeMakingARequest() async throws {
         let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://example.com")!)
 
@@ -202,6 +226,68 @@ struct CreativePlanningTests {
         let checkpointURL = try ProjectRecoveryRepository.defaultURL()
         #expect(checkpointURL.lastPathComponent == "Recovery.frameproj")
         #expect(checkpointURL.path.contains("/Profiles/\(bundleIdentifier)/"))
+    }
+
+    @Test
+    func mentorContextDescribesStoredEditSettingsWithoutLeakingMediaPaths() {
+        var fixture = makeFixture()
+        let videoIndex = fixture.project.clips.firstIndex(where: { $0.id == fixture.videoID })!
+        fixture.project.clips[videoIndex].videoAdjustment = VideoAdjustment(
+            scale: 1.25, offsetX: 0.1, offsetY: -0.05, opacity: 0.8,
+            cropLeft: 0.02, cropTop: 0, cropRight: 0.03, cropBottom: 0
+        )
+        fixture.project.clips[videoIndex].colorAdjustment = ColorAdjustment(exposureEV: 0.4, contrast: 1.1, saturation: 0.9)
+        fixture.project.clips[videoIndex].videoFadeInFrames = 12
+        fixture.project.clips[videoIndex].linkedGroupID = fixture.project.clips.first(where: { $0.id == fixture.audioID })?.linkedGroupID
+        let audioIndex = fixture.project.clips.firstIndex(where: { $0.id == fixture.audioID })!
+        fixture.project.clips[audioIndex].audioGain = pow(10, -6.0 / 20)
+        fixture.project.clips[audioIndex].audioNormalizationGainDB = 1.5
+        fixture.project.clips[audioIndex].integratedLoudnessLUFS = -20
+        fixture.project.clips[audioIndex].normalizationTargetLUFS = -16
+        fixture.project.clips[audioIndex].audioFadeOutFrames = 25
+
+        let title = TitleOverlay(
+            trackID: fixture.project.titleTrack!.id,
+            startFrame: 0,
+            endFrame: 50,
+            text: "A considered title",
+            fontScale: 0.06,
+            background: RGBAColor(red: 0, green: 0, blue: 0, alpha: 0.25)
+        )
+        fixture.project.titles = [title]
+        fixture.project.markers = [TimelineMarker(frame: 12, name: "Opening thought")]
+        fixture.project.captions[0].transcriptionConfidence = 0.42
+        fixture.project.captions[0].minimumTranscriptionConfidence = 0.7
+        fixture.project.captionStyle = CaptionStyle(fontScale: 0.05, background: RGBAColor(red: 0, green: 0, blue: 0, alpha: 0.2))
+
+        let summary = EditingMentorContextBuilder.summary(
+            project: fixture.project,
+            focusFrame: 20,
+            contextMode: "Clip",
+            selectedClipID: fixture.videoID,
+            selectedAssetID: fixture.assetID,
+            selectedTitleID: title.id,
+            selectedCaptionID: fixture.captionID
+        )
+
+        #expect(summary.contains("Selected clip settings: framing:"))
+        #expect(summary.contains("scale 1.25×"))
+        #expect(summary.contains("opacity 80%"))
+        #expect(summary.contains("color: exposure 0.40 EV"))
+        #expect(summary.contains("picture fade in"))
+        #expect(summary.contains("Linked audio clip"))
+        #expect(summary.contains("volume -6.0 dB"))
+        #expect(summary.contains("normalization gain 1.5 dB"))
+        #expect(summary.contains("audio fade out"))
+        #expect(summary.contains("Selected title: A considered title"))
+        #expect(summary.contains("text #FFFFFF / 100% opacity"))
+        #expect(summary.contains("Selected caption:"))
+        #expect(summary.contains("low transcription confidence 42%"))
+        #expect(summary.contains("Caption style:"))
+        #expect(summary.contains("Opening thought"))
+        #expect(summary.contains("No frame-level visual evidence"))
+        #expect(summary.count <= 18_000)
+        #expect(!summary.contains("/private/source/"))
     }
 
     private func makeFixture() -> PlanFixture {
@@ -325,6 +411,19 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
             throw MockOllamaError.invalidRequest("missing request body")
         }
         guard body["model"] as? String == "mock-small" else { throw MockOllamaError.invalidRequest("unexpected model") }
+        if body["stream"] as? Bool == true {
+            guard body["keep_alive"] as? String == "2m",
+                  let messages = body["messages"] as? [[String: Any]], messages.count == 2,
+                  let userMessage = messages[1]["content"] as? String,
+                  userMessage.contains("A path-free project snapshot.") else {
+                throw MockOllamaError.invalidRequest("malformed local mentor request")
+            }
+            return Data([
+                #"{"message":{"role":"assistant","content":"Keep the "},"done":false}"#,
+                #"{"message":{"role":"assistant","content":"complete thought."},"done":false}"#,
+                #"{"message":{"role":"assistant","content":""},"done":true}"#
+            ].joined(separator: "\n").utf8)
+        }
         guard body["stream"] as? Bool == false,
               body["keep_alive"] as? String == "2m",
               body["format"] is [String: Any] else {
@@ -388,4 +487,9 @@ private enum MockOllamaError: Error, LocalizedError {
         case let .unexpectedEndpoint(path): "Mock Ollama received an unexpected path: \(path)"
         }
     }
+}
+
+private actor MentorStreamChunkRecorder {
+    private(set) var chunks: [String] = []
+    func append(_ chunk: String) { chunks.append(chunk) }
 }

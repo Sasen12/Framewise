@@ -52,6 +52,8 @@ final class CreativeAssistantSession {
     var scope = Scope.project
     var draft = ""
     var mentorMessages: [CreativeAssistantMessage] = []
+    var streamingAnswer = ""
+    var streamingAnswerID = UUID()
     var messages: [CreativeAssistantMessage] = []
     var models: [LocalAIModel] = []
     var selectedModel = ""
@@ -1168,7 +1170,15 @@ struct CreativeAssistantPanel: View {
     }
 
     private var displayedMessages: [CreativeAssistantMessage] {
-        session.mode == .ask ? session.mentorMessages : session.messages
+        guard session.mode == .ask else { return session.messages }
+        if session.isGenerating, !session.streamingAnswer.isEmpty {
+            return session.mentorMessages + [CreativeAssistantMessage(
+                id: session.streamingAnswerID,
+                role: .assistant,
+                text: session.streamingAnswer
+            )]
+        }
+        return session.mentorMessages
     }
 
     private var canCancelCurrentRequest: Bool {
@@ -1376,6 +1386,10 @@ struct CreativeAssistantPanel: View {
                     withAnimation(.easeOut(duration: 0.18)) {
                         proxy.scrollTo(lastMessage.id, anchor: .bottom)
                     }
+                }
+                .onChange(of: session.streamingAnswer) { _, answer in
+                    guard !answer.isEmpty else { return }
+                    proxy.scrollTo(session.streamingAnswerID, anchor: .bottom)
                 }
             }
 
@@ -2013,6 +2027,8 @@ struct CreativeAssistantPanel: View {
         )
         let requestID = UUID()
         session.mentorGenerationID = requestID
+        session.streamingAnswerID = UUID()
+        session.streamingAnswer = ""
         session.mentorMessages.append(CreativeAssistantMessage(role: .user, text: question))
         session.draft = ""
         session.isGenerating = true
@@ -2034,25 +2050,46 @@ struct CreativeAssistantPanel: View {
                     projectContext: context,
                     conversation: history,
                     model: model,
-                    contextTokens: contextTokens
+                    contextTokens: contextTokens,
+                    onPartialResponse: { chunk in
+                        await MainActor.run {
+                            guard session.mentorGenerationID == requestID else { return }
+                            session.streamingAnswer.append(chunk)
+                        }
+                    }
                 )
                 try Task.checkCancellation()
                 guard session.mentorGenerationID == requestID else { return }
-                session.mentorMessages.append(CreativeAssistantMessage(role: .assistant, text: answer))
+                session.mentorMessages.append(CreativeAssistantMessage(
+                    id: session.streamingAnswerID,
+                    role: .assistant,
+                    text: answer
+                ))
+                session.streamingAnswer = ""
                 session.status = "Advice only. Your timeline was not changed."
             } catch is CancellationError {
                 guard session.mentorGenerationID == requestID else { return }
+                let partial = session.streamingAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
                 session.mentorMessages.append(CreativeAssistantMessage(
+                    id: session.streamingAnswerID,
                     role: .assistant,
-                    text: "I stopped. No changes were made to your project."
+                    text: partial.isEmpty
+                        ? "I stopped before an answer was ready. No changes were made to your project."
+                        : "\(partial)\n\n*Stopped early.* No changes were made to your project."
                 ))
+                session.streamingAnswer = ""
                 session.status = "Stopped. Your timeline is unchanged."
             } catch {
                 guard session.mentorGenerationID == requestID else { return }
+                let partial = session.streamingAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
                 session.mentorMessages.append(CreativeAssistantMessage(
+                    id: session.streamingAnswerID,
                     role: .assistant,
-                    text: "I couldn't answer that from this Mac: \(error.localizedDescription)"
+                    text: partial.isEmpty
+                        ? "I couldn't answer that from this Mac: \(error.localizedDescription)"
+                        : "\(partial)\n\nI couldn't finish the answer: \(error.localizedDescription)"
                 ))
+                session.streamingAnswer = ""
                 session.status = "The local answer could not be completed. Your timeline is unchanged."
             }
         }
@@ -2062,67 +2099,18 @@ struct CreativeAssistantPanel: View {
     /// text is included as unverified evidence so the mentor can ground advice.
     private func mentorContextSummary() -> String {
         let project = store.project
-        let fps = project.frameRate.framesPerSecond
         let focusFrame = session.scope == .clip
             ? store.selectedClip?.timelineStartFrame ?? store.playheadFrame
             : store.playheadFrame
-        let focusSeconds = project.frameRate.time(forFrame: focusFrame).seconds
-        let nearbyStart = max(0, focusFrame - Int64(fps * 45))
-        let nearbyEnd = focusFrame + Int64(fps * 45)
-        var lines = [
-            "Project: \(String(project.name.prefix(120)))",
-            "Sequence: \(project.frameRate.framesPerSecond.formatted(.number.precision(.fractionLength(2)))) fps; \(formatTime(Double(project.durationFrames) / fps)); \(project.clips.count) timeline clips; \(project.tracks.count) tracks; \(project.mediaAssets.count) source items.",
-            "Current focus: \(formatTime(focusSeconds)) on the timeline; context mode: \(session.scope.label)."
-        ]
-
-        if let selectedClip = store.selectedClip {
-            let assetName = project.mediaAssets.first(where: { $0.id == selectedClip.assetID })?.name ?? "Unknown source"
-            let trackName = project.tracks.first(where: { $0.id == selectedClip.trackID })?.name ?? "Unknown track"
-            lines.append("Selected clip: \(String(assetName.prefix(120))) on \(trackName), timeline \(formatTime(project.frameRate.time(forFrame: selectedClip.timelineStartFrame).seconds))–\(formatTime(project.frameRate.time(forFrame: selectedClip.timelineEndFrame).seconds)), source in \(formatTime(selectedClip.sourceIn.seconds)), duration \(formatTime(Double(selectedClip.durationFrames) / fps)), \(selectedClip.enabled ? "enabled" : "disabled").")
-        } else if session.scope == .clip {
-            lines.append("Selected clip: none. The user can still ask a general editing question.")
-        }
-
-        if let selectedAsset = store.selectedAsset {
-            lines.append("Selected media item: \(String(selectedAsset.name.prefix(120))) · \(formatTime(selectedAsset.duration.seconds)) · \(selectedAsset.width > 0 ? "\(selectedAsset.width) × \(selectedAsset.height)" : "audio").")
-        }
-
-        lines.append("Tracks:")
-        for track in project.tracks.prefix(16) {
-            let state = [track.isMuted ? "muted" : nil, track.isHidden ? "hidden" : nil].compactMap { $0 }.joined(separator: ", ")
-            lines.append("- \(track.name) (\(track.kind.rawValue))\(state.isEmpty ? "" : " · \(state)")")
-        }
-
-        lines.append("Imported media (paths omitted):")
-        for asset in project.mediaAssets.prefix(20) {
-            let dimensions = asset.width > 0 && asset.height > 0 ? " · \(asset.width) × \(asset.height)" : ""
-            lines.append("- \(String(asset.name.prefix(100))) · \(formatTime(asset.duration.seconds))\(dimensions)")
-        }
-
-        let nearbyClips = project.clips
-            .filter { $0.timelineEndFrame >= nearbyStart && $0.timelineStartFrame <= nearbyEnd }
-            .sorted { $0.timelineStartFrame < $1.timelineStartFrame }
-        lines.append("Timeline around focus (up to 24 clips):")
-        for clip in nearbyClips.prefix(24) {
-            let assetName = project.mediaAssets.first(where: { $0.id == clip.assetID })?.name ?? "Unknown source"
-            let trackName = project.tracks.first(where: { $0.id == clip.trackID })?.name ?? "Unknown track"
-            lines.append("- \(String(clip.id.uuidString.prefix(8))) · \(String(assetName.prefix(90))) · \(trackName) · \(formatTime(project.frameRate.time(forFrame: clip.timelineStartFrame).seconds))–\(formatTime(project.frameRate.time(forFrame: clip.timelineEndFrame).seconds))\(clip.enabled ? "" : " · disabled")")
-        }
-
-        let captionStart = max(0, focusFrame - Int64(fps * 18))
-        let captionEnd = focusFrame + Int64(fps * 18)
-        let nearbyCaptions = project.captions
-            .filter { $0.endFrame >= captionStart && $0.startFrame <= captionEnd }
-            .sorted { $0.startFrame < $1.startFrame }
-        lines.append("Nearby transcript/caption cues (automatic wording may be wrong; original speech has not been verified):")
-        for caption in nearbyCaptions.prefix(14) {
-            lines.append("- \(formatTime(project.frameRate.time(forFrame: caption.startFrame).seconds))–\(formatTime(project.frameRate.time(forFrame: caption.endFrame).seconds)): \(String(caption.text.prefix(240)))")
-        }
-        if nearbyCaptions.isEmpty {
-            lines.append("- No caption cues are available near the current focus.")
-        }
-        lines.append("No frame-level visual evidence is included in this answer context.")
-        return String(lines.joined(separator: "\n").prefix(18_000))
+        return EditingMentorContextBuilder.summary(
+            project: project,
+            focusFrame: focusFrame,
+            contextMode: session.scope.label,
+            selectedClipID: store.selectedClip?.id,
+            selectedAssetID: store.selectedAsset?.id,
+            selectedTitleID: store.selectedTitle?.id,
+            selectedCaptionID: store.selectedCaption?.id
+        )
     }
 
     @MainActor
@@ -2563,10 +2551,15 @@ struct CreativeAssistantPanel: View {
         session.mentorTask = nil
         session.mentorGenerationID = nil
         session.isGenerating = false
+        let partial = session.streamingAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
         session.mentorMessages.append(CreativeAssistantMessage(
+            id: session.streamingAnswerID,
             role: .assistant,
-            text: "I stopped. No changes were made to your project."
+            text: partial.isEmpty
+                ? "I stopped before an answer was ready. No changes were made to your project."
+                : "\(partial)\n\n*Stopped early.* No changes were made to your project."
         ))
+        session.streamingAnswer = ""
         session.status = "Stopped. Your timeline is unchanged."
     }
 

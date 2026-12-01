@@ -115,6 +115,211 @@ public enum CreativePlanContextBuilder {
     }
 }
 
+/// Builds the path-free, text-only snapshot used by the read-only editing mentor.
+/// It describes settings that are actually stored in the project and never implies
+/// that source frames were visually inspected.
+public enum EditingMentorContextBuilder {
+    public static func summary(
+        project: ProjectDocument,
+        focusFrame: Int64,
+        contextMode: String,
+        selectedClipID: UUID? = nil,
+        selectedAssetID: UUID? = nil,
+        selectedTitleID: UUID? = nil,
+        selectedCaptionID: UUID? = nil,
+        maximumCharacters: Int = 18_000
+    ) -> String {
+        let fps = project.frameRate.framesPerSecond
+        let safeFocus = max(0, focusFrame)
+        let focusSeconds = Double(safeFocus) / fps
+        let windowFrames = Int64(fps * 45)
+        let nearbyStart = max(0, safeFocus - windowFrames)
+        let nearbyEnd = safeFocus + windowFrames
+        var lines = [
+            "Project: \(String(project.name.prefix(120)))",
+            "Sequence: \(fps.formatted(.number.precision(.fractionLength(2)))) fps; \(time(Double(project.durationFrames) / fps)); \(project.clips.count) timeline clips; \(project.tracks.count) tracks; \(project.mediaAssets.count) source items.",
+            "Current focus: \(time(focusSeconds)) on the timeline; context mode: \(String(contextMode.prefix(24)))."
+        ]
+
+        if let selectedClip = project.clips.first(where: { $0.id == selectedClipID }) {
+            let assetName = sourceName(project.mediaAssets.first(where: { $0.id == selectedClip.assetID })?.name)
+            let trackName = project.tracks.first(where: { $0.id == selectedClip.trackID })?.name ?? "Unknown track"
+            lines.append("Selected clip: \(assetName) on \(trackName), timeline \(time(project.frameRate.time(forFrame: selectedClip.timelineStartFrame).seconds))–\(time(project.frameRate.time(forFrame: selectedClip.timelineEndFrame).seconds)), source in \(time(selectedClip.sourceIn.seconds)), duration \(time(Double(selectedClip.durationFrames) / fps)), \(selectedClip.enabled ? "enabled" : "disabled").")
+            lines.append(contentsOf: clipSettingLines(selectedClip, frameRate: project.frameRate, prefix: "Selected clip settings"))
+
+            if let groupID = selectedClip.linkedGroupID,
+               let linked = project.clips.first(where: { $0.id != selectedClip.id && $0.linkedGroupID == groupID }),
+               let linkedTrack = project.tracks.first(where: { $0.id == linked.trackID }) {
+                lines.append("Linked \(linkedTrack.kind.rawValue) clip: \(linkedTrack.name), \(sourceName(project.mediaAssets.first(where: { $0.id == linked.assetID })?.name)), \(linked.enabled ? "enabled" : "disabled").")
+                lines.append(contentsOf: clipSettingLines(linked, frameRate: project.frameRate, prefix: "Linked clip settings"))
+            }
+        } else if selectedClipID != nil {
+            lines.append("Selected clip: unavailable in the current project state.")
+        } else if contextMode.caseInsensitiveCompare("clip") == .orderedSame {
+            lines.append("Selected clip: none. The user can still ask a general editing question.")
+        }
+
+        if let assetID = selectedAssetID,
+           let selectedAsset = project.mediaAssets.first(where: { $0.id == assetID }) {
+            let dimensions = selectedAsset.width > 0 && selectedAsset.height > 0
+                ? "\(selectedAsset.width) × \(selectedAsset.height)"
+                : "dimensions not recorded"
+            lines.append("Selected media item: \(sourceName(selectedAsset.name)) · \(time(selectedAsset.duration.seconds)) · \(dimensions).")
+        }
+
+        if let selectedTitleID,
+           let title = (project.titles ?? []).first(where: { $0.id == selectedTitleID }) {
+            lines.append("Selected title: \(String(title.text.prefix(200))) · \(time(project.frameRate.time(forFrame: title.startFrame).seconds))–\(time(project.frameRate.time(forFrame: title.endFrame).seconds)) · \(title.fontName) · size \(percent(title.fontScale)) · text \(color(title.foreground)) · backplate \(color(title.background)).")
+        }
+
+        if let selectedCaptionID,
+           let caption = project.captions.first(where: { $0.id == selectedCaptionID }) {
+            lines.append("Selected caption: \(time(project.frameRate.time(forFrame: caption.startFrame).seconds))–\(time(project.frameRate.time(forFrame: caption.endFrame).seconds)): \(String(caption.text.prefix(240)))\(caption.isImportant ? " · editor-marked important" : "").")
+            lines.append(contentsOf: captionEvidence(caption))
+        }
+
+        lines.append("Tracks:")
+        for track in project.tracks.prefix(16) {
+            let state = [track.isMuted ? "muted" : nil, track.isHidden ? "hidden" : nil].compactMap { $0 }.joined(separator: ", ")
+            lines.append("- \(String(track.name.prefix(32))) (\(track.kind.rawValue))\(state.isEmpty ? "" : " · \(state)")")
+        }
+
+        lines.append("Imported media (paths omitted):")
+        for asset in project.mediaAssets.prefix(20) {
+            let dimensions = asset.width > 0 && asset.height > 0 ? " · \(asset.width) × \(asset.height)" : ""
+            lines.append("- \(sourceName(asset.name)) · \(time(asset.duration.seconds))\(dimensions)")
+        }
+
+        let nearbyClips = project.clips
+            .filter { $0.timelineEndFrame >= nearbyStart && $0.timelineStartFrame <= nearbyEnd }
+            .sorted {
+                if $0.timelineStartFrame != $1.timelineStartFrame { return $0.timelineStartFrame < $1.timelineStartFrame }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+        lines.append("Timeline around focus (up to 24 clips; stored settings are reported, visual appearance is not inferred):")
+        for clip in nearbyClips.prefix(24) {
+            let assetName = sourceName(project.mediaAssets.first(where: { $0.id == clip.assetID })?.name)
+            let trackName = project.tracks.first(where: { $0.id == clip.trackID })?.name ?? "Unknown track"
+            let effects = compactEffectSummary(clip, frameRate: project.frameRate)
+            lines.append("- \(String(clip.id.uuidString.prefix(8))) · \(assetName) · \(trackName) · \(time(project.frameRate.time(forFrame: clip.timelineStartFrame).seconds))–\(time(project.frameRate.time(forFrame: clip.timelineEndFrame).seconds))\(clip.enabled ? "" : " · disabled")\(effects.isEmpty ? "" : " · \(effects)")")
+        }
+
+        let nearbyTitles = (project.titles ?? [])
+            .filter { $0.endFrame >= nearbyStart && $0.startFrame <= nearbyEnd }
+            .sorted { $0.startFrame < $1.startFrame }
+        lines.append("Titles around focus (up to 8):")
+        for title in nearbyTitles.prefix(8) {
+            let selected = title.id == selectedTitleID ? " · selected" : ""
+            lines.append("- \(time(project.frameRate.time(forFrame: title.startFrame).seconds))–\(time(project.frameRate.time(forFrame: title.endFrame).seconds)): \(String(title.text.prefix(160))) · \(title.fontName) · size \(percent(title.fontScale)) · text \(color(title.foreground)) · backplate \(color(title.background))\(selected)")
+        }
+        if nearbyTitles.isEmpty { lines.append("- No title overlays near the current focus.") }
+
+        let captionStart = max(0, safeFocus - Int64(fps * 18))
+        let captionEnd = safeFocus + Int64(fps * 18)
+        let nearbyCaptions = project.captions
+            .filter { $0.endFrame >= captionStart && $0.startFrame <= captionEnd }
+            .sorted { $0.startFrame < $1.startFrame }
+        lines.append("Nearby transcript/caption cues (automatic wording may be wrong; original speech has not been verified):")
+        for caption in nearbyCaptions.prefix(14) {
+            let selected = caption.id == selectedCaptionID ? " · selected" : ""
+            let important = caption.isImportant ? " · editor-marked important" : ""
+            lines.append("- \(time(project.frameRate.time(forFrame: caption.startFrame).seconds))–\(time(project.frameRate.time(forFrame: caption.endFrame).seconds)): \(String(caption.text.prefix(240)))\(important)\(selected)")
+            lines.append(contentsOf: captionEvidence(caption))
+        }
+        if nearbyCaptions.isEmpty { lines.append("- No caption cues are available near the current focus.") }
+
+        if let style = project.captionStyle {
+            lines.append("Caption style: \(style.fontName), size \(percent(style.fontScale)), text \(color(style.foreground)), background \(color(style.background)), bottom margin \(percent(style.bottomMarginFraction)).")
+        }
+
+        let nearbyMarkers = (project.markers ?? [])
+            .filter { abs($0.frame - safeFocus) <= Int64(fps * 60) }
+            .sorted { $0.frame < $1.frame }
+        lines.append("Markers near focus (up to 8):")
+        for marker in nearbyMarkers.prefix(8) {
+            lines.append("- \(time(project.frameRate.time(forFrame: marker.frame).seconds)): \(String(marker.name.prefix(100)))")
+        }
+        if nearbyMarkers.isEmpty { lines.append("- No markers near the current focus.") }
+
+        lines.append("No frame-level visual evidence is included in this answer context. Ask for visual review only when the editor has supplied inspected frame evidence.")
+        let result = lines.joined(separator: "\n")
+        return String(result.prefix(max(1, maximumCharacters)))
+    }
+
+    private static func clipSettingLines(_ clip: TimelineClip, frameRate: FrameRate, prefix: String) -> [String] {
+        let effectText = compactEffectSummary(clip, frameRate: frameRate)
+        return effectText.isEmpty ? ["\(prefix): default/unchanged."] : ["\(prefix): \(effectText)."]
+    }
+
+    private static func compactEffectSummary(_ clip: TimelineClip, frameRate: FrameRate) -> String {
+        var values: [String] = []
+        if let video = clip.videoAdjustment {
+            var framing: [String] = []
+            if abs(video.scale - 1) > 0.001 { framing.append("scale \(video.scale.formatted(.number.precision(.fractionLength(2))))×") }
+            if abs(video.offsetX) > 0.001 || abs(video.offsetY) > 0.001 {
+                framing.append("position x \(video.offsetX.formatted(.number.precision(.fractionLength(2)))), y \(video.offsetY.formatted(.number.precision(.fractionLength(2))))")
+            }
+            if video.opacity < 0.999 { framing.append("opacity \(percent(video.opacity))") }
+            let crop = [video.cropLeft, video.cropTop, video.cropRight, video.cropBottom]
+            if crop.contains(where: { abs($0) > 0.001 }) {
+                framing.append("crop L/T/R/B \(crop.map(percent).joined(separator: "/"))")
+            }
+            if !framing.isEmpty { values.append("framing: " + framing.joined(separator: ", ")) }
+        }
+        if let color = clip.colorAdjustment {
+            let exposure = color.exposureEV.formatted(.number.precision(.fractionLength(2)))
+            let contrast = color.contrast.formatted(.number.precision(.fractionLength(2)))
+            let saturation = color.saturation.formatted(.number.precision(.fractionLength(2)))
+            values.append("color: exposure \(exposure) EV, contrast \(contrast), saturation \(saturation)")
+        }
+        if let gain = clip.audioGain {
+            let db = gain <= 0 ? "−∞ dB" : "\((20 * log10(gain)).formatted(.number.precision(.fractionLength(1)))) dB"
+            values.append("volume \(db)")
+        }
+        if let gain = clip.audioNormalizationGainDB { values.append("normalization gain \(gain.formatted(.number.precision(.fractionLength(1)))) dB") }
+        if let loudness = clip.integratedLoudnessLUFS { values.append("measured \(loudness.formatted(.number.precision(.fractionLength(1)))) LUFS") }
+        if let target = clip.normalizationTargetLUFS { values.append("normalization target \(target.formatted(.number.precision(.fractionLength(1)))) LUFS") }
+        let fades: [(String, Int64?)] = [
+            ("picture fade in", clip.videoFadeInFrames), ("picture fade out", clip.videoFadeOutFrames),
+            ("audio fade in", clip.audioFadeInFrames), ("audio fade out", clip.audioFadeOutFrames)
+        ]
+        values.append(contentsOf: fades.compactMap { name, frames in
+            guard let frames, frames > 0 else { return nil }
+            return "\(name) \(time(frameRate.time(forFrame: frames).seconds))"
+        })
+        return values.joined(separator: "; ")
+    }
+
+    private static func captionEvidence(_ caption: Caption) -> [String] {
+        guard let confidence = caption.transcriptionConfidence else { return [] }
+        let lowConfidence = caption.minimumTranscriptionConfidence.map { confidence < $0 } ?? false
+        let label = lowConfidence ? "low transcription confidence" : "transcription confidence"
+        return ["  Evidence: \(label) \(percent(confidence))\(caption.minimumTranscriptionConfidence.map { "; review threshold \(percent($0))" } ?? "")."]
+    }
+
+    private static func sourceName(_ name: String?) -> String {
+        guard let name, !name.isEmpty else { return "Unknown source" }
+        return String(URL(fileURLWithPath: name).lastPathComponent.prefix(100))
+    }
+
+    private static func percent(_ value: Double) -> String {
+        "\((value * 100).formatted(.number.precision(.fractionLength(0))))%"
+    }
+
+    private static func color(_ color: RGBAColor) -> String {
+        func component(_ value: Double) -> Int {
+            Int((min(1, max(0, value.isFinite ? value : 0)) * 255).rounded())
+        }
+        return String(format: "#%02X%02X%02X / %@ opacity", component(color.red), component(color.green), component(color.blue), percent(color.alpha))
+    }
+
+    private static func time(_ seconds: Double) -> String {
+        let safe = max(0, seconds.isFinite ? seconds : 0)
+        let minutes = Int(safe / 60)
+        return String(format: "%02d:%05.2f", minutes, safe - Double(minutes * 60))
+    }
+}
+
 /// The planner receives only the selected clip, its linked picture/sound clip,
 /// and captions that overlap that clip. File paths and source media are omitted.
 public struct CreativePlanRequest: Codable, Hashable, Sendable {
@@ -482,7 +687,8 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         projectContext: String,
         conversation: [LocalAIConversationMessage] = [],
         model: String,
-        contextTokens: Int = 8_192
+        contextTokens: Int = 8_192,
+        onPartialResponse: (@Sendable (String) async -> Void)? = nil
     ) async throws -> String {
         let question = question.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
@@ -510,7 +716,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         ]]
         let body: [String: Any] = [
             "model": model,
-            "stream": false,
+            "stream": onPartialResponse != nil,
             "keep_alive": "2m",
             "think": false,
             "options": [
@@ -524,6 +730,33 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
+
+        if let onPartialResponse {
+            let (bytes, response) = try await session.bytes(for: request)
+            try validate(response: response, data: Data())
+            var answer = ""
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                guard line.count <= 128_000 else {
+                    throw OllamaProviderError.invalidPlanResponse("The local assistant returned an oversized response chunk.")
+                }
+                guard let lineData = line.data(using: .utf8), !lineData.isEmpty else { continue }
+                let event = try JSONDecoder().decode(ChatStreamResponse.self, from: lineData)
+                if let content = event.message?.content, !content.isEmpty {
+                    guard answer.count + content.count <= 20_000 else {
+                        throw OllamaProviderError.invalidPlanResponse("The local assistant response exceeded its display limit.")
+                    }
+                    answer.append(content)
+                    await onPartialResponse(content)
+                }
+                if event.done == true { break }
+            }
+            guard !answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                throw OllamaProviderError.emptyResponse
+            }
+            return answer.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         let (data, response) = try await session.data(for: request)
         try validate(response: response, data: data)
         let result = try JSONDecoder().decode(ChatResponse.self, from: data)
@@ -3657,6 +3890,10 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         var error: String?
     }
     private struct ChatResponse: Decodable { var message: ChatMessage? }
+    private struct ChatStreamResponse: Decodable {
+        var message: ChatMessage?
+        var done: Bool?
+    }
     private struct ChatMessage: Decodable { var content: String? }
     private struct ServerError: Decodable { var error: String? }
     private struct VisualSuggestionPayload: Decodable {
