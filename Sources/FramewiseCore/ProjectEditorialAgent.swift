@@ -33,6 +33,11 @@ public enum ProjectEditorialAgentTools {
                 "rationale": string("Short editorial reason grounded in visible labels", max: 180)
             ], ["segment_id", "passage_id", "rationale"]),
             tool("inspect_draft", "Review the compiled draft order, runtime, beginning, ending, warnings, and cutaway placements.", [:], [])
+            ,tool("review_decision", "Choose one correction or retain the draft. Framewise applies the decision and reinspects it.", [
+                "action": ["type": "string", "enum": ["retain", "extend", "replace", "remove", "reorder"]],
+                "passage_id": nullableString("Passage to change, or new passage to extend with", max: 8),
+                "other_id": nullableString("Replacement or selected passage to insert before", max: 8)
+            ], ["action"])
         ]
     }
 
@@ -47,6 +52,7 @@ public enum ProjectEditorialAgentTools {
                     draft.canCreateDraft ? "make_rough_cut" : nil
                 ].compactMap { $0 })
             }
+            if draft.hasInspectedDraft { return draft.hasReviewDecision ? [] : ["review_decision"] }
             return Set([
                 draft.canInspectDraft ? "inspect_draft" : nil,
                 draft.canSearchFootage ? "search_footage" : nil,
@@ -189,6 +195,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
     private var roughCutAttemptCount = 0
     private var projectInspected = false
     private var draftInspected = false
+    private var reviewDecisionMade = false
     private var runtimeSearchRecoveryUnlocked = false
 
     public init(request: ProjectEditorialRequest, sourceProject: ProjectDocument) {
@@ -220,6 +227,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
     public var hasDraft: Bool { compiledDraft != nil }
     public var hasInspectedProject: Bool { projectInspected }
     public var hasInspectedDraft: Bool { draftInspected }
+    public var hasReviewDecision: Bool { reviewDecisionMade }
     public var canSearchPassages: Bool {
         !hasDraft && passageSearchCount < (runtimeSearchRecoveryUnlocked ? 5 : 3)
     }
@@ -227,6 +235,30 @@ public struct ProjectEditorialAgentDraft: Sendable {
     public var canSearchFootage: Bool { hasDraft && footageSearchCount < 1 }
     public var canReviseDraft: Bool { hasDraft && revisionCount < 1 }
     public var canInspectDraft: Bool { hasDraft && !draftInspected }
+
+    /// Apply an editorial decision to a disposable copy first. A rejected or
+    /// invalid choice leaves the original draft and its inspection state intact.
+    public mutating func applyReviewCorrection(action: String, passageID: String? = nil, otherID: String? = nil) throws -> Bool {
+        guard draftInspected else {
+            throw ProjectEditorialPlanError.invalidPlan("inspect the current draft before deciding on a correction")
+        }
+        if action == "retain" { return false }
+        guard ["extend", "remove", "replace", "reorder"].contains(action), let passageID else {
+            throw ProjectEditorialPlanError.invalidPlan("choose retain, extend, remove, replace, or reorder with a valid passage ID")
+        }
+        var trial = self
+        var args = Arguments()
+        args.action = action == "extend" ? "add" : action == "reorder" ? "move" : action
+        args.passage_id = passageID
+        args.other_id = otherID
+        let before = trial.selectedBeatIDs
+        _ = try trial.reviseRoughCut(args)
+        guard trial.selectedBeatIDs != before else {
+            throw ProjectEditorialPlanError.invalidPlan("the requested correction did not change the passage order")
+        }
+        self = trial
+        return true
+    }
 
     /// Discover supporting footage once the editor has selected a narrative.
     /// The shortlist is evidence for the model, never an automatic placement.
@@ -300,6 +332,14 @@ public struct ProjectEditorialAgentDraft: Sendable {
                 result = try reviseRoughCut(args)
             case "add_cutaway": result = try addCutaway(args)
             case "inspect_draft": result = inspectDraft()
+            case "review_decision":
+                guard draftInspected, !reviewDecisionMade, let action = args.action else {
+                    throw ProjectEditorialPlanError.invalidPlan("inspect the current draft before making one review decision")
+                }
+                let changed = try applyReviewCorrection(action: action, passageID: args.passage_id, otherID: args.other_id ?? nil)
+                if changed { _ = inspectDraft() }
+                reviewDecisionMade = true
+                result = draftSummary(note: changed ? "Correction applied and resulting timeline inspected." : "Draft retained; editorial warnings remain for review.")
             default: return encode(["ok": false, "error": "Unknown editing tool. No edit was made."])
             }
             return encode(result)
@@ -330,9 +370,14 @@ public struct ProjectEditorialAgentDraft: Sendable {
         guard draftInspected else {
             throw ProjectEditorialPlanError.invalidPlan("inspect the compiled draft after its latest change before finishing")
         }
+        guard reviewDecisionMade else {
+            throw ProjectEditorialPlanError.invalidPlan("make an explicit review decision before finishing")
+        }
+        let reviewWarnings = (draftSummary(note: "")["warnings"] as? [String]) ?? []
         let plan = ProjectEditorialPlan(
             intent: intent, summary: summary, primaryAssetID: primaryAssetID,
-            orderedBeatIDs: selectedBeatIDs, brollPlacements: cutaways, planningWarnings: draftWarnings.isEmpty ? nil : draftWarnings
+            orderedBeatIDs: selectedBeatIDs, brollPlacements: cutaways,
+            planningWarnings: reviewWarnings.isEmpty ? nil : reviewWarnings
         )
         return (plan, compiledDraft)
     }
@@ -598,7 +643,10 @@ public struct ProjectEditorialAgentDraft: Sendable {
         case "add":
             guard existingIndex == nil else { throw ProjectEditorialPlanError.invalidPlan("that passage is already in the draft") }
             let insertion: Int
-            if let beforeToken = args.other_id ?? nil, let before = beatByToken[beforeToken], let target = revised.firstIndex(of: before.id) {
+            if let beforeToken = args.other_id ?? nil {
+                guard let before = beatByToken[beforeToken], let target = revised.firstIndex(of: before.id) else {
+                    throw ProjectEditorialPlanError.invalidPlan("the insertion destination must be a selected passage")
+                }
                 insertion = target
             } else { insertion = revised.endIndex }
             revised.insert(beat.id, at: insertion)
@@ -620,6 +668,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
         selectedBeatIDs = selection.beatIDs
         draftWarnings = selection.warning.map { [$0] } ?? []
         draftInspected = false
+        reviewDecisionMade = false
         do { compiledDraft = try compileCurrentDraft(); revisionCount += 1 }
         catch { selectedBeatIDs = oldIDs; draftWarnings = oldWarnings; draftInspected = oldInspection; throw error }
         return draftSummary(note: "Applied one targeted (action) change and recompiled the disposable draft.")
@@ -644,6 +693,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
         cutaways.append(ProjectBrollPlacement(segmentID: segment.id, anchorBeatID: beat.id, rationale: rationale))
         let oldInspection = draftInspected
         draftInspected = false
+        reviewDecisionMade = false
         do { compiledDraft = try compileCurrentDraft() }
         catch { cutaways.removeLast(); draftInspected = oldInspection; throw error }
         var response = draftSummary(note: "Cutaway added as \(relevance.rawValue) footage; the interview audio remains on its dialogue track.")

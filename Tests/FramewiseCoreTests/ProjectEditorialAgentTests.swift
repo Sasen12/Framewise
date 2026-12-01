@@ -5,6 +5,31 @@ import Testing
 @Suite("Project Editorial Agent")
 struct ProjectEditorialAgentTests {
     @Test
+    func reviewCorrectionAppliesBeforeOpeningAndRejectsInvalidDestination() throws {
+        let fixture = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        _ = draft.execute(name: "inspect_project", arguments: try json([:]))
+        _ = draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B002", "B003"], "intent": "A short story.",
+            "summary": "Two supplied thoughts.", "picture_asset_id": "A001"
+        ]))
+        _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
+        #expect(throws: ProjectEditorialPlanError.self) {
+            try draft.applyReviewCorrection(action: "extend", passageID: "B001", otherID: "B999")
+        }
+        #expect(try draft.applyReviewCorrection(action: "retain") == false)
+        #expect(try draft.applyReviewCorrection(action: "extend", passageID: "B001", otherID: "B002"))
+        #expect(throws: ProjectEditorialPlanError.self) { try draft.finalizedResult() }
+        _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
+        let (plan, compiled) = try draft.finalizedResult()
+        #expect(plan.orderedBeatIDs == request.beats.map(\.id))
+        #expect(compiled.clips.count == 6)
+        #expect(try EditEngine.validate(compiled) == ())
+    }
+    @Test
     func toolsCompileAReversibleRuntimeValidDraftAndSupportTargetedChanges() throws {
         let fixture = makeFixture()
         var request = try ProjectEditorialContextBuilder.request(
@@ -52,6 +77,7 @@ struct ProjectEditorialAgentTests {
         ])))
         #expect(revised["ok"] as? Bool == true)
         let reviewed = try object(draft.execute(name: "inspect_draft", arguments: json([:])))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
         #expect(reviewed["ok"] as? Bool == true)
         let (plan, compiled) = try draft.finalizedResult()
         #expect(plan.orderedBeatIDs == [request.beats[0].id, request.beats[2].id, request.beats[1].id])
@@ -183,6 +209,7 @@ struct ProjectEditorialAgentTests {
         ])))
         #expect(added["ok"] as? Bool == true)
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
         let (plan, compiled) = try draft.finalizedResult()
         #expect(plan.brollPlacements.count == 1)
         #expect(try EditEngine.validate(compiled) == ())
@@ -279,6 +306,7 @@ struct ProjectEditorialAgentTests {
         _ = draft.execute(name: "search_footage", arguments: try json(["query": "outdoor landscape", "passage_ids": ["B001"], "limit": 3]))
         #expect(!toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("search_footage"))
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
         #expect(!toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("inspect_draft"))
         #expect(try draft.finalizedResult().0.orderedBeatIDs.count == 3)
     }
@@ -304,6 +332,7 @@ struct ProjectEditorialAgentTests {
 
         #expect(throws: ProjectEditorialPlanError.self) { try draft.finalizedResult() }
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
         #expect(try draft.finalizedResult().0.orderedBeatIDs.count == 3)
     }
 
@@ -362,6 +391,7 @@ struct ProjectEditorialAgentTests {
         #expect((made["passages"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["B001"])
         #expect((made["warnings"] as? [String] ?? []).contains(where: { $0.contains("model-selected passages") && $0.contains("reviewable draft") }))
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
         #expect(try EditEngine.validate(draft.finalizedResult().1) == ())
     }
 
@@ -415,6 +445,7 @@ struct ProjectEditorialAgentTests {
         #expect(revised["ok"] as? Bool == true)
         #expect((revised["warnings"] as? [String] ?? []).contains(where: { $0.contains("reviewable draft") }))
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
         let (plan, compiled) = try draft.finalizedResult()
         #expect(plan.orderedBeatIDs.first == request.beats[0].id)
         #expect(plan.orderedBeatIDs.last == request.beats[2].id)
@@ -444,6 +475,7 @@ struct ProjectEditorialAgentTests {
         #expect(made["durationSeconds"] as? Double == 2)
         #expect((made["warnings"] as? [String] ?? []).contains(where: { $0.contains("reviewable draft") }))
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        _ = draft.execute(name: "review_decision", arguments: try json(["action": "retain"]))
         let (_, compiled) = try draft.finalizedResult()
         #expect(try EditEngine.validate(compiled) == ())
     }
@@ -478,6 +510,7 @@ struct ProjectEditorialAgentTests {
                 "picture_asset_id": "A001"
             ]),
             try chatResponse(tool: "inspect_draft", arguments: [:]),
+            try chatResponse(tool: "review_decision", arguments: ["action": "retain"]),
             try chatResponse(content: "The draft uses three complete thoughts and is ready for review.")
         ])
         let configuration = URLSessionConfiguration.ephemeral
@@ -490,13 +523,13 @@ struct ProjectEditorialAgentTests {
             for: request, in: fixture.project, model: "qwen3.5:4b-q4_K_M",
             limits: ProjectEditorialAgentLimits(maximumRequests: 6, maximumToolCalls: 8, contextTokens: 4_096, outputTokens: 512, unloadModelWhenFinished: false)
         )
-        #expect(result.metrics.modelRequests == 4)
-        #expect(result.metrics.toolCalls == 3)
+        #expect(result.metrics.modelRequests == 5)
+        #expect(result.metrics.toolCalls == 4)
         #expect(result.plan.orderedBeatIDs == request.beats.map(\.id))
         #expect(result.compiledDraft.clips.count == 6)
         #expect(fixture.project.clips.isEmpty)
         let requests = AgentURLProtocol.capturedRequests()
-        #expect(requests.count == 4)
+        #expect(requests.count == 5)
         let first = try #require(try JSONSerialization.jsonObject(with: requests[0]) as? [String: Any])
         #expect(first["tools"] as? [[String: Any]] != nil)
         let second = try #require(try JSONSerialization.jsonObject(with: requests[1]) as? [String: Any])
@@ -524,6 +557,7 @@ struct ProjectEditorialAgentTests {
                 "rationale": "The landscape establishes the outdoor setting."
             ]),
             try chatResponse(tool: "inspect_draft", arguments: [:]),
+            try chatResponse(tool: "review_decision", arguments: ["action": "retain"]),
             try chatResponse(content: "The short story uses three complete thoughts and one relevant establishing shot.")
         ])
         let configuration = URLSessionConfiguration.ephemeral
@@ -538,7 +572,7 @@ struct ProjectEditorialAgentTests {
             agentLimits: ProjectEditorialAgentLimits(maximumRequests: 6, maximumToolCalls: 8, contextTokens: 4_096, outputTokens: 384, unloadModelWhenFinished: false)
         )
         #expect(result.route == .toolAgent)
-        #expect(result.agentMetrics?.modelRequests == 5)
+        #expect(result.agentMetrics?.modelRequests == 6)
         #expect(result.plan.brollPlacements.count == 1)
         #expect(result.compiledDraft.clips.count == 7)
         #expect(try EditEngine.validate(result.compiledDraft) == ())

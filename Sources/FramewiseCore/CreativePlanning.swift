@@ -767,6 +767,10 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                         await progress?(.init(requestNumber: modelRequests, toolCallCount: toolCalls, message: "Requesting the required final draft review"))
                         continue
                     }
+                    guard draft.hasReviewDecision else {
+                        messages.append(["role": "user", "content": "Choose review_decision: retain the draft or select one validated correction. Framewise will apply and inspect it."])
+                        continue
+                    }
                     let (plan, compiled) = try draft.finalizedResult()
                     if limits.unloadModelWhenFinished { try? await unloadModel(named: model) }
                     let elapsed = ProcessInfo.processInfo.systemUptime - started
