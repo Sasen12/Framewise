@@ -8,11 +8,8 @@ public enum ProjectEditorialAgentTools {
         [
             tool("inspect_project", "Summarize the brief, target, tracks, footage, transcripts, and current timeline.", [:], []),
             tool("search_passages", "Find complete spoken passages by topic or wording. Returns stable B### IDs and measured duration.", [
-                "query": string("Words or topic to find", max: 120), "limit": integer("Results, 1 to 12", min: 1, max: 12)
+                "query": string("Words or topic to find", max: 120), "limit": integer("Results, 1 to 8", min: 1, max: 8)
             ], ["query"]),
-            tool("get_passage", "Retrieve one complete transcript passage with its editorial warnings.", [
-                "passage_id": string("Stable transcript ID such as B036", max: 8)
-            ], ["passage_id"]),
             tool("search_footage", "Find available cutaway segments by their sampled visual labels and description. IDs are stable S### values.", [
                 "query": string("Visible subject or scene to find", max: 100), "limit": integer("Results, 1 to 10", min: 1, max: 10)
             ], ["query"]),
@@ -34,6 +31,31 @@ public enum ProjectEditorialAgentTools {
             ], ["segment_id", "passage_id", "rationale"]),
             tool("inspect_draft", "Review the compiled draft order, runtime, beginning, ending, warnings, and cutaway placements.", [:], [])
         ]
+    }
+
+    /// Exposes only tools that make sense for the current editing stage. Small
+    /// local models cannot spend an unlimited loop re-searching the same catalog.
+    public static func definitions(for draft: ProjectEditorialAgentDraft) -> [[String: Any]] {
+        let available: Set<String> = {
+            if !draft.hasDraft {
+                return Set([
+                    draft.hasInspectedProject ? nil : "inspect_project",
+                    draft.canSearchPassages ? "search_passages" : nil,
+                    draft.canCreateDraft ? "make_rough_cut" : nil
+                ].compactMap { $0 })
+            }
+            return Set([
+                draft.canInspectDraft ? "inspect_draft" : nil,
+                draft.canSearchFootage ? "search_footage" : nil,
+                draft.canReviseDraft ? "revise_rough_cut" : nil,
+                "add_cutaway"
+            ].compactMap { $0 })
+        }()
+        return definitions.filter { functionName($0).map(available.contains) == true }
+    }
+
+    private static func functionName(_ tool: [String: Any]) -> String? {
+        (tool["function"] as? [String: Any])?["name"] as? String
     }
 
     private static func tool(_ name: String, _ description: String, _ properties: [String: Any], _ required: [String]) -> [String: Any] {
@@ -94,6 +116,7 @@ public struct ProjectEditorialAgentMetrics: Sendable, Codable, Equatable {
     public var modelRequests: Int
     public var toolCalls: Int
     public var repeatedCallsRejected: Int
+    public var invalidToolCalls: Int
     public var modelElapsedSeconds: Double
     public var promptTokens: Int
     public var generatedTokens: Int
@@ -141,6 +164,14 @@ public struct ProjectEditorialAgentDraft: Sendable {
     private var summary = ""
     private var primaryAssetID: UUID?
     private var compiledDraft: ProjectDocument?
+    private var revealedPassageTokens = Set<String>()
+    private var passageSearchCount = 0
+    private var footageSearchCount = 0
+    private var revisionCount = 0
+    private var roughCutAttemptCount = 0
+    private var projectInspected = false
+    private var draftInspected = false
+    private var runtimeSearchRecoveryUnlocked = false
 
     public init(request: ProjectEditorialRequest, sourceProject: ProjectDocument) {
         self.request = request
@@ -169,6 +200,15 @@ public struct ProjectEditorialAgentDraft: Sendable {
     }
 
     public var hasDraft: Bool { compiledDraft != nil }
+    public var hasInspectedProject: Bool { projectInspected }
+    public var hasInspectedDraft: Bool { draftInspected }
+    public var canSearchPassages: Bool {
+        !hasDraft && passageSearchCount < (runtimeSearchRecoveryUnlocked ? 5 : 3)
+    }
+    public var canCreateDraft: Bool { !hasDraft && roughCutAttemptCount < 3 }
+    public var canSearchFootage: Bool { hasDraft && footageSearchCount < 1 }
+    public var canReviseDraft: Bool { hasDraft && revisionCount < 1 }
+    public var canInspectDraft: Bool { hasDraft && !draftInspected }
 
     /// Executes one named local editing tool. Arguments are a JSON object from
     /// Ollama; malformed or unsafe edits return an error without changing state.
@@ -177,25 +217,82 @@ public struct ProjectEditorialAgentDraft: Sendable {
             let args = try JSONDecoder().decode(Arguments.self, from: data)
             let result: [String: Any]
             switch name {
-            case "inspect_project": result = inspectProject()
-            case "search_passages": result = searchPassages(query: args.query ?? "", limit: args.limit ?? 8)
-            case "get_passage": result = getPassage(args.passage_id ?? "")
-            case "search_footage": result = searchFootage(query: args.query ?? "", limit: args.limit ?? 6)
-            case "make_rough_cut": result = try makeRoughCut(args)
-            case "revise_rough_cut": result = try reviseRoughCut(args)
+            case "inspect_project":
+                guard !projectInspected else { return encode(["ok": false, "error": "Project overview already supplied. Search a transcript topic or build the rough cut."]) }
+                projectInspected = true
+                result = inspectProject()
+            case "search_passages":
+                guard canSearchPassages else {
+                    return encode(["ok": false, "error": "Transcript exploration is complete. Search results contain full passages; build the rough cut now."])
+                }
+                let search = searchPassages(query: args.query ?? "", limit: args.limit ?? 8)
+                if search["ok"] as? Bool != false { passageSearchCount += 1 }
+                result = search
+            case "search_footage":
+                guard canSearchFootage else {
+                    return encode(["ok": false, "error": "Search is available once, after a rough cut. Reuse the existing shortlist and review the draft."])
+                }
+                let search = searchFootage(query: args.query ?? "", limit: args.limit ?? 6)
+                if search["ok"] as? Bool != false { footageSearchCount += 1 }
+                result = search
+            case "make_rough_cut":
+                guard canCreateDraft else {
+                    return encode(["ok": false, "error": "The rough-cut retry limit is complete. Use the remaining offered transcript search to add eligible passages, then finish only if a valid draft can be compiled.", "draftChanged": false])
+                }
+                roughCutAttemptCount += 1
+                do {
+                    result = try makeRoughCut(args)
+                } catch let error as ProjectEditorialPlanError {
+                    if case let .invalidPlan(reason) = error,
+                       reason.contains("maximum available duration") || reason.contains("unavailable") || reason.contains("not available") {
+                        runtimeSearchRecoveryUnlocked = true
+                        let targetMessage = request.requestedDuration.map {
+                            "The requested range starts at \(rounded($0.minimumSeconds)) seconds."
+                        } ?? ""
+                        return encode([
+                            "ok": false,
+                            "error": "\(reason). \(targetMessage) Search for new complete passages and retry; previously returned IDs are omitted from later search results. No draft was changed.",
+                            "draftChanged": false
+                        ])
+                    }
+                    throw error
+                }
+            case "revise_rough_cut":
+                guard canReviseDraft else {
+                    return encode(["ok": false, "error": "The targeted revision allowance has been used. Inspect the current draft and finish."])
+                }
+                result = try reviseRoughCut(args)
             case "add_cutaway": result = try addCutaway(args)
             case "inspect_draft": result = inspectDraft()
             default: return encode(["ok": false, "error": "Unknown editing tool. No edit was made."])
             }
             return encode(result)
         } catch {
-            return encode(["ok": false, "error": String(error.localizedDescription.prefix(280)), "draftChanged": false])
+            return encode(["ok": false, "error": String(Self.argumentError(error).prefix(280)), "draftChanged": false])
         }
+    }
+
+    private static func argumentError(_ error: Error) -> String {
+        guard let decoding = error as? DecodingError else { return error.localizedDescription }
+        let context: DecodingError.Context
+        let expected: String
+        switch decoding {
+        case let .typeMismatch(type, value): context = value; expected = "expected \(type)"
+        case let .valueNotFound(type, value): context = value; expected = "expected a value of type \(type)"
+        case let .keyNotFound(key, value): context = value; expected = "missing required field \(key.stringValue)"
+        case let .dataCorrupted(value): context = value; expected = "value is invalid"
+        @unknown default: return error.localizedDescription
+        }
+        let path = context.codingPath.map(\.stringValue).joined(separator: ".")
+        return "Tool arguments at \(path.isEmpty ? "request" : path): \(expected). \(context.debugDescription)"
     }
 
     public func finalizedResult() throws -> (ProjectEditorialPlan, ProjectDocument) {
         guard !selectedBeatIDs.isEmpty, let compiledDraft else {
             throw ProjectEditorialPlanError.invalidPlan("the agent did not create a valid rough cut")
+        }
+        guard draftInspected else {
+            throw ProjectEditorialPlanError.invalidPlan("inspect the compiled draft after its latest change before finishing")
         }
         let plan = ProjectEditorialPlan(
             intent: intent, summary: summary, primaryAssetID: primaryAssetID,
@@ -220,7 +317,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
         ]
     }
 
-    private func searchPassages(query: String, limit: Int) -> [String: Any] {
+    private mutating func searchPassages(query: String, limit: Int) -> [String: Any] {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return ["ok": false, "error": "Enter one or more topic words.", "results": []]
         }
@@ -230,18 +327,22 @@ public struct ProjectEditorialAgentDraft: Sendable {
             let overlap = terms.intersection(text).count
             let phraseBoost = beat.transcript.localizedCaseInsensitiveContains(query) ? 4 : 0
             let score = overlap * 3 + phraseBoost
-            return score > 0 ? (score, index, beat) : nil
+            let token = tokenByBeatID[beat.id] ?? ""
+            return score > 0 && !revealedPassageTokens.contains(token) ? (score, index, beat) : nil
         }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
-        let results = indexed.prefix(min(12, max(1, limit))).map { _, _, beat in passage(beat) }
-        return ["ok": true, "query": String(query.prefix(120)), "count": results.count, "results": results]
-    }
-
-    private func getPassage(_ token: String) -> [String: Any] {
-        guard let beat = beatByToken[token] else { return ["ok": false, "error": "That passage ID is not in this project."] }
-        return ["ok": true, "passage": passage(beat)]
+        let selected = indexed.prefix(min(8, max(1, limit))).map { $0.2 }
+        for beat in selected {
+            if let token = tokenByBeatID[beat.id] { revealedPassageTokens.insert(token) }
+        }
+        let results = selected.map(passage)
+        return ["ok": true, "query": String(query.prefix(120)), "count": results.count, "results": results,
+                "note": results.isEmpty ? "No new passages matched. Search a different story topic." : "Full passages are shown; later searches will omit these IDs."]
     }
 
     private func searchFootage(query: String, limit: Int) -> [String: Any] {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return ["ok": false, "error": "Enter one visible subject or scene to find.", "results": []]
+        }
         let terms = words(query)
         let hits = request.segmentCatalog.enumerated().compactMap { index, segment -> (Int, Int, ProjectEditorialFootageSegment)? in
             let evidence = words(segment.context.semanticDescription + " " + segment.context.sourceName + " " + segment.context.visualLabels.map(\.name).joined(separator: " "))
@@ -288,7 +389,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
         )
         let old = (selectedBeatIDs, intent, summary, primaryAssetID, compiledDraft)
         selectedBeatIDs = optimized; intent = proposedIntent; summary = proposedSummary
-        primaryAssetID = proposedPrimary; cutaways = []
+        primaryAssetID = proposedPrimary; cutaways = []; draftInspected = false
         do { compiledDraft = try compileCurrentDraft() }
         catch {
             selectedBeatIDs = old.0; intent = old.1; summary = old.2
@@ -336,9 +437,11 @@ public struct ProjectEditorialAgentDraft: Sendable {
         let protected = Set([revised.first, revised.last].compactMap { $0 })
         let optimized = try ProjectEditorialRuntimeOptimizer.select(orderedBeatIDs: revised, requiredBeatIDs: protected, request: request)
         let oldIDs = selectedBeatIDs
+        let oldInspection = draftInspected
         selectedBeatIDs = optimized
-        do { compiledDraft = try compileCurrentDraft() }
-        catch { selectedBeatIDs = oldIDs; throw error }
+        draftInspected = false
+        do { compiledDraft = try compileCurrentDraft(); revisionCount += 1 }
+        catch { selectedBeatIDs = oldIDs; draftInspected = oldInspection; throw error }
         return draftSummary(note: "Applied one targeted (action) change and recompiled the disposable draft.")
     }
 
@@ -359,8 +462,10 @@ public struct ProjectEditorialAgentDraft: Sendable {
             throw ProjectEditorialPlanError.invalidBroll(segment.id, "sampled visual labels do not support this dialogue")
         }
         cutaways.append(ProjectBrollPlacement(segmentID: segment.id, anchorBeatID: beat.id, rationale: rationale))
+        let oldInspection = draftInspected
+        draftInspected = false
         do { compiledDraft = try compileCurrentDraft() }
-        catch { cutaways.removeLast(); throw error }
+        catch { cutaways.removeLast(); draftInspected = oldInspection; throw error }
         return draftSummary(note: "Cutaway added after Framewise's visual relevance gate; the interview audio remains on its dialogue track.")
     }
 
@@ -372,8 +477,9 @@ public struct ProjectEditorialAgentDraft: Sendable {
         return try ProjectEditorialPlanCompiler.compile(plan, for: request, in: source)
     }
 
-    private func inspectDraft() -> [String: Any] {
+    private mutating func inspectDraft() -> [String: Any] {
         guard compiledDraft != nil else { return ["ok": false, "error": "No rough cut exists yet."] }
+        draftInspected = true
         return draftSummary(note: "This is the compiled disposable draft. No source project has been changed.")
     }
 

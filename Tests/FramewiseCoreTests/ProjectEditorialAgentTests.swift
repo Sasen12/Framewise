@@ -50,6 +50,8 @@ struct ProjectEditorialAgentTests {
             "action": "move", "passage_id": "B003", "other_id": "B002"
         ])))
         #expect(revised["ok"] as? Bool == true)
+        let reviewed = try object(draft.execute(name: "inspect_draft", arguments: json([:])))
+        #expect(reviewed["ok"] as? Bool == true)
         let (plan, compiled) = try draft.finalizedResult()
         #expect(plan.orderedBeatIDs == [request.beats[0].id, request.beats[2].id, request.beats[1].id])
         #expect(plan.brollPlacements.count == 1)
@@ -79,6 +81,86 @@ struct ProjectEditorialAgentTests {
         #expect(result["draftChanged"] as? Bool == false)
         let review = try object(draft.execute(name: "inspect_draft", arguments: json([:])))
         #expect((review["cutaways"] as? [Any])?.isEmpty == true)
+    }
+
+    @Test
+    func toolSurfaceNarrowsByStageAndRequiresReviewAfterTheLastEdit() throws {
+        let fixture = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)) == ["inspect_project", "search_passages", "make_rough_cut"])
+        let malformed = try object(draft.execute(name: "search_passages", arguments: json(["query": 7])))
+        #expect((malformed["error"] as? String)?.contains("query") == true)
+        #expect((malformed["error"] as? String)?.contains("expected String") == true)
+
+        _ = draft.execute(name: "inspect_project", arguments: try json([:]))
+        for query in ["first outdoor", "second outdoor", "third outdoor"] {
+            _ = draft.execute(name: "search_passages", arguments: try json(["query": query, "limit": 8]))
+        }
+        #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)) == ["make_rough_cut"])
+
+        _ = draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B001", "B002", "B003"],
+            "intent": "Tell the supplied interview story clearly.",
+            "summary": "Three complete thoughts introduce, develop, and resolve the story.",
+            "picture_asset_id": "A001"
+        ]))
+        #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("search_footage"))
+        #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("inspect_draft"))
+
+        _ = draft.execute(name: "search_footage", arguments: try json(["query": "outdoor landscape", "limit": 6]))
+        #expect(!toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("search_footage"))
+        _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        #expect(!toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("inspect_draft"))
+        #expect(try draft.finalizedResult().0.orderedBeatIDs.count == 3)
+    }
+
+    @Test
+    func runtimeRejectionUnlocksTwoTargetedSearchesWithoutRepeatingShownPassages() throws {
+        let fixture = makeFixture()
+        var project = fixture.project
+        let captionTrackID = try #require(project.captionTrack?.id)
+        project.captions.append(contentsOf: [
+            Caption(trackID: captionTrackID, startFrame: 150, endFrame: 175, text: "Fourth thought about trust."),
+            Caption(trackID: captionTrackID, startFrame: 200, endFrame: 225, text: "Fifth thought about service.")
+        ])
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a three second story.", in: project)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 3, maximumSeconds: 3)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: project)
+
+        _ = draft.execute(name: "inspect_project", arguments: try json([:]))
+        for topic in ["first thought", "second thought", "third thought"] {
+            _ = draft.execute(name: "search_passages", arguments: try json(["query": topic, "limit": 1]))
+        }
+        #expect(!ProjectEditorialAgentTools.definitions(for: draft).contains {
+            (($0["function"] as? [String: Any])?["name"] as? String) == "search_passages"
+        })
+
+        let tooShort = try object(draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B001"],
+            "intent": "Tell a clear short story.",
+            "summary": "A complete opening thought introduces the story.",
+            "picture_asset_id": "A001"
+        ])))
+        #expect(tooShort["ok"] as? Bool == false)
+        #expect((tooShort["error"] as? String)?.contains("requested range starts at") == true)
+        #expect(draft.hasDraft == false)
+        #expect(draft.canSearchPassages == true)
+
+        let recovery = try object(draft.execute(name: "search_passages", arguments: try json(["query": "fourth thought", "limit": 1])))
+        let recoveryResults = try #require(recovery["results"] as? [[String: Any]])
+        #expect(recoveryResults.first?["id"] as? String == "B004")
+        #expect(draft.canSearchPassages == true)
+        let made = try object(draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B001", "B002", "B004"],
+            "intent": "Introduce, develop, and resolve the story.",
+            "summary": "Three complete transcript passages form the short story.",
+            "picture_asset_id": "A001"
+        ])))
+        #expect(made["ok"] as? Bool == true)
+        _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        #expect(made["durationSeconds"] as? Double == 3)
+        #expect(try EditEngine.validate(draft.finalizedResult().1) == ())
     }
 
     @Test
@@ -120,6 +202,32 @@ struct ProjectEditorialAgentTests {
         #expect(messages.contains(where: { $0["role"] as? String == "tool" && $0["tool_name"] as? String == "inspect_project" }))
     }
 
+    @Test
+    func repeatedRejectedToolRequestsStopBeforeTheGlobalCallLimit() async throws {
+        let fixture = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)
+        let repeatedSearch = try chatResponse(tool: "search_passages", arguments: ["query": "first outdoor", "limit": 1])
+        AgentURLProtocol.configure(responses: Array(repeating: repeatedSearch, count: 5))
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AgentURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        var failure: Error?
+        do {
+            _ = try await provider.generateAgenticProjectPlan(
+                for: request, in: fixture.project, model: "qwen3.5:4b-q4_K_M",
+                limits: ProjectEditorialAgentLimits(maximumRequests: 8, maximumToolCalls: 8, contextTokens: 4_096, outputTokens: 512, unloadModelWhenFinished: false)
+            )
+        } catch {
+            failure = error
+        }
+        #expect(failure?.localizedDescription.contains("three consecutive repeated tool requests") == true)
+        #expect(AgentURLProtocol.capturedRequests().count == 4)
+        #expect(fixture.project.clips.isEmpty)
+    }
+
     private func makeFixture() -> Fixture {
         var project = ProjectDocument(name: "Agent Fixture")
         let interview = MediaAsset(name: "C0046 interview", path: "/private/interview.mov", duration: .init(value: 30, timescale: 1), width: 3_840, height: 2_160, nominalFrameRate: 25)
@@ -151,6 +259,10 @@ struct ProjectEditorialAgentTests {
 
     private func object(_ string: String) throws -> [String: Any] {
         try #require(try JSONSerialization.jsonObject(with: Data(string.utf8)) as? [String: Any])
+    }
+
+    private func toolNames(_ definitions: [[String: Any]]) -> Set<String> {
+        Set(definitions.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
     }
 
     private func chatResponse(tool: String, arguments: [String: Any]) throws -> Data {

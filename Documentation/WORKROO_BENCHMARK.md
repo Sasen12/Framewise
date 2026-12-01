@@ -1,5 +1,11 @@
 # Workroo autonomous edit benchmark — 1 December 2026
 
+## Experimental agentic tool-call path — 1 December 2026
+
+The bounded project-editing agent was tested with the same Qwen3.5 4B, brief, cached 81 passages, 33 visual candidates, and deterministic compiler as the static planner; generated opaque segment IDs differed, and the agent used 12,288 context tokens versus 9,216 for the static run. The model found the brake-pad incident, trust-development, and good-mechanic ending, but its first candidate covered only about 33.6 seconds of the 120–180 second request. A second candidate was still too short. The model then issued three malformed passage-search calls and repeated rejected calls until the 20-tool-call budget stopped it.
+
+The failed run used 9 model requests and 20 tool calls in 46.04 seconds. Eight repeated calls were rejected; six other tool results were rejected (two too-short cuts, one search-budget overrun, and three malformed arguments). Sampled Ollama RSS peaked at 4,804.6 MiB; sampled system free memory bottomed at 29%. It made no valid draft or render, so it has no editorial-quality, B-roll, caption, audio, runtime, or export result. Input, model, timing, and recovery details are in [AGENTIC_EDITING_EXPERIMENT.md](AGENTIC_EDITING_EXPERIMENT.md). This is a failed architecture experiment, not an editorial pass.
+
 ## Qwen3.5 4B phone/computer grounding follow-up — 1 December 2026
 
 This follow-up reran the current Qwen3.5 4B planner after separating specific phone, computer, and tablet grounding concepts. It reused the 12-file cached transcript (366 cues, 81 passages), the same 33 sparse visual candidates, brief, deterministic compiler, validators, and export path. The first outline prompt SHA remained `6c8b83be9b02d72f9210be19757b403bffaf6ec0943b2d299d28b79681fb5b44`. The requested context changed from 9,216 tokens in the earlier 4B run to 12,288 here, so this is not a clean A/B test of the grounding change. No images were sent and no footage was retranscribed.

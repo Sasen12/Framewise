@@ -661,9 +661,18 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         let started = ProcessInfo.processInfo.systemUptime
         let url = try endpoint("chat")
         let system = """
-        You are an autonomous documentary editor working through Framewise's local editing tools. Read the user's creative brief as ordinary language; it may be informal or incomplete. Inspect the project, search complete transcript passages and visible footage labels, build a rough cut, inspect the compiled result, and make only targeted changes that improve the brief. Preserve the speaker's meaning. Never invent dialogue, facts, events, identities, or visual actions. Sampled labels are weak evidence, not proof. Avoid generic setup when a brief requests a specific story hook. End on a complete, natural thought. Use only the available tool IDs. Framewise chooses exact source ranges, timing, tracks, captions, and runtime. Do not estimate seconds or timestamps. Keep the tool work focused and stop when the edit is coherent.
+        You are a documentary editor using Framewise's local editing tools. Preserve meaning and causal context. Never invent dialogue, facts, events, identities, or visual actions. Sampled visual labels are weak evidence, not proof. Framewise calculates exact source ranges, timing, tracks, captions, and runtime; never estimate timestamps or durations.
+
+        Follow the offered tools through these phases:
+        1. Inspect the project once.
+        2. Search for up to three distinct transcript topics: the requested opening, the main development, and the conclusion. Results contain complete spoken passages; do not request them again by ID. Do not repeat or rephrase a search.
+        3. Build the rough cut promptly using selected B### IDs in a coherent story order. Include a natural opening and complete ending, and cover the requested runtime. Do this before exploring cutaways. If validation says the selected passages are too short or an ID is unavailable, use any newly offered transcript search for a different topic before retrying; do not repeat the same failed selection.
+        4. After the cut exists, use at most one footage search for visibly supported material. Add only relevant S### cutaways over selected passages.
+        5. Inspect the compiled draft after its last change. Make at most one targeted revision, then inspect it again. Finish only after reviewing the draft.
+
+        Only use tools currently offered and IDs returned by Framewise. If the material does not support a requested event, do not imply that it does. Keep decisions focused and stop once the draft is coherent.
         """
-        let user = "Creative brief (verbatim):\n\(request.creativeBrief)\n\nBegin by inspecting the project. Use the available tools to explore and iteratively build a disposable rough cut. Review the returned timeline state before finishing."
+        let user = "Creative brief (verbatim):\n\(request.creativeBrief)\n\nCreate and review one disposable rough cut. The tools offered will narrow as you move through the editing stages."
         var messages: [[String: Any]] = [
             ["role": "system", "content": system],
             ["role": "user", "content": user]
@@ -672,11 +681,13 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         var modelRequests = 0
         var toolCalls = 0
         var repeatedCallsRejected = 0
+        var invalidToolCalls = 0
         var modelNanoseconds: UInt64 = 0
         var promptTokens = 0
         var generatedTokens = 0
         var eventLog: [String] = []
         var seenCallFingerprints = Set<String>()
+        var consecutiveRepeatedCallsRejected = 0
         var finalMessage = ""
 
         do {
@@ -689,7 +700,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                     "stream": false,
                     "keep_alive": "2m",
                     "think": false,
-                    "tools": ProjectEditorialAgentTools.definitions,
+                    "tools": ProjectEditorialAgentTools.definitions(for: draft),
                     "options": [
                         "temperature": 0, "num_ctx": limits.contextTokens,
                         "num_predict": limits.outputTokens
@@ -718,6 +729,11 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                     guard draft.hasDraft else {
                         throw OllamaProviderError.invalidPlanResponse("The agent finished without creating a compiled rough cut.")
                     }
+                    guard draft.hasInspectedDraft else {
+                        messages.append(["role": "user", "content": "The draft cannot be finished yet. Call inspect_draft to review the compiled timeline after its latest change, then finish."])
+                        await progress?(.init(requestNumber: modelRequests, toolCallCount: toolCalls, message: "Requesting the required final draft review"))
+                        continue
+                    }
                     let (plan, compiled) = try draft.finalizedResult()
                     if limits.unloadModelWhenFinished { try? await unloadModel(named: model) }
                     let elapsed = ProcessInfo.processInfo.systemUptime - started
@@ -727,6 +743,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                         metrics: ProjectEditorialAgentMetrics(
                             modelRequests: modelRequests, toolCalls: toolCalls,
                             repeatedCallsRejected: repeatedCallsRejected,
+                            invalidToolCalls: invalidToolCalls,
                             modelElapsedSeconds: Double(modelNanoseconds) / 1_000_000_000,
                             promptTokens: promptTokens, generatedTokens: generatedTokens,
                             elapsedSeconds: elapsed
@@ -749,16 +766,27 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                     let result: String
                     if !seenCallFingerprints.insert(fingerprint).inserted {
                         repeatedCallsRejected += 1
+                        consecutiveRepeatedCallsRejected += 1
                         result = #"{"ok":false,"error":"That exact tool request was already attempted. Use the feedback to make a different targeted decision.","draftChanged":false}"#
                     } else {
+                        consecutiveRepeatedCallsRejected = 0
                         result = draft.execute(name: name, arguments: argumentData)
                     }
                     eventLog.append("\(name): \(result.prefix(180))")
+                    let outcome = (try? JSONSerialization.jsonObject(with: Data(result.utf8)) as? [String: Any])
+                    if outcome?["ok"] as? Bool == false { invalidToolCalls += 1 }
+                    let detail = Self.agentToolCallSummary(name: name, arguments: arguments)
+                    let failure = (outcome?["ok"] as? Bool == false)
+                        ? " · \(String((outcome?["error"] as? String ?? "choice rejected").prefix(100)))"
+                        : " · accepted"
                     await progress?(.init(
                         requestNumber: modelRequests, toolCallCount: toolCalls,
-                        message: Self.agentProgressLabel(for: name)
+                        message: "\(name)\(detail.isEmpty ? "" : " · \(detail)")\(failure)"
                     ))
                     messages.append(["role": "tool", "tool_name": name, "content": result])
+                    if consecutiveRepeatedCallsRejected >= 3 {
+                        throw OllamaProviderError.invalidPlanResponse("Stopped after three consecutive repeated tool requests. No valid draft was applied.")
+                    }
                 }
             }
             throw OllamaProviderError.invalidPlanResponse("The agent reached its bounded model-request limit before returning a finished draft.")
@@ -771,13 +799,28 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
     private static func agentProgressLabel(for tool: String) -> String {
         switch tool {
         case "inspect_project": "Reviewing project footage and transcript"
-        case "search_passages", "get_passage": "Finding complete interview moments"
+        case "search_passages": "Finding complete interview moments"
         case "search_footage": "Checking available cutaways"
         case "make_rough_cut": "Building a first cut"
         case "revise_rough_cut": "Improving a specific moment"
         case "add_cutaway": "Placing a supported cutaway"
         case "inspect_draft": "Reviewing the draft timeline"
         default: "Updating the draft"
+        }
+    }
+
+    private static func agentToolCallSummary(name: String, arguments: [String: Any]) -> String {
+        switch name {
+        case "search_passages", "search_footage":
+            return String((arguments["query"] as? String ?? "").prefix(80))
+        case "make_rough_cut":
+            let ids = arguments["passage_ids"] as? [String] ?? []
+            return "\(ids.count) passages [\(ids.prefix(12).joined(separator: ", "))]"
+        case "revise_rough_cut":
+            return "\(arguments["action"] as? String ?? "") \(arguments["passage_id"] as? String ?? "") \(arguments["other_id"] as? String ?? "")"
+        case "add_cutaway":
+            return "\(arguments["segment_id"] as? String ?? "") over \(arguments["passage_id"] as? String ?? "")"
+        default: return ""
         }
     }
 

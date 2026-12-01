@@ -125,6 +125,15 @@
       "mode": "incremental",
       "usage_available": false,
       "note": "Semantic extraction token usage was not exposed by the collaboration tool; zero fields are unmetered placeholders."
+    },
+    {
+      "date": "2026-12-01",
+      "input_tokens": 0,
+      "output_tokens": 0,
+      "files": 9,
+      "mode": "incremental",
+      "usage_available": false,
+      "note": "Semantic extraction usage was not exposed by the collaboration tool; zero fields are unmetered placeholders."
     }
   ],
   "total_input_tokens": 0,
