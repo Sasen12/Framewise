@@ -2,6 +2,19 @@
 
 Status: ACTIVE
 
+## Deterministic sufficiency investigation — 1 December 2026
+- User requests a backend candidate-pool solution with no extra inference or full documentary benchmark; preserve existing agent/static planner and source safety. No implementation has been completed yet.
+- Cached `build/FramewiseA10f568InputManifest.json` shows the three failed selections contained 72.16, 90.84 and 113.00 seconds respectively against a 120-second minimum. The third sequence moved B056, the intended conclusion, away from the end; appending material without preserving model-selected boundary intent can damage narrative. The full catalog has 659.52 summed seconds but this is not proof of non-overlapping usable content.
+- `ProjectEditorialAgentDraft.makeRoughCut` in `Sources/FramewiseCore/ProjectEditorialAgent.swift` passes only model-selected IDs to `ProjectEditorialRuntimeOptimizer.select`; `ProjectEditorialPlanCompiler.compile` independently invokes `validateRequestedDuration`, so a reviewable short draft requires an explicit, surfaced relaxation mechanism rather than merely altering the optimizer. Source overlaps, repeats, and protected anchors must be handled before claiming sufficiency.
+- Next: implement and test a model-ranked candidate expansion contract with measured distinct source coverage and explicit warnings for infeasibility, retaining anchors and isolation; use cached Workroo evidence and targeted non-documentary, overlap and conflict fixtures. Do not repeat the full benchmark during this intervention. Graphify refresh remains pending. No model download or render performed.
+
+## Pause checkpoint — matched benchmark and regression complete — 1 December 2026
+- Full arm64 suite passed 157 tests across six suites and built the app/framework: `build/FramewiseA10f568FullRegression.log`.
+- Exact normalized cached Workroo manifest match was verified: 12 assets, 81 passages, 33 footage segments; 12/12 transcript caches reused.
+- Matched Gemma4 12B run (`gemma4:12b-it-qat`, 12,288 context, 14 request / 20 tool caps) failed to create a draft after three undersized attempts with 6, 8 and 10 passages, then transcript search was exhausted. Planning 167.01 s, process 168.25 s, 161 memory samples, peak runner RSS 8,288.1 MiB, minimum sampled free memory 7%. No B-roll search, output timeline, rendered video, or editorial score. Ollama unloaded after run; current sampled free memory 77%.
+- Reports committed and pushed as `051f330 docs: record matched candidate pool benchmark`; implementation checkpoint `a10f568` remains on the remote branch. `Documentation/WORKROO_BENCHMARK.md` and `Documentation/AGENTIC_EDITING_EXPERIMENT.md` record the outcome. `git status` was clean immediately after the push.
+- Remaining: refresh Graphify incrementally to include the new/changed source and handoff/report files; then resume by inspecting the exact cumulative search responses and testing a ranked-pool-to-runtime-optimizer handoff with fixtures before another model benchmark. Do not increase the model, context, request or retry budgets. No new model downloaded.
+
 ## Matched A10f568 validation — 1 December 2026
 - `xcodebuild ... CODE_SIGNING_ALLOWED=NO test` passed **157 tests across six suites** and built `Framewise.app` and `FramewiseCore.framework`; log `build/FramewiseA10f568FullRegression.log`. No build errors. Simulator-version warning is unrelated to the macOS test target.
 - Recompiled `build/FramewiseWorkrooAgenticBenchmarkA10f568`. Cached preflight reused 12/12 transcripts (366 cues). Normalized manifest exactly equals the previous cached manifest: same brief, runtime target, 81 passages, 33 visual windows, 12 assets.
