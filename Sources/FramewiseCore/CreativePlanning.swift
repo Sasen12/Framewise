@@ -638,6 +638,39 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         }
     }
 
+    /// Selects one production route from live model capabilities. The app and
+    /// benchmark call this same boundary so tool-capable models cannot silently
+    /// bypass the staged editorial workflow.
+    public func generateProjectPlanForEditing(
+        for request: ProjectEditorialRequest,
+        in sourceProject: ProjectDocument,
+        model: String,
+        options: LocalAIPlanningOptions = LocalAIPlanningOptions(),
+        modelCapabilities: LocalAIModelCapabilities = LocalAIModelCapabilities(),
+        segmentImages: [String: Data] = [:],
+        agentLimits: ProjectEditorialAgentLimits = ProjectEditorialAgentLimits(),
+        progress: (@Sendable (ProjectEditorialAgentProgress) async -> Void)? = nil
+    ) async throws -> ProjectEditorialGenerationResult {
+        if modelCapabilities.supportsTools == true {
+            let agent = try await generateAgenticProjectPlan(
+                for: request, in: sourceProject, model: model, limits: agentLimits, progress: progress
+            )
+            return ProjectEditorialGenerationResult(
+                plan: agent.plan, compiledDraft: agent.compiledDraft, route: .toolAgent,
+                agentMetrics: agent.metrics, agentEvents: agent.events, finalMessage: agent.finalMessage
+            )
+        }
+        let plan = try await generateProjectPlan(
+            for: request, model: model, options: options,
+            modelCapabilities: modelCapabilities, segmentImages: segmentImages
+        )
+        let compiled = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: sourceProject)
+        return ProjectEditorialGenerationResult(
+            plan: plan, compiledDraft: compiled, route: .structuredPlanner,
+            agentMetrics: nil, agentEvents: [], finalMessage: ""
+        )
+    }
+
     /// Plans a project in bounded passes so language models select narrative beats
     /// and prevalidated footage IDs. Exact source and timeline timing stay in the
     /// deterministic engine. An invalid decision retries only its current stage.
@@ -667,8 +700,8 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         1. Inspect the project once.
         2. Search for up to three distinct transcript topics: the requested opening, the main development, and the conclusion. Results contain complete spoken passages; do not request them again by ID. Do not repeat or rephrase a search.
         3. `inspect_project` includes a deterministic pool of complete, diverse, relevant passages whose usable duration has been expanded to cover the request where possible. Choose the narrative direction and sequence, placing your preferred opening first and conclusion last. Pass ranked alternatives to `make_rough_cut`; Framewise preserves the endpoints and selects the runtime-fitting subset. Search for more material only when a story topic is genuinely missing, never merely to meet duration. Do not calculate timestamps.
-        4. After the cut exists, use at most one footage search with one to four selected B### passage IDs. The results identify direct, contextual, and illustrative choices. Use contextual shots to establish a related setting, industry, people, or workflow, and illustrative shots for abstract mood, pacing, or continuity. Do not force literal correspondence to every sentence. A specific incident, repair, or device action still needs matching visual evidence; never imply that general footage proves that event.
-        5. Inspect the compiled draft after its last change. Make at most one targeted revision, then inspect it again. Finish only after reviewing the draft.
+        4. After you create the rough cut, Framewise automatically searches the local footage catalog and gives you a bounded shortlist for representative selected passages. Consider the candidates; use add_cutaway only when a shot improves the story, and leave irrelevant footage unused. Results identify direct, contextual, and illustrative choices. Do not imply that general footage proves a specific incident or action.
+        5. Inspect the compiled draft after its last change. Treat openingReview, closingReview, continuityReview, and warnings as required creative checks, not passive notes. For a flagged opening or ending, compare its adjacent context and supplied alternatives; retain, replace, or add a passage only when it improves completeness and meaning. Review the ordered passages for jumps and use one targeted revision when needed. Never invent or silently insert dialogue. Inspect again after any change and finish only after this review.
 
         Only use tools currently offered and IDs returned by Framewise. If the material does not support a requested event, do not imply that it does. Keep decisions focused and stop once the draft is coherent.
         """

@@ -184,9 +184,11 @@ struct FramewiseWorkrooAgenticBenchmark {
             let contextTokens = Int(ProcessInfo.processInfo.environment["FRAMEWISE_BENCHMARK_CONTEXT_TOKENS"] ?? "12288") ?? 12_288
             let maximumRequests = min(16, max(1, Int(ProcessInfo.processInfo.environment["FRAMEWISE_BENCHMARK_MAX_REQUESTS"] ?? "12") ?? 12))
             print("AGENT LIMITS: \(maximumRequests) model requests · 20 editing-tool calls · context \(contextTokens)")
-            let agent = try await provider.generateAgenticProjectPlan(
+            let generation = try await provider.generateProjectPlanForEditing(
                 for: request, in: prepared.project, model: model,
-                limits: ProjectEditorialAgentLimits(
+                options: LocalAIPlanningOptions(qualityPreset: .balanced, contextWindowOverride: contextTokens),
+                modelCapabilities: capabilities,
+                agentLimits: ProjectEditorialAgentLimits(
                     maximumRequests: maximumRequests, maximumToolCalls: 20, contextTokens: contextTokens,
                     outputTokens: 1_024, unloadModelWhenFinished: true
                 ),
@@ -194,12 +196,15 @@ struct FramewiseWorkrooAgenticBenchmark {
                     print("AGENT \(update.requestNumber) · \(update.toolCallCount) tools · \(update.message)")
                 }
             )
-            plan = agent.plan
-            agentMetrics = agent.metrics
-            compiledAgentDraft = agent.compiledDraft
-            agentEvents = agent.events
-            print("AGENT METRICS: requests \(agent.metrics.modelRequests) · tool calls \(agent.metrics.toolCalls) · repeated rejected \(agent.metrics.repeatedCallsRejected) · model \(String(format: "%.2f", agent.metrics.modelElapsedSeconds))s · total \(String(format: "%.2f", agent.metrics.elapsedSeconds))s · tokens \(agent.metrics.promptTokens)/\(agent.metrics.generatedTokens)")
-            print("AGENT FINAL: \(agent.finalMessage)")
+            plan = generation.plan
+            agentMetrics = generation.agentMetrics
+            compiledAgentDraft = generation.compiledDraft
+            agentEvents = generation.agentEvents
+            print("PRODUCTION ROUTE: \(generation.route.rawValue)")
+            if let metrics = generation.agentMetrics {
+                print("AGENT METRICS: requests \(metrics.modelRequests) · tool calls \(metrics.toolCalls) · repeated rejected \(metrics.repeatedCallsRejected) · model \(String(format: "%.2f", metrics.modelElapsedSeconds))s · total \(String(format: "%.2f", metrics.elapsedSeconds))s · tokens \(metrics.promptTokens)/\(metrics.generatedTokens)")
+                print("AGENT FINAL: \(generation.finalMessage)")
+            }
         } catch {
             print("MODEL PLANNING ELAPSED: \(String(format: "%.2f", Date().timeIntervalSince(planningStarted)))s")
             print("PLAN REJECTED WITHOUT APPLYING EDITS: \(error.localizedDescription)")

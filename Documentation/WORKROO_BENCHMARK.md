@@ -1,5 +1,37 @@
 # Workroo autonomous edit benchmark — 1 December 2026
 
+## Production orchestration integration — matched Gemma run — 1 December 2026
+
+This run used the same user-facing generation dispatcher now called by `InspectorPanel` and the benchmark harness. It selected the tool-agent route for `gemma4:12b-it-qat`; the structured planner remains the fallback for models without reported tool support. Inputs and inference settings matched the preceding Gemma run: same Workroo brief and 12 sources, cached media evidence (12/12 transcript caches, 366 cues, 81 passages, 33 visual windows), 12,288-token context, 14-request/20-tool ceilings and bounded output. No models were downloaded, footage was not reanalysed, and the source project/media were not changed.
+
+| Measure | Previous matched run | Production orchestration run |
+| --- | ---: | ---: |
+| Model requests / editing-tool calls | 8 / 7 | 9 / 8 |
+| Invalid / repeated tool calls | 2 / 0 | 1 / 0 |
+| Model time / agent planning / render | 100.99 / 105.37 / 24.07 s | 213.19 / 232.60 / 30.81 s |
+| Raw import-to-export | 129.87 s | 263.83 s |
+| Selected passages / compiled duration | 6 / 65.68 s | 7 / 83.40 s |
+| Cutaways / burned-in captions | 0 / 37 | 1 / 48 |
+| Peak sampled Ollama runner RSS / minimum sampled free memory | 8,619.2 MiB / 11% | 8,144.1 MiB / 7% |
+| Export | 3840×2160 H.264/25 fps, AAC stereo/48 kHz; 190.9 MiB | 3840×2160 H.264/25 fps, AAC stereo/48 kHz; 242,116,484 bytes |
+| Full decode | Passed | Passed |
+
+The automatic post-cut footage shortlist was delivered to Gemma without a search request. It included the candidate selected as S021/C0041 over B042; the choice passed production relevance validation, was compiled on V2 over the paired interview audio, and is visible in the exported frame. The actual cutaway shows a person using a workstation/browser and supports the surrounding discussion about building trust and a service solution. This closes the former discovery → candidate delivery → model selection → validation → compile → render gap for a real customer-facing edit path. The shortlist does not force irrelevant B-roll into the timeline.
+
+### Rendered quality and remaining failure
+
+The selected passages form a recognizable arc from a brake-pad customer conflict, through trust and customer-progress features, to the mechanic/trust conclusion. However, the edit is still not customer-ready: it runs 83.40 seconds against the 120–180-second request, opens on the incomplete “So replacing the brake pad, as soon as I…” even though adjacent setup B035 and alternatives were supplied, and includes fragmented/mistranscribed speech. The ending resolves thematically and the last caption includes “well, right?” No human-reviewed transcript is available, so caption accuracy cannot be scored against ground truth. The successful full decode proves file integrity, not editorial quality or audio mix quality.
+
+The run trace locates the remaining orchestration failure after draft inspection. Gemma called `inspect_draft`, then recognized in its response that runtime was short and proposed B035 plus other passages in prose. It did not call the available `revise_rough_cut`; instead, it called `search_passages` after transcript exploration was closed. Framewise returned the invalid-call explanation, and the model never converted its proposed correction into an editing action. The incomplete opening therefore survived because the model did not act on the actionable review, not because context retrieval, candidate validation, compilation or rendering lost it. The ending was not flagged as incomplete. The mechanical stage guard prevents finalization without project inspection and a post-edit draft inspection, but review awareness alone has not yet produced reliable follow-through.
+
+This is a measurable infrastructure improvement over the previous run: one relevant cutaway survives the same app/benchmark route and is rendered, the runtime is 17.72 seconds longer, and one fewer invalid tool call occurred. It is **not** an editorial pass: duration compliance still fails, the opening is incomplete, and ASR wording is weak. Model/planning time approximately doubled. The new automatic search itself is deterministic and adds no model call; increased model time comes from the agent's extra response/review cycle and transcript searches. Do not increase request/tool budgets or repeat the full benchmark yet. Next independently test a constrained post-review correction decision so the model's choice is expressed as an available edit action, while retaining its authority to keep or change passages.
+
+### Memory and artifacts
+
+The one-second sampler recorded 254 samples, peak Ollama runner RSS **8,144.1 MiB**, and minimum sampled system-free estimate **7%**. The benchmark-process RSS field read zero because the sampler's executable-name filter did not match the compiled benchmark process. Application-process peak RSS is therefore **not measured**; neither sample is an OS-recorded unified-memory high-water mark.
+
+Artifacts: `build/FramewiseWorkrooOrchestrationGemma12BRun.log`, `...Metrics.json`, `...Memory1s.jsonl`, `...InputManifest.json`, `.frameproj`, `.mov`, `.srt`, `...Contact.jpg`, `...Open.jpg`, `...Cutaway.jpg`, and `...End.jpg`. The actual opening, cutaway and ending frames were visually inspected; the full 83.4-second file decoded with FFmpeg. The full test log is `build/FramewiseProductionOrchestrationRegression.log` (167 tests in six suites); focused agent tests are `build/FramewiseOrchestrationFocusedTests.log` (17 tests).
+
 ## Matched Gemma run after narrative ownership correction — 1 December 2026
 
 The run reused the same Gemma 12B QAT model, 12,288-token context, 14 request and 20 tool-call ceilings, Workroo interview/assets, cached 366 transcript cues, 81 passages, 33 visual windows, and creative brief. The normalized input matched the previous run after accounting for randomly generated segment IDs and the new `conclusionOrFarewell` classification. Transcript cache reuse was 12/12; no retranscription occurred.

@@ -1949,13 +1949,31 @@ struct CreativeAssistantPanel: View {
                     )
                 }
                 session.status = "Building narrative and finishing plans with \(session.selectedModel)…"
-                let generated = try await provider.generateProjectPlan(
+                let generation = try await provider.generateProjectPlanForEditing(
                     for: request,
+                    in: planningSource,
                     model: session.selectedModel,
                     options: options,
                     modelCapabilities: capabilities,
-                    segmentImages: segmentImages
+                    segmentImages: segmentImages,
+                    agentLimits: ProjectEditorialAgentLimits(
+                        maximumRequests: 14,
+                        maximumToolCalls: 20,
+                        contextTokens: budget.contextTokens,
+                        outputTokens: min(1_024, budget.outlineOutputTokens),
+                        unloadModelWhenFinished: false
+                    ),
+                    progress: { update in
+                        Task { @MainActor in
+                            guard session.projectGenerationID == generationID else { return }
+                            session.status = "\(update.message) · request \(update.requestNumber) of 14"
+                        }
+                    }
                 )
+                let generated = generation.plan
+                let orchestrationSummary = generation.route == .toolAgent
+                    ? " The local editor reviewed the project in \(generation.agentMetrics?.modelRequests ?? 0) model requests and considered supporting-footage candidates automatically."
+                    : " This model does not report local tool support, so Framewise used its structured planner."
                 guard try ProjectEditorialContextBuilder.snapshotToken(for: store.project) == originalSnapshotToken else {
                     throw ProjectEditorialPlanError.staleProject
                 }
@@ -1968,7 +1986,7 @@ struct CreativeAssistantPanel: View {
                 session.messages.append(CreativeAssistantMessage(
                     id: session.projectPlanMessageID!,
                     role: .assistant,
-                    text: "I reviewed \(request.assets.count) source items, sampled \(sampled) local frames and prepared a catalog of \(request.segments.count) bounded footage windows. The edit plan selects story beats and segment IDs; Framewise handles exact trimming, tracks and timing. Review the choices before applying.\(preparationSummary)\(visualAnalysisSummary)"
+                    text: "I reviewed \(request.assets.count) source items, sampled \(sampled) local frames and prepared a catalog of \(request.segments.count) bounded footage windows. The edit plan selects story beats and segment IDs; Framewise handles exact trimming, tracks and timing. Review the choices before applying.\(orchestrationSummary)\(preparationSummary)\(visualAnalysisSummary)"
                 ))
                 session.status = "Validated against the current project. Apply creates one undoable edit and leaves the source file untouched."
             } catch is CancellationError {

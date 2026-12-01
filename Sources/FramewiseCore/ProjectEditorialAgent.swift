@@ -136,6 +136,20 @@ public struct ProjectEditorialAgentResult: Sendable {
     public var finalMessage: String
 }
 
+public enum ProjectEditorialGenerationRoute: String, Sendable {
+    case toolAgent
+    case structuredPlanner
+}
+
+public struct ProjectEditorialGenerationResult: Sendable {
+    public var plan: ProjectEditorialPlan
+    public var compiledDraft: ProjectDocument
+    public var route: ProjectEditorialGenerationRoute
+    public var agentMetrics: ProjectEditorialAgentMetrics?
+    public var agentEvents: [String]
+    public var finalMessage: String
+}
+
 /// Deterministic local executor for the experimental agent's small tool set.
 /// It owns a draft copy and never commits changes to the caller's project.
 public struct ProjectEditorialAgentDraft: Sendable {
@@ -209,7 +223,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
     public var canSearchPassages: Bool {
         !hasDraft && passageSearchCount < (runtimeSearchRecoveryUnlocked ? 5 : 3)
     }
-    public var canCreateDraft: Bool { !hasDraft && roughCutAttemptCount < 3 }
+    public var canCreateDraft: Bool { projectInspected && !hasDraft && roughCutAttemptCount < 3 }
     public var canSearchFootage: Bool { hasDraft && footageSearchCount < 1 }
     public var canReviseDraft: Bool { hasDraft && revisionCount < 1 }
     public var canInspectDraft: Bool { hasDraft && !draftInspected }
@@ -220,7 +234,8 @@ public struct ProjectEditorialAgentDraft: Sendable {
         guard canSearchFootage, !request.segmentCatalog.isEmpty else { return nil }
         let tokens = selectedBeatIDs.prefix(4).compactMap { tokenByBeatID[$0] }
         guard !tokens.isEmpty else { return nil }
-        let query = request.creativeBrief.trimmingCharacters(in: .whitespacesAndNewlines)
+        let brief = request.creativeBrief.trimmingCharacters(in: .whitespacesAndNewlines)
+        let query = [intent, summary, brief].filter { !$0.isEmpty }.joined(separator: " ")
         guard !query.isEmpty else { return nil }
         let result = searchFootage(query: query, passageIDs: tokens, limit: 3)
         guard result["ok"] as? Bool != false else { return nil }
@@ -255,7 +270,10 @@ public struct ProjectEditorialAgentDraft: Sendable {
                 result = search
             case "make_rough_cut":
                 guard canCreateDraft else {
-                    return encode(["ok": false, "error": "The rough-cut retry limit is complete. Use the remaining offered transcript search to add eligible passages, then finish only if a valid draft can be compiled.", "draftChanged": false])
+                    let reason = projectInspected
+                        ? "The rough-cut retry limit is complete. Use the remaining offered transcript search to add eligible passages, then finish only if a valid draft can be compiled."
+                        : "Inspect the project and its candidate pool before creating a rough cut. No draft was changed."
+                    return encode(["ok": false, "error": reason, "draftChanged": false])
                 }
                 roughCutAttemptCount += 1
                 do {
@@ -676,12 +694,24 @@ public struct ProjectEditorialAgentDraft: Sendable {
         if let first, first.mayBeIncompleteOpening { warnings.append("The first passage may begin or end mid-thought.") }
         if let last, last.mayEndMidThought { warnings.append("The last passage may end mid-thought.") }
         if let target = request.requestedDuration, !target.contains(total) { warnings.append("Compiled passage duration is outside the requested range.") }
+        let alternatives = runtimeCandidatePool(excluding: Set(selectedBeatIDs)).prefix(6).map(runtimePoolPassage)
         var openingReview: [String: Any] = [:]
         if let first, first.mayBeIncompleteOpening {
             openingReview = passage(first)
+            openingReview["alternatives"] = alternatives
             openingReview["actions"] = ["retain", "replace", "add preceding passage before opening"]
         }
+        var closingReview: [String: Any] = [:]
+        if let last, last.mayEndMidThought {
+            closingReview = passage(last)
+            closingReview["alternatives"] = alternatives
+            closingReview["actions"] = ["retain", "replace ending", "add a continuation after ending"]
+        }
         return ["ok": true, "note": note, "openingReview": openingReview, "durationSeconds": rounded(total),
+                "closingReview": closingReview,
+                "continuityReview": ["orderedPassageIDs": selectedBeatIDs.compactMap { tokenByBeatID[$0] },
+                                     "alternatives": alternatives,
+                                     "actions": ["retain", "move", "replace", "add", "remove"]],
                 "target": request.requestedDuration.map { ["min": $0.minimumSeconds, "max": $0.maximumSeconds] as Any } ?? NSNull(),
                 "passageCount": beats.count, "passages": beats,
                 "cutaways": cutaways.compactMap { placement -> [String: String]? in
