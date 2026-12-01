@@ -1,6 +1,6 @@
 # Framewise transcript evidence review
 
-**Status: waiting for human verification.** No ground-truth transcript exists for these excerpts. Neither recognizer is scored as correct.
+**Status: partially verified.** The user supplied transcript corrections for selected passages in the incident, trust-transition, and conclusion excerpts. The overlapping versions still disagree around passage B041. Uncorrected passage text remains automatic and unverified. No recognizer accuracy score is claimed.
 
 ## Controlled local comparison
 
@@ -31,10 +31,22 @@ The raw hypotheses and measurement metadata are in recognizer-comparison.json be
 
 No editor code was changed before transcript review. The current production tool exposes a neighboring passage ID and text in adjacentContext. make_rough_cut validates against the full passage-token catalog, not only tokens returned by transcript search, then compiles the complete selected ProjectEditorialBeatContext. Therefore an adjacent full passage can be selected directly by its ID; it is not only descriptive text. The feasibility experiment also confirmed B035 was selectable before B036. The local model nevertheless omitted it, and its ASR wording was uncertain. This is an editorial-selection failure under weak evidence, not proof that the passage ID was unavailable.
 
-After you provide corrections, first apply them only to the relevant cached transcript evidence while preserving audio-derived timing and exact source wording. Then repeat a small matched Gemma-vs-GPT decision test with identical corrected evidence, passage IDs, visual evidence, brief, tool definitions, and decision budget. Review whether the corrected beginning, transitions, ending, and possible cutaways are selected and survive the existing compiler. Do not run a full documentary export unless that small test shows a meaningful improvement.
+## Matched corrected-evidence decision test — 1 December 2026
+
+The user supplied corrections were loaded only into an isolated diagnostic evidence packet under the ignored repository `build/` directory. B035, B036, B042, and B056 used the supplied wording; all source ranges, candidate IDs, remaining automatic passages, brief, visual evidence, and tools stayed fixed. The two excerpt versions overlap from 333–340 seconds and disagree on B041. That line was left unresolved rather than choosing or blending either version. The open Framewise project and production transcript cache were not changed.
+
+Gemma `gemma4:12b-it-qat` used 12,288 context, temperature 0, and the same constrained planning and review schemas as the previous matched test. It selected B035 → B036 → B042 → B010 → B015 → B008 → B056. The previous Gemma plan omitted B035 and began with B036 → B042. The corrected selection now gives the explanation before the incident account and keeps B056 as the ending. Gemma made no cutaway selection. Its single planning request took 36.97 seconds (5,242 prompt tokens, 165 output tokens); one review request took 22.57 seconds (5,946 prompt tokens, 34 output tokens) and chose `retain`. There were two requests, zero retries, and 59.54 seconds total measured model time.
+
+The in-session GPT-6 control received the same corrected evidence and selected B035 → B036 → B042 → B008 → B010 → B045 → B056, retaining the same opening order and conclusion. It selected contextual shot S008 over B008; Gemma selected no cutaway. GPT latency and memory were not measured.
+
+Both plans passed the production `ProjectEditorialPlanCompiler` and `EditEngine.validate` using the cached project: Gemma compiled to 79.24 seconds, 14 clips, and 43 captions; GPT compiled to 85.04 seconds, 15 clips, and 45 captions. S008 survived compilation, so the tested contextual cutaway was not lost or rejected by the compiler. This was a compile-only check: no video export was generated and no visual or audio quality judgment is claimed. Captions remain sourced from the original automatic transcript cache; caption accuracy did not improve in this test.
+
+Gemma planning sampled 7,906.8 MiB peak runner RSS and 79.7 MiB minimum free memory. Review sampled 6,167.6 MiB peak runner RSS and 122.9 MiB minimum free memory. These are process and periodic system samples, not absolute OS high-water marks. After Ollama stopped, memory pressure returned to 10% free system-wide. The result supports running the local model sequentially and stopping it after work on this 16 GB machine.
+
+**Finding:** improved transcript evidence materially changed one local-model decision: Gemma now includes the explanatory B035 passage before the incident. That supports transcript quality as a causal input to opening selection. It does not establish overall editorial success, caption accuracy, or visual quality. The remaining B041 conflict, Gemma's absent cutaway, and the unverified passages are open limitations. A full documentary render is not justified by this small plan-level improvement alone; resolve the overlapping line and decide separately whether one matched full benchmark's likely value justifies its memory and time costs.
 
 ## Decision
 
-Transcript quality is a real, demonstrated constraint: the two systems disagree substantially at story-critical points, and both renderings visibly contain uncertain language. Which recognizer is more accurate remains unknown pending human verification. The matched feasibility experiment independently showed better high-level choices from the stronger GPT control than Gemma, even though neither cut was commercially acceptable. Therefore weak local editorial reasoning and unverified transcription both remain factors; model intelligence alone is not the complete explanation.
+Transcript quality is a demonstrated constraint: the recognizers disagreed substantially, and user-supplied corrections changed Gemma's opening selection. The corrected evidence is partial; B041 and the remaining automatic passages are unverified. The matched test still shows a model-choice gap for B-roll and provides no rendered-quality result. Weak local editorial reasoning and incomplete transcription evidence both remain factors; the compiler preserved the decisions it was given.
 
 The recommended first product promise is **reliable AI-assisted editing with transcript verification and reviewable, editable drafts**, while autonomous professional editing remains a longer-term goal. The current evidence does not support a promise of autonomous professional documentary editing on 16 GB systems.
