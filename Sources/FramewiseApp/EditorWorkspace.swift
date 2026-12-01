@@ -115,6 +115,12 @@ struct EditorWorkspace: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
+                Button { store.closeProjectToLibrary() } label: {
+                    Label("Projects", systemImage: "folder")
+                }
+                .help("Return to the project library · ⇧⌘W")
+                .accessibilityLabel("Project Library")
+
                 Toggle(isOn: $showMediaBrowser) {
                     Label("Media", systemImage: "square.grid.2x2")
                 }
