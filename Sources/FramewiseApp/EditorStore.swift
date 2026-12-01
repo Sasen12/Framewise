@@ -129,6 +129,9 @@ final class EditorStore {
     @ObservationIgnored private var titleStyleUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var titleStyleID: UUID?
     @ObservationIgnored private var titleStyleWasDirty = false
+    @ObservationIgnored private var captionStylePreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var captionStyleUndoSnapshot: ProjectDocument?
+    @ObservationIgnored private var captionStyleWasDirty = false
     @ObservationIgnored private var sourceLoadingTask: Task<Void, Never>?
     @ObservationIgnored private var sourceItemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var programItemStatusObservation: NSKeyValueObservation?
@@ -193,6 +196,14 @@ final class EditorStore {
     var selectedTitleVerticalPositionPercent: Double {
         get { (selectedTitle?.verticalPositionFraction ?? 0.26) * 100 }
         set { setSelectedTitleVerticalPositionPercent(newValue) }
+    }
+    var selectedCaptionFontScale: Double {
+        get { (project.captionStyle ?? CaptionStyle()).fontScale }
+        set { setCaptionFontScale(newValue) }
+    }
+    var selectedCaptionBottomMarginPercent: Double {
+        get { (project.captionStyle ?? CaptionStyle()).bottomMarginFraction * 100 }
+        set { setCaptionBottomMarginPercent(newValue) }
     }
     var selectedAudioGainDB: Double {
         get {
@@ -496,6 +507,7 @@ final class EditorStore {
 
     func selectAsset(_ asset: MediaAsset) {
         endSelectedTitleStyleEditing()
+        endCaptionStyleEditing()
         if isTranscribing { cancelTranscription() }
         cancelSilenceDetection(clearSuggestions: true)
         invalidateFillerWordSuggestions()
@@ -520,6 +532,7 @@ final class EditorStore {
 
     func selectClip(_ clip: TimelineClip) {
         endSelectedTitleStyleEditing()
+        endCaptionStyleEditing()
         if isTranscribing && selectedClipID != clip.id { cancelTranscription() }
         cancelSilenceDetection(clearSuggestions: true)
         if selectedClipID != clip.id { invalidateFillerWordSuggestions() }
@@ -645,6 +658,7 @@ final class EditorStore {
 
     func selectTitle(_ title: TitleOverlay) {
         endSelectedTitleStyleEditing()
+        endCaptionStyleEditing()
         selectedTitleID = title.id
         selectedClipID = nil
         selectedAssetID = nil
@@ -1205,6 +1219,51 @@ final class EditorStore {
         editCaptionStyle { $0.fontScale = min(0.12, max(0.02, $0.fontScale * factor)) }
     }
 
+    func beginCaptionStyleEditing() {
+        guard !project.captions.isEmpty else { return }
+        if captionStyleUndoSnapshot != nil { return }
+        endSelectedTitleStyleEditing()
+        captionStyleUndoSnapshot = project
+        captionStyleWasDirty = hasUnsavedChanges
+    }
+
+    func setCaptionFontScale(_ value: Double) {
+        guard value.isFinite else { return }
+        editCaptionStyleDuringGesture { $0.fontScale = min(0.12, max(0.02, value)) }
+    }
+
+    func setCaptionBottomMarginPercent(_ value: Double) {
+        guard value.isFinite else { return }
+        editCaptionStyleDuringGesture { $0.bottomMarginFraction = min(0.20, max(0.02, value / 100)) }
+    }
+
+    func endCaptionStyleEditing() {
+        guard let snapshot = captionStyleUndoSnapshot else { return }
+        captionStyleUndoSnapshot = nil
+        captionStylePreviewTask?.cancel()
+        captionStylePreviewTask = nil
+
+        let previousStyle = snapshot.captionStyle ?? CaptionStyle()
+        let currentStyle = project.captionStyle ?? CaptionStyle()
+        guard previousStyle != currentStyle else {
+            project = snapshot
+            hasUnsavedChanges = captionStyleWasDirty
+            captionStyleWasDirty = false
+            rebuildProgramPreview()
+            return
+        }
+
+        captionStyleWasDirty = false
+        undoHistory.append(snapshot)
+        if undoHistory.count > 100 { undoHistory.removeFirst() }
+        redoHistory.removeAll()
+        project.modifiedAt = Date()
+        hasUnsavedChanges = true
+        scheduleRecoveryCheckpoint()
+        rebuildProgramPreview()
+        status = "Adjusted caption style"
+    }
+
     func toggleCaptionBackplate() {
         editCaptionStyle { $0.background.alpha = $0.background.alpha > 0 ? 0 : 0.72 }
     }
@@ -1230,6 +1289,21 @@ final class EditorStore {
             document.captionStyle = style
         }
         rebuildProgramPreview()
+    }
+
+    private func editCaptionStyleDuringGesture(_ edit: (inout CaptionStyle) -> Void) {
+        guard !project.captions.isEmpty else { return }
+        if captionStyleUndoSnapshot == nil { beginCaptionStyleEditing() }
+        var style = project.captionStyle ?? CaptionStyle()
+        edit(&style)
+        project.captionStyle = style
+        hasUnsavedChanges = true
+        captionStylePreviewTask?.cancel()
+        captionStylePreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
     }
 
     func adjustSelectedAudioGain(by decibels: Double) {
@@ -1747,6 +1821,7 @@ final class EditorStore {
     func selectTranscriptCaption(_ captionID: UUID) {
         guard let caption = project.captions.first(where: { $0.id == captionID }) else { return }
         endSelectedTitleStyleEditing()
+        endCaptionStyleEditing()
         selectedCaptionID = caption.id
         selectedTitleID = nil
         selectedClipID = nil
@@ -2223,6 +2298,7 @@ final class EditorStore {
     func selectTimelineMarker(_ marker: TimelineMarker) {
         guard project.markers?.contains(where: { $0.id == marker.id }) == true else { return }
         endSelectedTitleStyleEditing()
+        endCaptionStyleEditing()
         selectedTimelineMarkerID = marker.id
         selectedAssetID = nil
         selectedClipID = nil
@@ -2307,6 +2383,7 @@ final class EditorStore {
     }
 
     func undo() {
+        endCaptionStyleEditing()
         endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()
@@ -2324,6 +2401,7 @@ final class EditorStore {
     }
 
     func redo() {
+        endCaptionStyleEditing()
         endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()
@@ -2519,6 +2597,7 @@ final class EditorStore {
     }
 
     private func commit(_ mutation: (inout ProjectDocument) -> Void) {
+        endCaptionStyleEditing()
         endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()

@@ -612,12 +612,28 @@ struct InspectorPanel: View {
                     ForEach(StylePalette.fontNames, id: \.self) { Text($0).tag($0) }
                 }
                 .pickerStyle(.menu)
-                HStack {
-                    Button("Text −") { store.adjustCaptionSize(by: 1 / 1.1) }
-                    Text("\(Int((captionStyle.fontScale * 100).rounded()))% frame")
-                        .font(.system(size: 10, design: .monospaced))
-                    Button("Text +") { store.adjustCaptionSize(by: 1.1) }
-                }
+                InspectorSlider(
+                    title: "Caption size",
+                    value: $store.selectedCaptionFontScale,
+                    range: 0.02...0.12,
+                    valueLabel: String(format: "%.1f%% frame", captionStyle.fontScale * 100),
+                    accessibilityHint: "Sets caption text size relative to the frame.",
+                    onEditingChanged: { isEditing in
+                        if isEditing { store.beginCaptionStyleEditing() }
+                        else { store.endCaptionStyleEditing() }
+                    }
+                )
+                InspectorSlider(
+                    title: "Bottom margin",
+                    value: $store.selectedCaptionBottomMarginPercent,
+                    range: 2...20,
+                    valueLabel: String(format: "%.1f%%", captionStyle.bottomMarginFraction * 100),
+                    accessibilityHint: "Sets the caption's distance from the bottom of the picture.",
+                    onEditingChanged: { isEditing in
+                        if isEditing { store.beginCaptionStyleEditing() }
+                        else { store.endCaptionStyleEditing() }
+                    }
+                )
                 Button(captionStyle.background.alpha > 0 ? "Hide Backplate" : "Show Backplate") {
                     store.toggleCaptionBackplate()
                 }
@@ -628,6 +644,7 @@ struct InspectorPanel: View {
                     store.setCaptionBackground($0)
                 }
             }
+            .onDisappear { store.endCaptionStyleEditing() }
         } else {
             Label {
                 VStack(alignment: .leading, spacing: 3) {
