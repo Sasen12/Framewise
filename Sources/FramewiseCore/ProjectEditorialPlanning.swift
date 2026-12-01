@@ -632,31 +632,104 @@ public struct ProjectEditorialPlan: Codable, Hashable, Sendable {
 
 public enum ProjectEditorialContextBuilder {
     public static func requestedDuration(in creativeBrief: String) -> ProjectEditorialDurationTarget? {
-        let number = #"\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|twenty|thirty"#
-        let pattern = #"\b("# + number + #")\s*(?:-\s*to\s*-|\s+to\s+|[-–])\s*("# + number + #")\s*-?\s*(minutes?|mins?|seconds?|secs?)\b"#
-        guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
-              let match = expression.firstMatch(in: creativeBrief, range: NSRange(creativeBrief.startIndex..., in: creativeBrief)),
-              let firstRange = Range(match.range(at: 1), in: creativeBrief),
-              let secondRange = Range(match.range(at: 2), in: creativeBrief),
-              let unitRange = Range(match.range(at: 3), in: creativeBrief),
-              let first = durationNumber(String(creativeBrief[firstRange])),
-              let second = durationNumber(String(creativeBrief[secondRange])) else { return nil }
-        let unit = creativeBrief[unitRange].lowercased()
-        let multiplier = unit.hasPrefix("min") ? 60.0 : 1.0
-        let minimum = min(first, second) * multiplier
-        let maximum = max(first, second) * multiplier
-        guard minimum > 0, maximum > minimum, maximum <= 3_600 else { return nil }
-        return ProjectEditorialDurationTarget(minimumSeconds: minimum, maximumSeconds: maximum)
+        let number = #"(?:\d+(?:\.\d+)?|a|an|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|ninety)"#
+        let unit = #"(?:minutes?|mins?|seconds?|secs?|hours?|hrs?)"#
+
+        if let range = durationMatch(
+            in: creativeBrief,
+            pattern: #"\b(?:between\s+)?("# + number + #")\s*(?:-\s*to\s*-|\s+to\s+|\s+and\s+|[-–])\s*("# + number + #")\s*-?\s*("# + unit + #")\b"#
+        ), let first = durationNumber(range[1]), let second = durationNumber(range[2]),
+           let multiplier = durationMultiplier(range[3]) {
+            let minimum = min(first, second) * multiplier
+            let maximum = max(first, second) * multiplier
+            if let target = durationTarget(minimum: minimum, maximum: maximum) { return target }
+        }
+
+        if let parts = durationMatch(in: creativeBrief, pattern: #"\b(\d{1,2}):([0-5]\d)\b"#),
+           let minutes = Double(parts[1]), let seconds = Double(parts[2]),
+           let target = naturalDurationTarget(seconds: minutes * 60 + seconds, qualifier: "") {
+            return target
+        }
+
+        // Common spoken-form briefs often combine minutes and seconds, e.g.
+        // “make a 1 minute 30 second reel”. Parse this before the single-unit
+        // form so the latter cannot mistake it for a 60-second request.
+        if let parts = durationMatch(
+            in: creativeBrief,
+            pattern: #"\b("# + number + #")\s*(?:minutes?|mins?)(?:\s*,?\s+|\s+and\s+)("# + number + #")\s*(?:seconds?|secs?)\b"#
+        ), let minutes = durationNumber(parts[1]), let seconds = durationNumber(parts[2]),
+           let target = naturalDurationTarget(seconds: minutes * 60 + seconds, qualifier: "") {
+            return target
+        }
+
+        let singlePattern = #"\b(about|around|roughly|approximately|approx\.?|under|less\s+than|no\s+more\s+than|at\s+most|up\s+to|at\s+least|more\s+than|over|exactly)?\s*("# + number + #")(?:\s+and\s+a\s+half)?\s*(?:-\s*|\s+)("# + unit + #")\b"#
+        guard let parts = durationMatch(in: creativeBrief, pattern: singlePattern),
+              var value = durationNumber(parts[2]),
+              let multiplier = durationMultiplier(parts[3]) else { return nil }
+        if parts[0].lowercased().contains("and a half") { value += 0.5 }
+        return naturalDurationTarget(seconds: value * multiplier, qualifier: parts[1].lowercased())
     }
 
     private static func durationNumber(_ text: String) -> Double? {
         if let value = Double(text) { return value }
         return [
-            "one": 1, "two": 2, "three": 3, "four": 4, "five": 5,
-            "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
+            "a": 1, "an": 1, "one": 1, "two": 2, "three": 3, "four": 4,
+            "five": 5, "six": 6, "seven": 7, "eight": 8, "nine": 9, "ten": 10,
             "eleven": 11, "twelve": 12, "thirteen": 13, "fourteen": 14,
-            "fifteen": 15, "twenty": 20, "thirty": 30
+            "fifteen": 15, "sixteen": 16, "seventeen": 17, "eighteen": 18,
+            "nineteen": 19, "twenty": 20, "thirty": 30, "forty": 40,
+            "fifty": 50, "sixty": 60, "ninety": 90
         ][text.lowercased()]
+    }
+
+    private static func durationMatch(in text: String, pattern: String) -> [String]? {
+        guard let expression = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+              let match = expression.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) else { return nil }
+        return (0..<match.numberOfRanges).map { index in
+            guard let range = Range(match.range(at: index), in: text) else { return "" }
+            return String(text[range])
+        }
+    }
+
+    private static func durationMultiplier(_ unit: String) -> Double? {
+        let unit = unit.lowercased()
+        if unit.hasPrefix("min") { return 60 }
+        if unit.hasPrefix("hour") || unit.hasPrefix("hr") { return 3_600 }
+        if unit.hasPrefix("sec") { return 1 }
+        return nil
+    }
+
+    private static func naturalDurationTarget(seconds: Double, qualifier: String) -> ProjectEditorialDurationTarget? {
+        guard seconds.isFinite, seconds > 0, seconds <= 3_600 else { return nil }
+        let qualifier = qualifier.lowercased()
+        let minimum: Double
+        let maximum: Double
+        if ["under", "less than", "no more than", "at most", "up to"].contains(qualifier) {
+            // An upper bound should not invent a minimum runtime: a 35-second
+            // cut still satisfies “under two minutes”.
+            minimum = min(1, seconds * 0.05)
+            maximum = seconds
+        } else if ["at least", "more than", "over"].contains(qualifier) {
+            minimum = seconds
+            maximum = 3_600
+        } else if ["about", "around", "roughly", "approximately", "approx", "approx."].contains(qualifier) {
+            minimum = max(1, seconds * 0.9)
+            maximum = min(3_600, seconds * 1.1)
+        } else if qualifier == "exactly" {
+            // Video is frame based; a small range makes ordinary human wording
+            // achievable without pretending that a model can promise one frame.
+            minimum = seconds * 0.95
+            maximum = min(3_600, seconds * 1.05)
+        } else {
+            minimum = max(1, seconds * 0.9)
+            maximum = seconds
+        }
+        return durationTarget(minimum: minimum, maximum: maximum)
+    }
+
+    private static func durationTarget(minimum: Double, maximum: Double) -> ProjectEditorialDurationTarget? {
+        guard minimum.isFinite, maximum.isFinite, minimum > 0, maximum > minimum, maximum <= 3_600 else { return nil }
+        return ProjectEditorialDurationTarget(minimumSeconds: minimum, maximumSeconds: maximum)
     }
 
     public static func request(

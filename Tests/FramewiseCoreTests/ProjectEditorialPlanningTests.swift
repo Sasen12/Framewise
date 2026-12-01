@@ -581,6 +581,26 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func ordinaryCreativeBriefDurationPhrasesAreRecognized() {
+        let cases: [(String, Double, Double)] = [
+            ("Make a one-minute reel from these clips.", 54, 60),
+            ("Please make it around 90 seconds for social media.", 81, 99),
+            ("Keep the finished video under two minutes.", 1, 120),
+            ("Make a 1 minute 30 second trailer.", 81, 90),
+            ("Cut it to 2:30 for the launch video.", 135, 150),
+            ("Make me a one minute and thirty second trailer.", 81, 90),
+            ("Create a video between one and two minutes long.", 60, 120),
+            ("I need a 90-second highlight.", 81, 90)
+        ]
+
+        for (brief, minimum, maximum) in cases {
+            let target = ProjectEditorialContextBuilder.requestedDuration(in: brief)
+            #expect(target.map { abs($0.minimumSeconds - minimum) < 0.000_001 } == true, "Unexpected minimum for: \(brief)")
+            #expect(target.map { abs($0.maximumSeconds - maximum) < 0.000_001 } == true, "Unexpected maximum for: \(brief)")
+        }
+    }
+
+    @Test
     func durationTargetAcceptsOnlySubNanosecondBoundaryNoise() {
         let target = ProjectEditorialDurationTarget(minimumSeconds: 2, maximumSeconds: 4)
         #expect(target.contains(1.999_999_999_5))
@@ -2171,6 +2191,36 @@ struct ProjectEditorialPlanningTests {
         #expect(LocalAIModelMemoryPolicy.recommendations(for: sixteen).contains(where: { $0.name == "gemma3:4b" }))
         #expect(LocalAIModelMemoryPolicy.recommendedDownload(for: sixtyFour)?.name == "qwen3.5:27b")
         #expect(LocalAIModelMemoryPolicy.recommendedDownload(for: twoFiftySix)?.name == "qwen3.5:122b")
+    }
+
+    @Test
+    func firstRunSetupReusesBestInstalledModelThatFitsThisMac() throws {
+        let hardware = LocalAIHardwareProfile(
+            physicalMemoryBytes: 16_000_000_000,
+            availableMemoryBytes: 14_000_000_000
+        )
+        let recommendation = try #require(LocalAIModelMemoryPolicy.recommendedDownload(for: hardware))
+        let installed = [
+            LocalAIModel(name: "small-local", sizeBytes: 2_000_000_000),
+            LocalAIModel(name: "larger-local", sizeBytes: 4_500_000_000),
+            LocalAIModel(name: "too-large-local", sizeBytes: 9_000_000_000)
+        ]
+
+        guard case .reuseInstalledModel(let selected) = LocalAIModelMemoryPolicy.setupDecision(
+            for: recommendation,
+            installedModels: installed,
+            hardware: hardware
+        ) else {
+            Issue.record("Setup should reuse a compatible installed model rather than download another.")
+            return
+        }
+        #expect(selected.name == "larger-local")
+    }
+
+    @Test
+    func recommendedModelHasFriendlyFirstRunDisplayName() {
+        let qwen = LocalAIModelMemoryPolicy.downloadCatalog.first(where: { $0.name == "qwen3.5:4b" })
+        #expect(qwen?.displayName == "Qwen 3.5 · 4B")
     }
 
     @Test

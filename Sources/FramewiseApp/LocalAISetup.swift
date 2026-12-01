@@ -11,15 +11,24 @@ final class LocalAISetupController {
 
     private(set) var models: [LocalAIModel] = []
     private(set) var isWorking = false
-    private(set) var status = "Local AI is optional. Manual editing works without it."
+    private(set) var isRefreshing = false
+    private(set) var hasCheckedRuntime = false
+    private(set) var runtimeWasRespondingAtInitialCheck = false
+    private(set) var status = "Checking this Mac for existing local AI…"
     private(set) var progress: Double?
     private(set) var availableDiskBytes: Int64?
+    private(set) var configuredModelName = ""
     var selectedRecommendationID = ""
     private(set) var ollamaAvailable = false
     var errorMessage: String?
 
     var hardware: LocalAIHardwareProfile { .current }
     var recommendations: [LocalAIModelRecommendation] { LocalAIModelMemoryPolicy.recommendations(for: hardware) }
+    var compatibleModels: [LocalAIModel] {
+        models.filter {
+            LocalAIModelMemoryPolicy.canLoadModel($0, on: hardware, contextTokens: 16_384)
+        }
+    }
     var selectedRecommendation: LocalAIModelRecommendation? {
         recommendations.first(where: { $0.id == selectedRecommendationID }) ?? recommendations.first
     }
@@ -31,7 +40,7 @@ final class LocalAISetupController {
     func hasEnoughDiskSpace(for recommendation: LocalAIModelRecommendation) -> Bool {
         // An already-running Ollama service can use a custom model volume that
         // Framewise cannot discover through Ollama's local API.
-        guard !ollamaAvailable, let availableDiskBytes else { return true }
+        guard !runtimeWasRespondingAtInitialCheck, let availableDiskBytes else { return true }
         return LocalAIStoragePolicy.hasRequiredFreeSpace(availableDiskBytes, for: recommendation)
     }
 
@@ -40,32 +49,30 @@ final class LocalAISetupController {
     }
 
     func refresh() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
         refreshDiskSpace()
         do {
             models = try await provider.availableModels()
             ollamaAvailable = true
+            if !hasCheckedRuntime { runtimeWasRespondingAtInitialCheck = true }
             status = models.isEmpty
                 ? "Ollama is ready. Choose a model to download or continue without AI."
-                : "Found \(models.count) local model\(models.count == 1 ? "" : "s"). Existing models can be reused."
+                : "Found \(models.count) local model\(models.count == 1 ? "" : "s"); \(compatibleModels.count) fit this Mac's memory."
         } catch {
             ollamaAvailable = false
             status = "No local AI runtime is running yet. You can set one up now or skip it."
         }
+        hasCheckedRuntime = true
     }
 
     func setUp(_ recommendation: LocalAIModelRecommendation) async {
+        let runtimeWasAlreadyResponding = runtimeWasRespondingAtInitialCheck
         refreshDiskSpace()
-        if !ollamaAvailable,
-           let availableDiskBytes,
-           !LocalAIStoragePolicy.hasRequiredFreeSpace(availableDiskBytes, for: recommendation) {
-            let required = recommendation.estimatedSetupSpaceLabel
-            errorMessage = "This setup needs about \(required) free on your system drive; \(availableDiskLabel) is available. Free some space or continue without local AI."
-            status = "Setup paused before downloading."
-            return
-        }
-
         isWorking = true
         progress = nil
+        configuredModelName = ""
         errorMessage = nil
         defer { isWorking = false }
         do {
@@ -74,11 +81,37 @@ final class LocalAISetupController {
                 Task { @MainActor in self?.status = message }
             }
             ollamaAvailable = true
-            if models.contains(where: { $0.name == recommendation.name }) {
-                status = "\(recommendation.name) is already installed and ready."
+
+            // Ollama may have been installed previously but not running when
+            // setup opened. Ask it for its installed models only after it is
+            // reachable, so a custom model folder is reused instead of pulling
+            // a duplicate of Framewise's recommendation.
+            models = try await provider.availableModels()
+            switch LocalAIModelMemoryPolicy.setupDecision(
+                for: recommendation,
+                installedModels: models,
+                hardware: .current
+            ) {
+            case .reuseInstalledModel(let installed):
+                configuredModelName = installed.name
+                status = "Using your installed \(friendlyModelName(installed.name)) model. It stays on this Mac."
+                progress = 1
                 return
+            case .downloadRecommendation:
+                break
             }
-            status = "Downloading \(recommendation.name)…"
+
+            refreshDiskSpace()
+            if !runtimeWasAlreadyResponding,
+               let availableDiskBytes,
+               !LocalAIStoragePolicy.hasRequiredFreeSpace(availableDiskBytes, for: recommendation) {
+                let required = recommendation.estimatedSetupSpaceLabel
+                throw LocalAISetupError.insufficientDiskSpace(
+                    "This download needs about \(required) free on the system drive; \(availableDiskLabel) is available. Your existing models were checked first and can still be selected if you add more space."
+                )
+            }
+
+            status = "Downloading \(recommendation.displayName)…"
             try await provider.pullModel(named: recommendation.name) { [weak self] update in
                 Task { @MainActor in
                     self?.status = update.status
@@ -86,8 +119,14 @@ final class LocalAISetupController {
                 }
             }
             models = try await provider.availableModels()
-            status = "\(recommendation.name) is ready. Future editing runs locally on this Mac."
+            guard models.contains(where: { $0.name.caseInsensitiveCompare(recommendation.name) == .orderedSame }) else {
+                throw LocalAISetupError.modelNotAvailableAfterDownload
+            }
+            configuredModelName = recommendation.name
+            status = "\(recommendation.displayName) is ready. Future editing runs locally on this Mac."
             progress = 1
+        } catch is CancellationError {
+            status = "Local AI setup was cancelled. Manual editing remains available."
         } catch {
             errorMessage = error.localizedDescription
             status = "Local AI setup did not finish. Manual editing remains available."
@@ -95,6 +134,7 @@ final class LocalAISetupController {
     }
 
     func reuseInstalledModel(_ name: String) {
+        configuredModelName = name
         status = name.isEmpty ? "Local AI remains optional." : "\(name) is ready to use locally."
     }
 
@@ -103,6 +143,15 @@ final class LocalAISetupController {
         let values = try? home.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         availableDiskBytes = values?.volumeAvailableCapacityForImportantUsage
     }
+}
+
+private func friendlyModelName(_ name: String) -> String {
+    if let recommendation = LocalAIModelMemoryPolicy.downloadCatalog.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+        return recommendation.displayName
+    }
+    let parts = name.split(separator: ":", maxSplits: 1).map(String.init)
+    guard parts.count == 2 else { return name }
+    return "\(parts[0].replacingOccurrences(of: "-", with: " ").capitalized) · \(parts[1].uppercased())"
 }
 
 private struct OllamaRuntimeInstaller {
@@ -253,6 +302,8 @@ private enum LocalAISetupError: Error, LocalizedError {
     case untrustedSignature
     case installCommandFailed(String)
     case runtimeDidNotStart
+    case insufficientDiskSpace(String)
+    case modelNotAvailableAfterDownload
 
     var errorDescription: String? {
         switch self {
@@ -263,6 +314,8 @@ private enum LocalAISetupError: Error, LocalizedError {
         case .untrustedSignature: "macOS could not verify the downloaded Ollama publisher signature. The app was not opened."
         case .installCommandFailed(let command): "macOS could not complete the Ollama install step: \(URL(fileURLWithPath: command).lastPathComponent)."
         case .runtimeDidNotStart: "Ollama did not finish starting. You can retry setup or continue with manual editing."
+        case .insufficientDiskSpace(let explanation): explanation
+        case .modelNotAvailableAfterDownload: "The download finished, but Ollama did not report the model as ready. Refresh local models or try setup again."
         }
     }
 }

@@ -79,7 +79,7 @@ struct FirstRunSetupView: View {
                             .tracking(0.7)
                             .foregroundStyle(.secondary)
                     }
-                    Text("Framewise can use local language models to plan edits. Once a model is installed, planning runs on this Mac and works offline. Manual editing is available either way.")
+                    Text("Ask Framewise to shape your footage with a plain-language brief. AI work stays on this Mac after setup, and every manual editing tool remains available if you skip it.")
                         .font(.system(size: 11))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -101,35 +101,66 @@ struct FirstRunSetupView: View {
                     .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(localAI.ollamaAvailable ? .green : .secondary)
 
-                    if !localAI.models.isEmpty {
+                    if !localAI.compatibleModels.isEmpty {
                         HStack(spacing: 8) {
                             Picker("Installed model", selection: $selectedInstalledModel) {
-                                ForEach(localAI.models) { model in
+                                ForEach(localAI.compatibleModels) { model in
                                     Text(modelLabel(model)).tag(model.name)
                                 }
                             }
-                            Button("Use Installed Model") {
+                            Button("Use This Model") {
                                 savedModel = selectedInstalledModel
                                 localAI.reuseInstalledModel(selectedInstalledModel)
                             }
                             .disabled(selectedInstalledModel.isEmpty)
                         }
-                    } else if let recommendation = localAI.selectedRecommendation {
-                        Picker("Recommended model", selection: $localAI.selectedRecommendationID) {
-                            ForEach(localAI.recommendations) { option in
-                                Text("\(option.name) · \(option.downloadSizeLabel)").tag(option.id)
-                            }
-                        }
-                        .disabled(localAI.isWorking || localAI.recommendations.isEmpty)
-                        Text(recommendation.description)
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                        Text("Model download: about \(recommendation.downloadSizeLabel). First setup needs about \(recommendation.estimatedSetupSpaceLabel) free on the system drive.")
+                    } else if !localAI.models.isEmpty {
+                        Text("Your installed models are larger than Framewise recommends for this Mac's available memory. You can still set up a smaller recommended model or continue without AI.")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    if let recommendation = localAI.selectedRecommendation {
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(localAI.models.isEmpty ? "Recommended for this Mac" : "Framewise's recommendation")
+                                    .font(.system(size: 10, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                Text(recommendation.displayName)
+                                    .font(.system(size: 13, weight: .semibold))
+                            }
+                            Spacer()
+                            Text("\(recommendation.downloadSizeLabel) download")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                        }
+                        .padding(.vertical, 2)
+                        .accessibilityElement(children: .combine)
+
+                        if localAI.recommendations.count > 1 {
+                            DisclosureGroup("Choose a different model") {
+                                Picker("Local model", selection: $localAI.selectedRecommendationID) {
+                                    ForEach(localAI.recommendations) { option in
+                                        Text("\(option.displayName) · \(option.downloadSizeLabel)").tag(option.id)
+                                    }
+                                }
+                                .labelsHidden()
+                                .disabled(localAI.isWorking)
+                                Text(recommendation.description)
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.system(size: 10, weight: .medium))
+                        }
+
+                        Text("Framewise checks your existing Ollama models first and reuses one that fits. If none is suitable, setup downloads the recommended model. You'll confirm before anything is downloaded.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+
                         if !localAI.hasEnoughDiskSpace(for: recommendation) {
-                            Label("Free up about \(recommendation.estimatedSetupSpaceLabel) on the system drive before setup.", systemImage: "externaldrive.badge.exclamationmark")
+                            Label("If no installed model fits, the download needs about \(recommendation.estimatedSetupSpaceLabel) free; \(localAI.availableDiskLabel) is currently available. Setup checks installed models before asking for that space.", systemImage: "externaldrive.badge.exclamationmark")
                                 .font(.system(size: 10))
                                 .foregroundStyle(.orange)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -137,14 +168,14 @@ struct FirstRunSetupView: View {
                         Button {
                             confirmsDownload = true
                         } label: {
-                            if localAI.isWorking {
+                            if localAI.isWorking || localAI.isRefreshing || !localAI.hasCheckedRuntime {
                                 ProgressView().controlSize(.small)
                             } else {
-                                Label("Set Up Local AI · \(recommendation.downloadSizeLabel)", systemImage: "arrow.down.circle")
+                                Label(localAI.models.isEmpty ? "Set Up Local AI · \(recommendation.downloadSizeLabel)" : "Continue with Local AI", systemImage: "arrow.down.circle")
                             }
                         }
                         .buttonStyle(.borderedProminent)
-                        .disabled(localAI.isWorking || !localAI.hasEnoughDiskSpace(for: recommendation))
+                        .disabled(localAI.isWorking || localAI.isRefreshing || !localAI.hasCheckedRuntime)
                     } else {
                         Text("Framewise couldn't find a local model recommendation for this Mac. You can continue with manual editing and set up AI later.")
                             .font(.system(size: 10))
@@ -184,7 +215,7 @@ struct FirstRunSetupView: View {
         .frame(width: 620)
         .fixedSize(horizontal: false, vertical: true)
         .task { await localAI.refresh() }
-        .onChange(of: localAI.models.map(\.name)) { _, names in
+        .onChange(of: localAI.compatibleModels.map(\.name)) { _, names in
             if !names.contains(selectedInstalledModel) { selectedInstalledModel = names.first ?? "" }
         }
         .confirmationDialog(
@@ -193,18 +224,16 @@ struct FirstRunSetupView: View {
             titleVisibility: .visible
         ) {
             if let recommendation = localAI.selectedRecommendation {
-                Button("Download \(recommendation.name) · \(recommendation.downloadSizeLabel)") {
+                Button("Continue with \(recommendation.displayName)") {
                     Task {
                         await localAI.setUp(recommendation)
-                        if localAI.models.contains(where: { $0.name == recommendation.name }) {
-                            savedModel = recommendation.name
-                        }
+                        if !localAI.configuredModelName.isEmpty { savedModel = localAI.configuredModelName }
                     }
                 }
             }
             Button("Cancel", role: .cancel) { }
         } message: {
-            Text("Framewise will download the official Ollama app if needed, then download the selected model. First setup needs the estimated free space shown above on the system drive. Nothing downloads unless you choose Download.")
+            Text("Framewise will start or install Ollama, check for a compatible model you already have, and reuse it when possible. If a model is missing, Framewise will ask before downloading it. Your project footage stays on this Mac.")
         }
     }
 
@@ -230,7 +259,9 @@ struct FirstRunSetupView: View {
     }
 
     private func modelLabel(_ model: LocalAIModel) -> String {
-        guard model.sizeBytes > 0 else { return model.name }
-        return "\(model.name) · \(ByteCountFormatter.string(fromByteCount: model.sizeBytes, countStyle: .file))"
+        let label = LocalAIModelMemoryPolicy.downloadCatalog.first(where: { $0.name.caseInsensitiveCompare(model.name) == .orderedSame })?.displayName
+            ?? model.name.replacingOccurrences(of: ":", with: " · ")
+        guard model.sizeBytes > 0 else { return label }
+        return "\(label) · \(ByteCountFormatter.string(fromByteCount: model.sizeBytes, countStyle: .file))"
     }
 }

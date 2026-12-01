@@ -1020,6 +1020,13 @@ struct CreativeAssistantPanel: View {
     @AppStorage("Framewise.AI.selectedVisionModel") private var savedVisionModel = ""
     @AppStorage("Framewise.AI.deepEditorialReasoning") private var deepEditorialReasoningEnabled = false
     @State private var modelSupportsThinking = false
+    @State private var pendingProjectPrompt: String?
+    @State private var confirmsSpeechLanguageDownload = false
+    @State private var isCheckingSpeechLanguage = false
+    @State private var isPreparingSpeechLanguage = false
+    @State private var speechLanguageProgress = 0.0
+    @State private var speechLanguageCheckTask: Task<Void, Never>?
+    @State private var speechLanguageSetupTask: Task<Void, Never>?
 
     private var qualityPreset: EditorialQualityPreset {
         EditorialQualityPreset(rawValue: qualityPresetRawValue) ?? .balanced
@@ -1028,7 +1035,11 @@ struct CreativeAssistantPanel: View {
     private var assistantSendButton: some View {
         Button(action: sendOrCancel) {
             Group {
-                if session.isGenerating && session.scope == .project {
+                if isCheckingSpeechLanguage || isPreparingSpeechLanguage {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: 22))
+                        .foregroundStyle(.secondary)
+                } else if session.isGenerating && session.scope == .project {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 22))
                         .foregroundStyle(.secondary)
@@ -1042,9 +1053,15 @@ struct CreativeAssistantPanel: View {
             }
         }
         .buttonStyle(.plain)
-        .disabled(session.isGenerating ? session.scope != .project : !canGenerate)
-        .help(session.isGenerating && session.scope == .project ? "Cancel local project analysis" : inputHint)
-        .accessibilityLabel(session.isGenerating && session.scope == .project ? "Cancel project analysis" : "Send message")
+        .disabled(isCheckingSpeechLanguage || isPreparingSpeechLanguage
+            ? false
+            : session.isGenerating ? session.scope != .project : !canGenerate)
+        .help(isCheckingSpeechLanguage || isPreparingSpeechLanguage
+            ? "Cancel local speech setup"
+            : session.isGenerating && session.scope == .project ? "Cancel local project analysis" : inputHint)
+        .accessibilityLabel(isCheckingSpeechLanguage || isPreparingSpeechLanguage
+            ? "Cancel speech setup"
+            : session.isGenerating && session.scope == .project ? "Cancel project analysis" : "Send message")
         .padding(.trailing, 6)
         .padding(.bottom, 5)
     }
@@ -1134,7 +1151,9 @@ struct CreativeAssistantPanel: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if session.messages.isEmpty {
-                            assistantBubble("Describe a change to the selected clip. Framewise will show the exact proposed edits before anything is applied.")
+                            assistantBubble(session.scope == .project
+                                ? "Tell Framewise what you want to make in your own words. It will study the imported footage and prepare an editable timeline for you to review."
+                                : "Describe a change to the selected clip. Framewise will show the proposed edit before anything is applied.")
                                 .id("assistant-welcome")
                         }
 
@@ -1262,7 +1281,7 @@ struct CreativeAssistantPanel: View {
                     TextField(inputPlaceholder, text: $session.draft, axis: .vertical)
                         .lineLimit(2...5)
                         .textFieldStyle(.plain)
-                        .disabled(!hasScopeContext || session.isGenerating)
+                        .disabled(!hasScopeContext || session.isGenerating || isCheckingSpeechLanguage || isPreparingSpeechLanguage)
                         .onSubmit(generatePlan)
                         .accessibilityLabel("Message the local AI assistant")
                         .accessibilityHint(inputHint)
@@ -1278,6 +1297,10 @@ struct CreativeAssistantPanel: View {
                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(.quaternary, lineWidth: 1))
 
                 assistantStatusLine
+                if isPreparingSpeechLanguage {
+                    ProgressView(value: speechLanguageProgress)
+                        .accessibilityLabel("Preparing on-device speech support")
+                }
             }
             .padding(10)
         }
@@ -1285,12 +1308,36 @@ struct CreativeAssistantPanel: View {
         .task { await refreshModels() }
         .onChange(of: session.selectedModel) { _, value in savedModel = value }
         .onChange(of: session.selectedVisionModel) { _, value in savedVisionModel = value }
+        .confirmationDialog(
+            "Prepare On-device Speech Support?",
+            isPresented: $confirmsSpeechLanguageDownload,
+            titleVisibility: .visible
+        ) {
+            if let language = store.selectedSpeechLanguage {
+                Button("Download \(language.name) and Continue") {
+                    installSpeechLanguageAndContinue(language.identifier)
+                }
+            }
+            Button("Cancel", role: .cancel) {
+                pendingProjectPrompt = nil
+                session.status = "Your brief is still here. Add captions or prepare a speech language, then send it again."
+            }
+        } message: {
+            Text("Framewise needs macOS's on-device speech support to understand dialogue in these clips. It will use the selected language, keep the footage on this Mac, and continue your brief after the language is ready.")
+        }
         .onChange(of: store.selectedClipID) { _, _ in
             session.plan = nil
             session.planRequest = nil
             session.planMessageID = nil
         }
         .onChange(of: store.project.id) { _, _ in
+            speechLanguageCheckTask?.cancel()
+            speechLanguageSetupTask?.cancel()
+            speechLanguageCheckTask = nil
+            speechLanguageSetupTask = nil
+            isCheckingSpeechLanguage = false
+            isPreparingSpeechLanguage = false
+            pendingProjectPrompt = nil
             if session.projectGenerationTask != nil {
                 session.projectGenerationTask?.cancel()
                 session.projectGenerationTask = nil
@@ -1326,7 +1373,7 @@ struct CreativeAssistantPanel: View {
     }
 
     private var inputPlaceholder: String {
-        session.scope == .project ? "Describe the documentary you want…" : "Ask for a change to this clip…"
+        session.scope == .project ? "What should we make from these clips?" : "Ask for a change to this clip…"
     }
 
     private var canGenerate: Bool {
@@ -1334,13 +1381,15 @@ struct CreativeAssistantPanel: View {
             && !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !session.selectedModel.isEmpty
             && !session.isGenerating
+            && !isCheckingSpeechLanguage
+            && !isPreparingSpeechLanguage
     }
 
     private var inputHint: String {
         if session.isGenerating { return "Wait for the current local plan to finish." }
         if session.scope == .project && store.project.mediaAssets.isEmpty { return "Import the project's source footage first." }
         if session.scope == .project && store.project.captions.isEmpty {
-            return "Framewise will prepare a local transcript from imported video using an already installed speech language."
+            return "Write naturally. If speech support is needed, Framewise will ask before preparing it on this Mac."
         }
         if session.scope == .clip && store.selectedClip == nil { return "Select a timeline clip before asking for an edit." }
         if session.selectedModel.isEmpty { return "Refresh the installed Ollama models, then choose one." }
@@ -1549,6 +1598,10 @@ struct CreativeAssistantPanel: View {
         let prompt = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !prompt.isEmpty, !session.selectedModel.isEmpty else { return }
         if session.scope == .project {
+            if store.project.captions.isEmpty {
+                checkSpeechLanguageBeforeProjectEdit(prompt)
+                return
+            }
             generateProjectPlan(prompt)
             return
         }
@@ -1594,6 +1647,76 @@ struct CreativeAssistantPanel: View {
                     text: "I couldn't prepare a usable plan: \(error.localizedDescription)"
                 ))
                 session.status = "Plan could not be used: \(error.localizedDescription)"
+            }
+        }
+    }
+
+    @MainActor
+    private func checkSpeechLanguageBeforeProjectEdit(_ prompt: String) {
+        guard !isCheckingSpeechLanguage, !isPreparingSpeechLanguage else { return }
+        pendingProjectPrompt = prompt
+        isCheckingSpeechLanguage = true
+        session.status = "Checking speech support for this Mac…"
+        speechLanguageCheckTask = Task {
+            defer {
+                isCheckingSpeechLanguage = false
+                speechLanguageCheckTask = nil
+            }
+            await store.refreshSpeechLanguages()
+            guard !Task.isCancelled else { return }
+            guard let language = store.selectedSpeechLanguage else {
+                pendingProjectPrompt = nil
+                session.status = "No on-device speech language is available. Add captions or import a transcript, then try your brief again."
+                return
+            }
+            if language.isInstalled {
+                pendingProjectPrompt = nil
+                generateProjectPlan(prompt)
+            } else {
+                confirmsSpeechLanguageDownload = true
+                session.status = "A one-time on-device speech download is needed before Framewise can understand dialogue."
+            }
+        }
+    }
+
+    @MainActor
+    private func installSpeechLanguageAndContinue(_ identifier: String) {
+        guard !isPreparingSpeechLanguage else { return }
+        isPreparingSpeechLanguage = true
+        speechLanguageProgress = 0
+        session.status = "Preparing on-device speech support…"
+        speechLanguageSetupTask = Task {
+            defer {
+                isPreparingSpeechLanguage = false
+                speechLanguageSetupTask = nil
+            }
+            do {
+                try await store.speechTranscriptionService.prepareLanguage(identifier: identifier) { fraction in
+                    Task { @MainActor in
+                        speechLanguageProgress = fraction
+                        session.status = fraction >= 1
+                            ? "Speech support is ready. Continuing your brief…"
+                            : "Preparing speech support on this Mac…"
+                    }
+                }
+                await store.refreshSpeechLanguages(force: true)
+                try Task.checkCancellation()
+                guard store.selectedSpeechLanguage?.isInstalled == true else {
+                    throw SpeechTranscriptionError.languageModelNotInstalled(identifier)
+                }
+                let prompt = pendingProjectPrompt
+                pendingProjectPrompt = nil
+                if let prompt { generateProjectPlan(prompt) }
+            } catch is CancellationError {
+                pendingProjectPrompt = nil
+                session.status = "Speech setup cancelled. No edits were made. You can add captions or try again later."
+            } catch {
+                pendingProjectPrompt = nil
+                session.status = "Speech support could not be prepared: \(error.localizedDescription)"
+                session.messages.append(CreativeAssistantMessage(
+                    role: .assistant,
+                    text: "I couldn't prepare on-device speech support. Your footage is unchanged. Add captions or import a transcript to keep going without it."
+                ))
             }
         }
     }
@@ -1885,7 +2008,15 @@ struct CreativeAssistantPanel: View {
 
     @MainActor
     private func sendOrCancel() {
-        if session.isGenerating {
+        if isCheckingSpeechLanguage {
+            speechLanguageCheckTask?.cancel()
+            speechLanguageCheckTask = nil
+            isCheckingSpeechLanguage = false
+            pendingProjectPrompt = nil
+            session.status = "Speech check cancelled. No edits were made."
+        } else if isPreparingSpeechLanguage {
+            speechLanguageSetupTask?.cancel()
+        } else if session.isGenerating {
             cancelProjectGeneration()
         } else {
             generatePlan()

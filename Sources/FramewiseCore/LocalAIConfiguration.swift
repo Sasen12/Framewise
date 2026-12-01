@@ -90,6 +90,23 @@ public struct LocalAIModelRecommendation: Codable, Hashable, Identifiable, Senda
     public var description: String
     public var id: String { name }
 
+    /// A concise name for first-run setup. The Ollama tag remains available as
+    /// `name` for advanced users and diagnostics, while new users can choose by
+    /// model family and size without learning registry syntax.
+    public var displayName: String {
+        let parts = name.split(separator: ":", maxSplits: 1).map(String.init)
+        guard parts.count == 2 else { return name }
+        let family: String = switch parts[0].lowercased() {
+        case "qwen3.5": "Qwen 3.5"
+        case "gemma4": "Gemma 4"
+        case "gemma3": "Gemma 3"
+        case "gpt-oss": "GPT-OSS"
+        default: parts[0].capitalized
+        }
+        let size = parts[1].split(separator: "-").first.map(String.init)?.uppercased() ?? parts[1]
+        return "\(family) · \(size)"
+    }
+
     public var downloadSizeLabel: String {
         ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file)
     }
@@ -255,6 +272,21 @@ public enum LocalAIModelMemoryPolicy {
         return .downloadRecommendation(recommendation)
     }
 
+    /// Prefer any model that fits this Mac when an idle Ollama installation is
+    /// started during setup. This avoids downloading a second model just because
+    /// the service had not been running when Framewise first checked it.
+    public static func setupDecision(
+        for recommendation: LocalAIModelRecommendation,
+        installedModels: [LocalAIModel],
+        hardware: LocalAIHardwareProfile,
+        contextTokens: Int = 16_384
+    ) -> LocalAIModelSetupDecision {
+        if let installed = recommendedModel(from: installedModels, hardware: hardware, contextTokens: contextTokens) {
+            return .reuseInstalledModel(installed)
+        }
+        return .downloadRecommendation(recommendation)
+    }
+
     /// Ollama package size is a lower-bound estimate. This reserves room for the
     /// editor, media decoding, context cache, and normal macOS use; it has no fixed
     /// model-size ceiling, so larger Macs can recommend larger local models.
@@ -309,13 +341,14 @@ public enum LocalAIModelMemoryPolicy {
     }
 
     public static let downloadCatalog: [LocalAIModelRecommendation] = [
-        .init(name: "qwen3.5:4b", sizeBytes: 4_000_000_000, minimumMemoryBytes: 16_000_000_000, description: "Compact multimodal model for lower-memory Macs; review its edit before applying."),
-        .init(name: "gemma3:4b", sizeBytes: 3_400_000_000, minimumMemoryBytes: 16_000_000_000, description: "A smaller vision capable option for Macs with 16 GB memory."),
-        .init(name: "qwen3.5:9b", sizeBytes: 7_600_000_000, minimumMemoryBytes: 32_000_000_000, description: "More headroom for narrative planning on 32 GB Macs."),
-        .init(name: "gemma3:12b", sizeBytes: 8_200_000_000, minimumMemoryBytes: 32_000_000_000, description: "A larger vision capable option for 32 GB and higher."),
+        .init(name: "qwen3.5:4b", sizeBytes: 4_000_000_000, minimumMemoryBytes: 16_000_000_000, description: "Fits the model-download estimate for this 16 GB Mac tier."),
+        .init(name: "gemma3:4b", sizeBytes: 3_400_000_000, minimumMemoryBytes: 16_000_000_000, description: "Another compact local option for Macs with 16 GB memory."),
+        .init(name: "qwen3.5:9b", sizeBytes: 7_600_000_000, minimumMemoryBytes: 32_000_000_000, description: "A larger option for Macs with at least 32 GB memory."),
+        .init(name: "gemma4:12b", sizeBytes: 8_000_000_000, minimumMemoryBytes: 32_000_000_000, description: "A current 12B local option for Macs with at least 32 GB memory."),
+        .init(name: "gemma3:12b", sizeBytes: 8_200_000_000, minimumMemoryBytes: 32_000_000_000, description: "An alternative 12B local option for Macs with at least 32 GB memory."),
         .init(name: "gpt-oss:20b", sizeBytes: 14_000_000_000, minimumMemoryBytes: 64_000_000_000, description: "A reasoning focused text model for larger Macs."),
         .init(name: "qwen3.5:27b", sizeBytes: 20_000_000_000, minimumMemoryBytes: 64_000_000_000, description: "A larger multimodal model for 64 GB Macs."),
-        .init(name: "gemma4:26b", sizeBytes: 19_000_000_000, minimumMemoryBytes: 64_000_000_000, description: "A vision capable 26B model for larger Macs."),
+        .init(name: "gemma4:26b", sizeBytes: 19_000_000_000, minimumMemoryBytes: 64_000_000_000, description: "A 26B local option for Macs with at least 64 GB memory."),
         .init(name: "qwen3.5:35b", sizeBytes: 22_000_000_000, minimumMemoryBytes: 96_000_000_000, description: "A deeper local model for high memory Macs."),
         .init(name: "gemma4:31b", sizeBytes: 20_000_000_000, minimumMemoryBytes: 96_000_000_000, description: "A larger reasoning and vision option for high memory Macs."),
         .init(name: "gpt-oss:120b", sizeBytes: 65_000_000_000, minimumMemoryBytes: 256_000_000_000, description: "A substantial reasoning model for very high memory Macs."),
