@@ -847,3 +847,12 @@ Continue the native, local-first editor from the original master specification. 
 - This interaction was not live-verified: the current app instance stopped responding after the native New Project picker opened. No file was selected, project created, model request sent, project changed, saved or exported. Reopen Framewise before the next interaction check and avoid repeating the blocked picker path until responsive.
 - Next: verify Mentor context and timecode navigation on a disposable project, then continue the first-run and in-app workspace redesign. Keep Dock branding and the launch banner deferred until the interior is ready.
 - Status ACTIVE.
+
+## 2 December 2026 — Media Pool thumbnail recovery
+- `Sources/FramewiseApp/TimelineThumbnailRepository.swift` no longer cancels a shared low-resolution AVFoundation thumbnail decode when an individual SwiftUI cell disappears. The media pool and timeline share the thumbnail cache, so the decode now finishes and is cached for any remaining consumer.
+- The repository revision now signals both loading and completion. `MediaThumbnailCard` shows a small progress indicator while a frame is being generated and labels a confirmed failure as “Thumbnail unavailable” rather than displaying the blunt “NO PREVIEW” state.
+- Diagnosis: the Workroo `clip_000.mp4` path exists and is a valid 3840×2160 H.264 file. `ffprobe`, `ffmpeg` decoding at the card's representative sample, a standalone AVFoundation `AVAssetImageGenerator` probe at the same time, and the app Source monitor at 00:15 all read it successfully. The running app's retry still returned to its failure menu. This points to the app request lifecycle rather than missing/corrupt media; the decode is now allowed to outlive its view task.
+- Arm64 `xcodebuild test` rebuilt the app successfully. Full suite remains 173/174; sole failure is the known editorial-agent test `productionReviewAppliesOpeningCorrectionAndRequiresReinspection()` receiving `The agent finished without creating a compiled rough cut`. `git diff --check` passes.
+- The running UI predates this thumbnail code; a rebuilt-app screenshot is still required before calling the visual fix verified. The current live check only confirmed source playback and did not edit/save/export the Workroo review project.
+- Next: open the rebuilt app and confirm the clip thumbnails populate; if any still fail, capture the AVFoundation error rather than changing the media. Continue the first-run/setup and editing-interior redesign. Dock mark and launch banner stay deferred.
+- Status ACTIVE.

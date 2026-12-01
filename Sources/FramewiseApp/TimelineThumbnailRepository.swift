@@ -28,6 +28,10 @@ final class TimelineThumbnailRepository {
         failedThumbnailKeys.contains(cacheKey(path: path, seconds: seconds))
     }
 
+    func isLoading(path: String, at seconds: Double) -> Bool {
+        pendingKeys.contains(cacheKey(path: path, seconds: seconds))
+    }
+
     func retry(path: String, at seconds: Double) async {
         failedThumbnailKeys.remove(cacheKey(path: path, seconds: seconds))
         revision &+= 1
@@ -44,7 +48,11 @@ final class TimelineThumbnailRepository {
             return TimelineThumbnailRequest(key: key, seconds: seconds)
         }
         guard !requests.isEmpty else { return }
-        defer { requests.forEach { pendingKeys.remove($0.key) } }
+        revision &+= 1
+        defer {
+            requests.forEach { pendingKeys.remove($0.key) }
+            revision &+= 1
+        }
 
         let worker = Task.detached(priority: .utility) {
             let asset = AVURLAsset(url: URL(fileURLWithPath: path))
@@ -55,7 +63,6 @@ final class TimelineThumbnailRepository {
             var frames: [TimelineThumbnailFrame] = []
             var failedKeys: [String] = []
             for request in requests {
-                guard !Task.isCancelled else { break }
                 let time = CMTime(value: Int64((request.seconds * 600).rounded()), timescale: 600)
                 do {
                     let result = try await generator.image(at: time)
@@ -66,11 +73,11 @@ final class TimelineThumbnailRepository {
             }
             return TimelineThumbnailLoadResult(frames: frames, failedKeys: failedKeys)
         }
-        let result = await withTaskCancellationHandler {
-            await worker.value
-        } onCancel: {
-            worker.cancel()
-        }
+        // This repository is shared by the media pool and timeline. A SwiftUI
+        // cell can disappear while another visible cell still needs the same
+        // frame, so view-task cancellation must not cancel the shared decode or
+        // leave every consumer with a cached failure.
+        let result = await worker.value
 
         for frame in result.frames {
             let image = NSImage(cgImage: frame.image, size: NSSize(width: frame.image.width, height: frame.image.height))
@@ -78,7 +85,6 @@ final class TimelineThumbnailRepository {
             imageCache.setObject(image, forKey: frame.key as NSString, cost: cost)
         }
         result.failedKeys.forEach { failedThumbnailKeys.insert($0) }
-        if !result.frames.isEmpty || !result.failedKeys.isEmpty { revision &+= 1 }
     }
 
     private func cacheKey(path: String, seconds: Double) -> String {

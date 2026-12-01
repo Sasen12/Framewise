@@ -426,3 +426,11 @@ The Mentor now makes its subject visible before answering. In clip scope, a comp
 Timeline timecodes in Mentor replies are linkified and seek the current playhead when activated. The target is clamped to the sequence bounds. This is navigation only; it does not create an edit or change project state. The exact timeline-link interaction still needs live verification.
 
 The arm64 Debug build succeeds and the full suite remains 173/174. The one failure is the known `ProjectEditorialAgentTests/productionReviewAppliesOpeningCorrectionAndRequiresReinspection()` mock-agent response that exits without a compiled rough cut. The current app instance became unresponsive after a native New Project media picker opened, so neither Mentor interaction was claimed as visually verified. No media was selected or imported, no project was created or edited, and no export occurred. The implementation is in `Sources/FramewiseApp/InspectorPanel.swift`.
+
+## 2 December 2026 — Media Pool thumbnail states
+
+Direct review of the running app showed that the Workroo split clips had no media-pool thumbnails while the same source played correctly in the Source monitor. The saved path in the Inspector was readable; `ffprobe`, `ffmpeg` at the thumbnail sample time, and a standalone AVFoundation image-generator probe also succeeded. The application's Retry Thumbnail action, however, returned to its failure state.
+
+The shared thumbnail decode is no longer cancelled when a SwiftUI card task disappears, because the same frame can be consumed by both the media browser and timeline. Media cards now show loading progress and a plain “Thumbnail unavailable” fallback after a confirmed failure. This is intended to remove cancellation races and give the browser a clearer loading/error state. The code change is in `Sources/FramewiseApp/TimelineThumbnailRepository.swift` and `Sources/FramewiseApp/EditorWorkspace.swift`.
+
+The arm64 test build succeeds and 173/174 tests pass; the only failure is the known editorial-agent test fixture that exits without a compiled rough cut. The running app used for the observation predates this change, so the new fallback and thumbnail recovery are not visually verified yet. No edits, saves or exports occurred during the source-media inspection.

@@ -1564,12 +1564,20 @@ private struct MediaThumbnailCard: View {
                         .clipped()
                 } else {
                     VStack(spacing: 5) {
-                        Image(systemName: isMissing ? "exclamationmark.triangle.fill" : (asset.width > 0 ? (thumbnails.thumbnailFailed(for: asset.path, at: sampleTime) ? "film.slash" : "film") : "waveform"))
-                            .font(.system(size: 21, weight: .light))
-                        if asset.width > 0, !isMissing, thumbnails.thumbnailFailed(for: asset.path, at: sampleTime) {
-                            Text("NO PREVIEW")
-                                .font(.system(size: 8, weight: .semibold))
-                                .tracking(0.45)
+                        if asset.width > 0, !isMissing, thumbnails.isLoading(path: asset.path, at: sampleTime) {
+                            ProgressView()
+                                .controlSize(.small)
+                                .tint(.white.opacity(0.82))
+                        } else {
+                            Image(systemName: isMissing ? "exclamationmark.triangle.fill" : (asset.width > 0 ? (thumbnails.thumbnailFailed(for: asset.path, at: sampleTime) ? "film.slash" : "film") : "waveform"))
+                                .font(.system(size: 21, weight: .light))
+                            if asset.width > 0, !isMissing, thumbnails.thumbnailFailed(for: asset.path, at: sampleTime) {
+                                Text("THUMBNAIL UNAVAILABLE")
+                                    .font(.system(size: 7, weight: .semibold))
+                                    .tracking(0.35)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.8)
+                            }
                         }
                     }
                     .foregroundStyle(isMissing ? .orange : .white.opacity(0.72))
