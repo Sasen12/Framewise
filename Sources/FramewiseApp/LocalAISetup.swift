@@ -58,11 +58,11 @@ final class LocalAISetupController {
             ollamaAvailable = true
             if !hasCheckedRuntime { runtimeWasRespondingAtInitialCheck = true }
             status = models.isEmpty
-                ? "Ollama is ready. Choose a model to download or continue without AI."
-                : "Found \(models.count) local model\(models.count == 1 ? "" : "s"); \(compatibleModels.count) fit this Mac's memory."
+                ? "Local AI is ready. Choose a recommended download or continue without it."
+                : "Found \(models.count) local AI option\(models.count == 1 ? "" : "s"); \(compatibleModels.count) fit this Mac's memory."
         } catch {
             ollamaAvailable = false
-            status = "No local AI runtime is running yet. You can set one up now or skip it."
+            status = "Local AI is not running yet. You can set it up now or keep editing without it."
         }
         hasCheckedRuntime = true
     }
@@ -307,15 +307,15 @@ private enum LocalAISetupError: Error, LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .downloadFailed: "Ollama could not be downloaded. Check your internet connection and try again."
-        case .untrustedDownload: "The Ollama download did not come from an expected official download host."
-        case .applicationNotFound: "The downloaded disk image did not contain the Ollama app."
-        case .applicationAlreadyExists(let path): "An Ollama app is already at \(path). Open it or remove it before installing a new copy."
-        case .untrustedSignature: "macOS could not verify the downloaded Ollama publisher signature. The app was not opened."
-        case .installCommandFailed(let command): "macOS could not complete the Ollama install step: \(URL(fileURLWithPath: command).lastPathComponent)."
-        case .runtimeDidNotStart: "Ollama did not finish starting. You can retry setup or continue with manual editing."
+        case .downloadFailed: "The local AI app could not be downloaded. Check your internet connection and try again."
+        case .untrustedDownload: "The local AI app download could not be verified as official. It was not installed."
+        case .applicationNotFound: "The downloaded package did not contain the local AI app."
+        case .applicationAlreadyExists(let path): "A local AI app is already at \(path). Open it or remove it before installing a new copy."
+        case .untrustedSignature: "macOS could not verify the local AI app's publisher signature. The app was not opened."
+        case .installCommandFailed(let command): "macOS could not complete setup: \(URL(fileURLWithPath: command).lastPathComponent)."
+        case .runtimeDidNotStart: "The local AI app did not finish starting. You can retry setup or continue with manual editing."
         case .insufficientDiskSpace(let explanation): explanation
-        case .modelNotAvailableAfterDownload: "The download finished, but Ollama did not report the model as ready. Refresh local models or try setup again."
+        case .modelNotAvailableAfterDownload: "The download finished, but the local AI model is not ready yet. Refresh available models or try setup again."
         }
     }
 }

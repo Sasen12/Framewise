@@ -237,6 +237,20 @@ public struct ProjectEditorialAgentDraft: Sendable {
     public var canReviseDraft: Bool { hasDraft && revisionCount < 1 }
     public var canInspectDraft: Bool { hasDraft && !draftInspected }
 
+    /// A compact, isolated review payload for a flagged spoken opening. Keeping
+    /// this out of the full agent transcript prevents unrelated edit history
+    /// from competing with an objectively incomplete first sentence.
+    public func focusedOpeningReviewContext() -> [String: Any]? {
+        guard draftInspected,
+              let firstID = selectedBeatIDs.first,
+              let first = request.beats.first(where: { $0.id == firstID }),
+              first.mayBeIncompleteOpening,
+              let opening = draftSummary(note: "")["openingReview"] as? [String: Any] else {
+            return nil
+        }
+        return ["brief": request.creativeBrief, "openingReview": opening]
+    }
+
     /// Apply an editorial decision to a disposable copy first. A rejected or
     /// invalid choice leaves the original draft and its inspection state intact.
     public mutating func applyReviewCorrection(action: String, passageID: String? = nil, otherID: String? = nil) throws -> Bool {

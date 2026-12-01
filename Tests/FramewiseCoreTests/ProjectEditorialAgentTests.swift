@@ -2,11 +2,12 @@ import Foundation
 import Testing
 @testable import FramewiseCore
 
-@Suite("Project Editorial Agent")
+@Suite("Project Editorial Agent", .serialized)
 struct ProjectEditorialAgentTests {
     @Test
     func productionReviewAppliesOpeningCorrectionAndRequiresReinspection() async throws {
-        let fixture = makeFixture()
+        var fixture = makeFixture()
+        fixture.project.captions[1].text = "So replacing the part"
         let request = try ProjectEditorialContextBuilder.request(for: "Tell the supplied story.", in: fixture.project)
         AgentURLProtocol.configure(responses: [
             try chatResponse(tool: "inspect_project", arguments: [:]),
@@ -15,9 +16,9 @@ struct ProjectEditorialAgentTests {
                 "summary": "Two selected thoughts.", "picture_asset_id": "A001"
             ]),
             try chatResponse(tool: "inspect_draft", arguments: [:]),
-            try chatResponse(tool: "review_decision", arguments: ["action": "extend", "passage_id": "B001", "other_id": "B002"]),
-            try chatResponse(content: "The opening has been corrected."),
+            try chatResponse(content: #"{"category":"objective_incomplete","action":"prepend","target_id":"B002","candidate_id":"B001","reason":"The first selected thought starts mid-sentence; the preceding passage supplies relevant context."}"#),
             try chatResponse(tool: "inspect_draft", arguments: [:]),
+            try chatResponse(tool: "review_decision", arguments: ["action": "retain"]),
             try chatResponse(content: "The changed draft is ready for review.")
         ])
         let configuration = URLSessionConfiguration.ephemeral
@@ -25,16 +26,23 @@ struct ProjectEditorialAgentTests {
         let session = URLSession(configuration: configuration)
         defer { session.invalidateAndCancel() }
         let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-        let result = try await provider.generateProjectPlanForEditing(
-            for: request, in: fixture.project, model: "local-test",
-            modelCapabilities: LocalAIModelCapabilities(supportsTools: true),
-            agentLimits: ProjectEditorialAgentLimits(maximumRequests: 8, maximumToolCalls: 8, contextTokens: 4096, outputTokens: 384, unloadModelWhenFinished: false)
-        )
+        let result: ProjectEditorialGenerationResult
+        do {
+            result = try await provider.generateProjectPlanForEditing(
+                for: request, in: fixture.project, model: "local-test",
+                modelCapabilities: LocalAIModelCapabilities(supportsTools: true),
+                agentLimits: ProjectEditorialAgentLimits(maximumRequests: 8, maximumToolCalls: 8, contextTokens: 4096, outputTokens: 384, unloadModelWhenFinished: false)
+            )
+        } catch {
+            print("Focused opening test responses: \(AgentURLProtocol.capturedResponseSummaries())")
+            throw error
+        }
         #expect(result.plan.orderedBeatIDs == request.beats.map(\.id))
         #expect(result.compiledDraft.clips.count == 6)
         #expect(try EditEngine.validate(result.compiledDraft) == ())
         #expect(fixture.project.clips.isEmpty)
         #expect(result.agentMetrics?.modelRequests == 7)
+        #expect(result.agentEvents.contains { $0.contains("focused_opening_review: category=objective_incomplete action=prepend target=B002 candidate=B001") })
     }
     @Test
     func reviewCorrectionAppliesBeforeOpeningAndRejectsInvalidDestination() throws {
@@ -710,15 +718,21 @@ private final class AgentURLProtocol: URLProtocol, @unchecked Sendable {
     private static let lock = NSLock()
     nonisolated(unsafe) private static var responses: [Data] = []
     nonisolated(unsafe) private static var requests: [Data] = []
+    nonisolated(unsafe) private static var responseSummaries: [String] = []
 
     static func configure(responses: [Data]) {
         lock.lock(); defer { lock.unlock() }
-        self.responses = responses; requests = []
+        self.responses = responses; requests = []; responseSummaries = []
     }
 
     static func capturedRequests() -> [Data] {
         lock.lock(); defer { lock.unlock() }
         return requests
+    }
+
+    static func capturedResponseSummaries() -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return responseSummaries
     }
 
     override class func canInit(with request: URLRequest) -> Bool { request.url?.host == "127.0.0.1" }
@@ -731,6 +745,11 @@ private final class AgentURLProtocol: URLProtocol, @unchecked Sendable {
             Self.requests.append(data)
             guard !Self.responses.isEmpty else { Self.lock.unlock(); throw URLError(.cannotParseResponse) }
             let payload = Self.responses.removeFirst()
+            let object = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] ?? [:]
+            let message = object["message"] as? [String: Any] ?? [:]
+            let calls = message["tool_calls"] as? [[String: Any]] ?? []
+            let names = calls.compactMap { ($0["function"] as? [String: Any])?["name"] as? String }
+            Self.responseSummaries.append(names.isEmpty ? "content: \(String((message["content"] as? String ?? "").prefix(80)))" : "tools: \(names.joined(separator: ","))")
             Self.lock.unlock()
             let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: ["Content-Type": "application/json"])!
             client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)

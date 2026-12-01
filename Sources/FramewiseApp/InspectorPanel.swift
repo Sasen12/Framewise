@@ -34,6 +34,13 @@ private enum InspectorTab: String, CaseIterable, Identifiable {
 @MainActor
 @Observable
 final class CreativeAssistantSession {
+    enum Mode: String, CaseIterable, Identifiable {
+        case ask
+        case edit
+        var id: String { rawValue }
+        var label: String { self == .ask ? "Ask" : "Edit" }
+    }
+
     enum Scope: String, CaseIterable, Identifiable {
         case project
         case clip
@@ -41,8 +48,10 @@ final class CreativeAssistantSession {
         var label: String { self == .project ? "Project" : "Clip" }
     }
 
+    var mode = Mode.ask
     var scope = Scope.project
     var draft = ""
+    var mentorMessages: [CreativeAssistantMessage] = []
     var messages: [CreativeAssistantMessage] = []
     var models: [LocalAIModel] = []
     var selectedModel = ""
@@ -60,7 +69,9 @@ final class CreativeAssistantSession {
     var preparationProgress = 0.0
     @ObservationIgnored var projectGenerationTask: Task<Void, Never>?
     @ObservationIgnored var projectGenerationID: UUID?
-    var status = "Refresh to check for installed local models."
+    @ObservationIgnored var mentorTask: Task<Void, Never>?
+    @ObservationIgnored var mentorGenerationID: UUID?
+    var status = "Check this Mac for available local AI."
 }
 
 struct CreativeAssistantMessage: Identifiable, Equatable {
@@ -82,12 +93,34 @@ struct InspectorPanel: View {
         InspectorTab(rawValue: inspectorSectionRawValue) ?? .clip
     }
 
+    private var inspectedItemName: String {
+        if let clip = store.selectedClip {
+            return store.project.mediaAssets.first(where: { $0.id == clip.assetID })?.name ?? "Timeline clip"
+        }
+        if let title = store.selectedTitle { return title.text.isEmpty ? "Title" : title.text }
+        if let caption = store.selectedCaption { return caption.text }
+        if let asset = store.selectedAsset { return asset.name }
+        return "Project settings"
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("INSPECTOR")
-                .font(.system(size: 10, weight: .bold, design: .rounded))
-                .tracking(1)
-                .foregroundStyle(.secondary)
+            HStack(spacing: 8) {
+                Image(systemName: "slider.horizontal.3")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Inspector")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text(inspectedItemName)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 11)
+            .padding(.top, 10)
 
             Picker("Inspector Section", selection: $inspectorSectionRawValue) {
                 ForEach(InspectorTab.allCases) { tab in
@@ -483,9 +516,7 @@ struct InspectorPanel: View {
                     store.setSelectedTitleBackground($0)
                 }
             }
-        }
-
-        if !store.project.captions.isEmpty {
+        } else if !store.project.captions.isEmpty {
             let captionStyle = store.project.captionStyle ?? CaptionStyle()
             TranscriptEditingPanel(store: store)
             Divider()
@@ -513,7 +544,7 @@ struct InspectorPanel: View {
                     store.setCaptionBackground($0)
                 }
             }
-        } else if store.selectedTitle == nil {
+        } else {
             Label {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("No Text Items")
@@ -533,12 +564,9 @@ struct InspectorPanel: View {
             .padding(.vertical, 4)
         }
 
-        if store.selectedClip == nil {
-            Label("Select a timeline clip to enable transcription.", systemImage: "waveform.and.mic")
-                .font(.system(size: 10))
-                .foregroundStyle(.secondary)
+        if store.selectedClip != nil {
+            SpeechTranscriptionPanel(store: store)
         }
-        SpeechTranscriptionPanel(store: store)
     }
 
     private func section<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -1019,6 +1047,7 @@ struct CreativeAssistantPanel: View {
     @AppStorage("Framewise.AI.selectedModel") private var savedModel = ""
     @AppStorage("Framewise.AI.selectedVisionModel") private var savedVisionModel = ""
     @AppStorage("Framewise.AI.deepEditorialReasoning") private var deepEditorialReasoningEnabled = false
+    @AppStorage("Framewise.Workspace.assistantSettingsExpanded") private var showsAssistantSettings = false
     @State private var modelSupportsThinking = false
     @State private var pendingProjectPrompt: String?
     @State private var confirmsSpeechLanguageDownload = false
@@ -1027,9 +1056,22 @@ struct CreativeAssistantPanel: View {
     @State private var speechLanguageProgress = 0.0
     @State private var speechLanguageCheckTask: Task<Void, Never>?
     @State private var speechLanguageSetupTask: Task<Void, Never>?
+    @State private var showsLocalAISetup = false
 
     private var qualityPreset: EditorialQualityPreset {
         EditorialQualityPreset(rawValue: qualityPresetRawValue) ?? .balanced
+    }
+
+    private var displayedMessages: [CreativeAssistantMessage] {
+        session.mode == .ask ? session.mentorMessages : session.messages
+    }
+
+    private var canCancelCurrentRequest: Bool {
+        session.isGenerating && (session.mode == .ask || session.scope == .project)
+    }
+
+    private var currentContextAvailable: Bool {
+        session.mode == .ask || hasScopeContext
     }
 
     private var assistantSendButton: some View {
@@ -1039,7 +1081,7 @@ struct CreativeAssistantPanel: View {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 22))
                         .foregroundStyle(.secondary)
-                } else if session.isGenerating && session.scope == .project {
+                } else if canCancelCurrentRequest {
                     Image(systemName: "xmark.circle.fill")
                         .font(.system(size: 22))
                         .foregroundStyle(.secondary)
@@ -1055,13 +1097,13 @@ struct CreativeAssistantPanel: View {
         .buttonStyle(.plain)
         .disabled(isCheckingSpeechLanguage || isPreparingSpeechLanguage
             ? false
-            : session.isGenerating ? session.scope != .project : !canGenerate)
+            : session.isGenerating ? !canCancelCurrentRequest : !canGenerate)
         .help(isCheckingSpeechLanguage || isPreparingSpeechLanguage
             ? "Cancel local speech setup"
-            : session.isGenerating && session.scope == .project ? "Cancel local project analysis" : inputHint)
+            : canCancelCurrentRequest ? "Cancel this local request" : inputHint)
         .accessibilityLabel(isCheckingSpeechLanguage || isPreparingSpeechLanguage
             ? "Cancel speech setup"
-            : session.isGenerating && session.scope == .project ? "Cancel project analysis" : "Send message")
+            : canCancelCurrentRequest ? "Cancel local request" : "Send message")
         .padding(.trailing, 6)
         .padding(.bottom, 5)
     }
@@ -1073,7 +1115,20 @@ struct CreativeAssistantPanel: View {
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
-            if session.isGenerating && session.scope == .project {
+            if session.selectedModel.isEmpty {
+                Button(session.models.isEmpty ? "Set Up…" : "Choose Model") {
+                    if session.models.isEmpty {
+                        showsLocalAISetup = true
+                    } else {
+                        showsAssistantSettings = true
+                    }
+                }
+                    .buttonStyle(.borderless)
+                    .help(session.models.isEmpty
+                        ? "Set up local AI, or keep editing manually"
+                        : "Choose one of the local models already installed on this Mac")
+            }
+            if session.isGenerating && session.mode == .edit && session.scope == .project {
                 ProgressView(value: session.preparationProgress)
                     .frame(width: 44)
                     .accessibilityLabel("Project preparation progress")
@@ -1089,9 +1144,9 @@ struct CreativeAssistantPanel: View {
                 Image(systemName: "sparkles")
                     .foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("AI Assistant")
+                    Text("Editing Mentor")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("Local edit planning")
+                    Text("Local guidance · you stay in control")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
@@ -1102,15 +1157,26 @@ struct CreativeAssistantPanel: View {
                         .frame(width: 22, height: 22)
                 }
                 .buttonStyle(.borderless)
-                .help("Close AI Assistant · ⌘⌥3")
-                .accessibilityLabel("Close AI Assistant")
+                .help("Close Editing Mentor · ⌘⌥3")
+                .accessibilityLabel("Close Editing Mentor")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 10)
 
             Divider()
 
-            Picker("Editing scope", selection: $session.scope) {
+            Picker("Mentor mode", selection: $session.mode) {
+                ForEach(CreativeAssistantSession.Mode.allCases) { mode in
+                    Text(mode.label).tag(mode)
+                }
+            }
+            .pickerStyle(.segmented)
+            .disabled(session.isGenerating)
+            .padding(.horizontal, 12)
+            .padding(.top, 8)
+            .help("Ask for read-only guidance or switch to Edit to prepare a reviewable change")
+
+            Picker("Context", selection: $session.scope) {
                 ForEach(CreativeAssistantSession.Scope.allCases) { scope in
                     Text(scope.label).tag(scope)
                 }
@@ -1118,8 +1184,9 @@ struct CreativeAssistantPanel: View {
             .pickerStyle(.segmented)
             .disabled(session.isGenerating)
             .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .help("Choose a whole-project documentary edit or a focused selected-clip adjustment")
+            .padding(.top, 6)
+            .padding(.bottom, 7)
+            .help("Use the whole project or focus on the selected timeline clip")
 
             HStack(spacing: 6) {
                 Label(contextLabel, systemImage: session.scope == .project ? "film.stack" : "film")
@@ -1139,8 +1206,8 @@ struct CreativeAssistantPanel: View {
                 }
                 .buttonStyle(.borderless)
                 .disabled(session.isRefreshing || session.isGenerating)
-                .help("Refresh the installed Ollama models on this Mac")
-                .accessibilityLabel("Refresh local Ollama models")
+                .help("Check for available local AI on this Mac")
+                .accessibilityLabel("Refresh available local AI")
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
@@ -1150,25 +1217,26 @@ struct CreativeAssistantPanel: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        if session.messages.isEmpty {
-                            assistantBubble(session.scope == .project
-                                ? "Tell Framewise what you want to make in your own words. It will study the imported footage and prepare an editable timeline for you to review."
-                                : "Describe a change to the selected clip. Framewise will show the proposed edit before anything is applied.")
+                        if displayedMessages.isEmpty {
+                            assistantBubble(emptyStateMessage)
                                 .id("assistant-welcome")
+                            if session.mode == .ask {
+                                mentorSuggestions
+                            }
                         }
 
-                        ForEach(session.messages) { message in
+                        ForEach(displayedMessages) { message in
                             if message.role == .user {
                                 userBubble(message.text)
                                     .id(message.id)
                             } else {
                                 assistantBubble(message.text)
                                     .id(message.id)
-                                if session.planMessageID == message.id {
+                                if session.mode == .edit && session.planMessageID == message.id {
                                     planReview
                                         .padding(.leading, 26)
                                 }
-                                if session.projectPlanMessageID == message.id {
+                                if session.mode == .edit && session.projectPlanMessageID == message.id {
                                     projectPlanReview
                                         .padding(.leading, 26)
                                 }
@@ -1180,9 +1248,11 @@ struct CreativeAssistantPanel: View {
                                 Image(systemName: "sparkles")
                                     .foregroundStyle(Color.accentColor)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text("Preparing a reviewable plan")
+                                    Text(session.mode == .ask ? "Thinking through your edit" : "Preparing a reviewable edit")
                                         .font(.system(size: 11, weight: .medium))
-                                    Text("The selected local model is working on this Mac.")
+                                    Text(session.mode == .ask
+                                        ? "The timeline stays unchanged while I answer."
+                                        : "The selected local model is working on this Mac.")
                                         .font(.system(size: 10))
                                         .foregroundStyle(.secondary)
                                 }
@@ -1192,8 +1262,8 @@ struct CreativeAssistantPanel: View {
                     }
                     .padding(12)
                 }
-                .onChange(of: session.messages.count) { _, _ in
-                    guard let lastMessage = session.messages.last else { return }
+                .onChange(of: displayedMessages.count) { _, _ in
+                    guard let lastMessage = displayedMessages.last else { return }
                     withAnimation(.easeOut(duration: 0.18)) {
                         proxy.scrollTo(lastMessage.id, anchor: .bottom)
                     }
@@ -1203,87 +1273,123 @@ struct CreativeAssistantPanel: View {
             Divider()
 
             VStack(alignment: .leading, spacing: 8) {
-                Picker("Local model", selection: $session.selectedModel) {
-                    if session.models.isEmpty {
-                        Text("No local model loaded").tag("")
-                    }
-                    ForEach(session.models) { model in
-                        Text(modelLabel(model)).tag(model.name)
-                    }
-                }
-                .labelsHidden()
-                .disabled(session.models.isEmpty || session.isGenerating)
-                .help("Choose an already installed Ollama model")
-                .onChange(of: session.selectedModel) { _, model in
-                    Task { await refreshModelCapabilities(for: model) }
-                }
+                DisclosureGroup(isExpanded: $showsAssistantSettings) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Picker("Local model", selection: $session.selectedModel) {
+                            if session.models.isEmpty {
+                                Text("No local model loaded").tag("")
+                            }
+                            ForEach(session.models) { model in
+                                Text(modelLabel(model)).tag(model.name)
+                            }
+                        }
+                        .labelsHidden()
+                        .disabled(session.models.isEmpty || session.isGenerating)
+                        .help("Choose an AI model already available on this Mac")
+                        .onChange(of: session.selectedModel) { _, model in
+                            Task { await refreshModelCapabilities(for: model) }
+                        }
 
-                Picker("Visual review", selection: $session.selectedVisionModel) {
-                    Text("Apple Vision only").tag("")
-                    ForEach(LocalAIModelMemoryPolicy.visionModelsAvailableOnThisMac(
-                        from: session.models,
-                        hardware: .current,
-                        contextTokens: 4_096
-                    )) { model in
-                        Text(modelLabel(model)).tag(model.name)
-                    }
-                }
-                .disabled(session.isGenerating)
-                .help("Optional three-frame analysis with an already installed local vision model. This never downloads a model.")
+                        if session.selectedModel.isEmpty {
+                            Label {
+                                Text(session.models.isEmpty
+                                    ? "Local AI is optional. You can keep editing manually."
+                                    : "Choose an installed model to get local edit suggestions, or keep editing manually.")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            icon: { Image(systemName: "info.circle") }
+                        }
 
-                HStack(spacing: 8) {
-                    Picker("Edit quality", selection: $qualityPresetRawValue) {
-                        ForEach(EditorialQualityPreset.allCases) { preset in
-                            Text(preset.title).tag(preset.rawValue)
+                        if session.mode == .edit {
+                            Picker("Visual review", selection: $session.selectedVisionModel) {
+                                Text("Apple Vision only").tag("")
+                                ForEach(LocalAIModelMemoryPolicy.visionModelsAvailableOnThisMac(
+                                    from: session.models,
+                                    hardware: .current,
+                                    contextTokens: 4_096
+                                )) { model in
+                                    Text(modelLabel(model)).tag(model.name)
+                                }
+                            }
+                            .disabled(session.isGenerating)
+                            .help("Optional three-frame analysis with an already installed local vision model. This never downloads a model.")
+
+                            HStack(spacing: 8) {
+                                Picker("Edit quality", selection: $qualityPresetRawValue) {
+                                    ForEach(EditorialQualityPreset.allCases) { preset in
+                                        Text(preset.title).tag(preset.rawValue)
+                                    }
+                                }
+                                .disabled(session.isGenerating)
+                                .help("Maximum Quality adds a read-only editorial review when this Mac and model can support it.")
+                                Spacer(minLength: 0)
+                                Text("\(LocalAIHardwareProfile.current.physicalMemoryLabel) memory")
+                                    .font(.system(size: 9, weight: .medium))
+                                    .foregroundStyle(.secondary)
+                                    .help("Framewise adapts model recommendations and context size to this Mac.")
+                            }
+
+                            DisclosureGroup("Advanced performance settings") {
+                                Picker("Context window", selection: $contextWindowPreference) {
+                                    Text("Automatic").tag(0)
+                                    Text("8K").tag(8_192)
+                                    Text("16K").tag(16_384)
+                                    Text("32K").tag(32_768)
+                                    Text("64K").tag(65_536)
+                                    Text("128K").tag(131_072)
+                                }
+                                .disabled(session.isGenerating)
+                                Picker("Generation budget", selection: $inferenceTokenBudgetPreference) {
+                                    Text("Preset default").tag(0)
+                                    Text("1K tokens").tag(1_024)
+                                    Text("2K tokens").tag(2_048)
+                                    Text("4K tokens").tag(4_096)
+                                    Text("8K tokens").tag(8_192)
+                                    Text("16K tokens").tag(16_384)
+                                }
+                                .disabled(session.isGenerating)
+                                Toggle("Deeper editorial reasoning", isOn: $deepEditorialReasoningEnabled)
+                                    .disabled(session.isGenerating || !modelSupportsThinking)
+                                    .help(modelSupportsThinking
+                                        ? "Ask this local model to reason more deeply about the story; generation may take longer."
+                                        : "Choose an installed reasoning-capable local model to enable this option.")
+                                Text("Automatic settings respect detected memory and the selected model's context limit.")
+                                    .font(.system(size: 9))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            .font(.system(size: 10, weight: .medium))
                         }
                     }
-                    .disabled(session.isGenerating)
-                    .help("Maximum Quality adds a read-only editorial review when this Mac and model can support it.")
-                    Spacer(minLength: 0)
-                    Text("\(LocalAIHardwareProfile.current.physicalMemoryLabel) memory")
-                        .font(.system(size: 9, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .help("Framewise adapts model recommendations and context size to this Mac.")
-                }
-
-                DisclosureGroup("Advanced performance settings") {
-                    Picker("Context window", selection: $contextWindowPreference) {
-                        Text("Automatic").tag(0)
-                        Text("8K").tag(8_192)
-                        Text("16K").tag(16_384)
-                        Text("32K").tag(32_768)
-                        Text("64K").tag(65_536)
-                        Text("128K").tag(131_072)
+                } label: {
+                    HStack(spacing: 6) {
+                        Text(session.mode == .ask ? "AI model" : "Edit settings")
+                            .fontWeight(.medium)
+                        Spacer(minLength: 4)
+                        Text(session.selectedModel.isEmpty
+                            ? "Optional · on this Mac"
+                            : session.mode == .ask ? session.selectedModel : "\(session.selectedModel) · \(qualityPreset.title)")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
                     }
-                    .disabled(session.isGenerating)
-                    Picker("Generation budget", selection: $inferenceTokenBudgetPreference) {
-                        Text("Preset default").tag(0)
-                        Text("1K tokens").tag(1_024)
-                        Text("2K tokens").tag(2_048)
-                        Text("4K tokens").tag(4_096)
-                        Text("8K tokens").tag(8_192)
-                        Text("16K tokens").tag(16_384)
-                    }
-                    .disabled(session.isGenerating)
-                    Toggle("Deeper editorial reasoning", isOn: $deepEditorialReasoningEnabled)
-                        .disabled(session.isGenerating || !modelSupportsThinking)
-                        .help(modelSupportsThinking
-                            ? "Ask this local model to reason more deeply about the story; generation may take longer."
-                            : "Choose an installed reasoning-capable local model to enable this option.")
-                    Text("Automatic settings respect detected memory and the selected model's context limit.")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                    .contentShape(Rectangle())
                 }
-                .font(.system(size: 10, weight: .medium))
+                .font(.system(size: 10))
+                .help(session.mode == .ask
+                    ? "Choose the local model used for private, read-only editing advice"
+                    : "Choose the local model and review depth for editing suggestions")
 
                 HStack(alignment: .bottom, spacing: 8) {
                     TextField(inputPlaceholder, text: $session.draft, axis: .vertical)
                         .lineLimit(2...5)
                         .textFieldStyle(.plain)
-                        .disabled(!hasScopeContext || session.isGenerating || isCheckingSpeechLanguage || isPreparingSpeechLanguage)
-                        .onSubmit(generatePlan)
-                        .accessibilityLabel("Message the local AI assistant")
+                        .disabled(!currentContextAvailable || session.isGenerating || isCheckingSpeechLanguage || isPreparingSpeechLanguage)
+                        .onSubmit(sendCurrentMessage)
+                        .accessibilityLabel(session.mode == .ask ? "Ask the editing mentor" : "Describe an edit")
                         .accessibilityHint(inputHint)
                         .padding(.vertical, 7)
                         .padding(.leading, 9)
@@ -1306,6 +1412,13 @@ struct CreativeAssistantPanel: View {
         }
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.48))
         .task { await refreshModels() }
+        .sheet(isPresented: $showsLocalAISetup) {
+            LocalAISetupSheet { model in
+                guard let model else { return }
+                session.selectedModel = model
+                Task { await refreshModels() }
+            }
+        }
         .onChange(of: session.selectedModel) { _, value in savedModel = value }
         .onChange(of: session.selectedVisionModel) { _, value in savedVisionModel = value }
         .confirmationDialog(
@@ -1344,7 +1457,14 @@ struct CreativeAssistantPanel: View {
                 session.projectGenerationID = nil
                 session.isGenerating = false
             }
+            if session.mentorTask != nil {
+                session.mentorTask?.cancel()
+                session.mentorTask = nil
+                session.mentorGenerationID = nil
+                session.isGenerating = false
+            }
             session.draft = ""
+            session.mentorMessages.removeAll()
             session.messages.removeAll()
             session.plan = nil
             session.planRequest = nil
@@ -1372,12 +1492,52 @@ struct CreativeAssistantPanel: View {
         return store.selectedClip != nil
     }
 
+    private var emptyStateMessage: String {
+        if session.mode == .ask {
+            return session.scope == .project
+                ? "Ask about your edit, pacing, tools, or what to improve next. I’ll use the current project as context and won’t change the timeline."
+                : "Ask about the selected clip or a practical editing technique. I’ll give you advice only; your timeline stays as it is."
+        }
+        return session.scope == .project
+            ? "Describe a video you want to shape. Framewise will prepare an editable proposal for you to review before it reaches the timeline."
+            : "Describe a change to the selected clip. Review the proposed settings before applying them."
+    }
+
+    private var mentorSuggestions: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("TRY ASKING")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+            mentorSuggestion("Does this cut flow?", symbol: "arrow.left.and.right")
+            mentorSuggestion("What should I improve next?", symbol: "sparkles")
+            mentorSuggestion("How can I make this moment clearer?", symbol: "lightbulb")
+        }
+        .padding(.leading, 26)
+    }
+
+    private func mentorSuggestion(_ text: String, symbol: String) -> some View {
+        Button {
+            session.draft = text
+        } label: {
+            Label(text, systemImage: symbol)
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Add this question to the message field")
+    }
+
     private var inputPlaceholder: String {
-        session.scope == .project ? "What should we make from these clips?" : "Ask for a change to this clip…"
+        if session.mode == .ask {
+            return session.scope == .project ? "Ask about this edit…" : "Ask about this clip…"
+        }
+        return session.scope == .project ? "What should we make from these clips?" : "Ask for a change to this clip…"
     }
 
     private var canGenerate: Bool {
-        hasScopeContext
+        currentContextAvailable
             && !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !session.selectedModel.isEmpty
             && !session.isGenerating
@@ -1387,15 +1547,19 @@ struct CreativeAssistantPanel: View {
 
     private var inputHint: String {
         if session.isGenerating { return "Wait for the current local plan to finish." }
-        if session.scope == .project && store.project.mediaAssets.isEmpty { return "Import the project's source footage first." }
+        if session.mode == .edit && session.scope == .project && store.project.mediaAssets.isEmpty { return "Import the project's source footage first." }
         if session.scope == .project && store.project.captions.isEmpty {
-            return "Write naturally. If speech support is needed, Framewise will ask before preparing it on this Mac."
+            return session.mode == .ask
+                ? "Ask a general editing question, or add media for advice grounded in this project."
+                : "Write naturally. If speech support is needed, Framewise will ask before preparing it on this Mac."
         }
-        if session.scope == .clip && store.selectedClip == nil { return "Select a timeline clip before asking for an edit." }
-        if session.selectedModel.isEmpty { return "Refresh the installed Ollama models, then choose one." }
+        if session.mode == .edit && session.scope == .clip && store.selectedClip == nil { return "Select a timeline clip before asking for an edit." }
+        if session.selectedModel.isEmpty { return "Choose an installed local AI model in AI model settings." }
         if session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if session.mode == .ask { return "Ask a question about the edit or a technique you want to learn." }
             return session.scope == .project ? "Write the creative brief for the complete project." : "Enter a request for the selected clip."
         }
+        if session.mode == .ask { return "Get a private, read-only answer based on the current project context." }
         return session.scope == .project ? "Analyse local footage and transcript, then plan a reviewable project cut." : "Create a local edit plan for the selected clip."
     }
 
@@ -1424,7 +1588,7 @@ struct CreativeAssistantPanel: View {
                 .foregroundStyle(Color.accentColor)
                 .frame(width: 18, height: 18)
                 .background(Color.accentColor.opacity(0.12), in: Circle())
-            Text(text)
+            Text(.init(text))
                 .font(.system(size: 11))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -1569,13 +1733,15 @@ struct CreativeAssistantPanel: View {
             }
             await refreshModelCapabilities(for: session.selectedModel)
             session.status = found.isEmpty
-                ? "Ollama is running locally, but no installed models were returned."
-                : "\(found.count) local model\(found.count == 1 ? "" : "s") found. Framewise recommends a size that leaves room for macOS and the edit."
+                ? "Local AI is running, but no model is ready yet. Set it up to choose a suitable one."
+                : session.selectedModel.isEmpty
+                    ? "\(found.count) local model\(found.count == 1 ? "" : "s") available. Choose one in AI model settings; manual editing is always available."
+                    : "\(found.count) local model\(found.count == 1 ? "" : "s") found. Framewise recommends a size that leaves room for macOS and the edit."
         } catch {
             session.models = []
             session.selectedModel = ""
             modelSupportsThinking = false
-            session.status = "Ollama is not reachable on this Mac: \(error.localizedDescription)"
+            session.status = "Local AI is not available yet. Set it up here, or continue with manual editing."
         }
     }
 
@@ -1591,6 +1757,148 @@ struct CreativeAssistantPanel: View {
         } catch {
             modelSupportsThinking = false
         }
+    }
+
+    @MainActor
+    private func sendCurrentMessage() {
+        if session.mode == .ask {
+            sendMentorQuestion()
+        } else {
+            generatePlan()
+        }
+    }
+
+    @MainActor
+    private func sendMentorQuestion() {
+        let question = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !question.isEmpty, !session.selectedModel.isEmpty, !session.isGenerating else { return }
+
+        let context = mentorContextSummary()
+        let history = session.mentorMessages.suffix(8).map { message in
+            LocalAIConversationMessage(
+                role: message.role == .user ? .user : .assistant,
+                text: message.text
+            )
+        }
+        let model = session.selectedModel
+        let options = LocalAIPlanningOptions(
+            qualityPreset: qualityPreset,
+            contextWindowOverride: contextWindowPreference > 0 ? contextWindowPreference : nil,
+            inferenceTokenBudgetOverride: inferenceTokenBudgetPreference > 0 ? inferenceTokenBudgetPreference : nil,
+            deepEditorialReasoningEnabled: deepEditorialReasoningEnabled
+        )
+        let requestID = UUID()
+        session.mentorGenerationID = requestID
+        session.mentorMessages.append(CreativeAssistantMessage(role: .user, text: question))
+        session.draft = ""
+        session.isGenerating = true
+        session.status = "Thinking locally about your edit…"
+        session.mentorTask = Task { @MainActor in
+            defer {
+                if session.mentorGenerationID == requestID {
+                    session.mentorTask = nil
+                    session.mentorGenerationID = nil
+                    session.isGenerating = false
+                }
+            }
+            do {
+                let capabilities = (try? await provider.modelCapabilities(for: model)) ?? LocalAIModelCapabilities()
+                let contextTokens = options.budget(hardware: .current, modelCapabilities: capabilities).contextTokens
+                try Task.checkCancellation()
+                let answer = try await provider.answerEditingMentorQuestion(
+                    question,
+                    projectContext: context,
+                    conversation: history,
+                    model: model,
+                    contextTokens: contextTokens
+                )
+                try Task.checkCancellation()
+                guard session.mentorGenerationID == requestID else { return }
+                session.mentorMessages.append(CreativeAssistantMessage(role: .assistant, text: answer))
+                session.status = "Advice only. Your timeline was not changed."
+            } catch is CancellationError {
+                guard session.mentorGenerationID == requestID else { return }
+                session.mentorMessages.append(CreativeAssistantMessage(
+                    role: .assistant,
+                    text: "I stopped. No changes were made to your project."
+                ))
+                session.status = "Stopped. Your timeline is unchanged."
+            } catch {
+                guard session.mentorGenerationID == requestID else { return }
+                session.mentorMessages.append(CreativeAssistantMessage(
+                    role: .assistant,
+                    text: "I couldn't answer that from this Mac: \(error.localizedDescription)"
+                ))
+                session.status = "The local answer could not be completed. Your timeline is unchanged."
+            }
+        }
+    }
+
+    /// Bounded text only: never includes media paths or source frames. Transcript
+    /// text is included as unverified evidence so the mentor can ground advice.
+    private func mentorContextSummary() -> String {
+        let project = store.project
+        let fps = project.frameRate.framesPerSecond
+        let focusFrame = session.scope == .clip
+            ? store.selectedClip?.timelineStartFrame ?? store.playheadFrame
+            : store.playheadFrame
+        let focusSeconds = project.frameRate.time(forFrame: focusFrame).seconds
+        let nearbyStart = max(0, focusFrame - Int64(fps * 45))
+        let nearbyEnd = focusFrame + Int64(fps * 45)
+        var lines = [
+            "Project: \(String(project.name.prefix(120)))",
+            "Sequence: \(project.frameRate.framesPerSecond.formatted(.number.precision(.fractionLength(2)))) fps; \(formatTime(Double(project.durationFrames) / fps)); \(project.clips.count) timeline clips; \(project.tracks.count) tracks; \(project.mediaAssets.count) source items.",
+            "Current focus: \(formatTime(focusSeconds)) on the timeline; context mode: \(session.scope.label)."
+        ]
+
+        if let selectedClip = store.selectedClip {
+            let assetName = project.mediaAssets.first(where: { $0.id == selectedClip.assetID })?.name ?? "Unknown source"
+            let trackName = project.tracks.first(where: { $0.id == selectedClip.trackID })?.name ?? "Unknown track"
+            lines.append("Selected clip: \(String(assetName.prefix(120))) on \(trackName), timeline \(formatTime(project.frameRate.time(forFrame: selectedClip.timelineStartFrame).seconds))–\(formatTime(project.frameRate.time(forFrame: selectedClip.timelineEndFrame).seconds)), source in \(formatTime(selectedClip.sourceIn.seconds)), duration \(formatTime(Double(selectedClip.durationFrames) / fps)), \(selectedClip.enabled ? "enabled" : "disabled").")
+        } else if session.scope == .clip {
+            lines.append("Selected clip: none. The user can still ask a general editing question.")
+        }
+
+        if let selectedAsset = store.selectedAsset {
+            lines.append("Selected media item: \(String(selectedAsset.name.prefix(120))) · \(formatTime(selectedAsset.duration.seconds)) · \(selectedAsset.width > 0 ? "\(selectedAsset.width) × \(selectedAsset.height)" : "audio").")
+        }
+
+        lines.append("Tracks:")
+        for track in project.tracks.prefix(16) {
+            let state = [track.isMuted ? "muted" : nil, track.isHidden ? "hidden" : nil].compactMap { $0 }.joined(separator: ", ")
+            lines.append("- \(track.name) (\(track.kind.rawValue))\(state.isEmpty ? "" : " · \(state)")")
+        }
+
+        lines.append("Imported media (paths omitted):")
+        for asset in project.mediaAssets.prefix(20) {
+            let dimensions = asset.width > 0 && asset.height > 0 ? " · \(asset.width) × \(asset.height)" : ""
+            lines.append("- \(String(asset.name.prefix(100))) · \(formatTime(asset.duration.seconds))\(dimensions)")
+        }
+
+        let nearbyClips = project.clips
+            .filter { $0.timelineEndFrame >= nearbyStart && $0.timelineStartFrame <= nearbyEnd }
+            .sorted { $0.timelineStartFrame < $1.timelineStartFrame }
+        lines.append("Timeline around focus (up to 24 clips):")
+        for clip in nearbyClips.prefix(24) {
+            let assetName = project.mediaAssets.first(where: { $0.id == clip.assetID })?.name ?? "Unknown source"
+            let trackName = project.tracks.first(where: { $0.id == clip.trackID })?.name ?? "Unknown track"
+            lines.append("- \(String(clip.id.uuidString.prefix(8))) · \(String(assetName.prefix(90))) · \(trackName) · \(formatTime(project.frameRate.time(forFrame: clip.timelineStartFrame).seconds))–\(formatTime(project.frameRate.time(forFrame: clip.timelineEndFrame).seconds))\(clip.enabled ? "" : " · disabled")")
+        }
+
+        let captionStart = max(0, focusFrame - Int64(fps * 18))
+        let captionEnd = focusFrame + Int64(fps * 18)
+        let nearbyCaptions = project.captions
+            .filter { $0.endFrame >= captionStart && $0.startFrame <= captionEnd }
+            .sorted { $0.startFrame < $1.startFrame }
+        lines.append("Nearby transcript/caption cues (automatic wording may be wrong; original speech has not been verified):")
+        for caption in nearbyCaptions.prefix(14) {
+            lines.append("- \(formatTime(project.frameRate.time(forFrame: caption.startFrame).seconds))–\(formatTime(project.frameRate.time(forFrame: caption.endFrame).seconds)): \(String(caption.text.prefix(240)))")
+        }
+        if nearbyCaptions.isEmpty {
+            lines.append("- No caption cues are available near the current focus.")
+        }
+        lines.append("No frame-level visual evidence is included in this answer context.")
+        return String(lines.joined(separator: "\n").prefix(18_000))
     }
 
     @MainActor
@@ -2025,6 +2333,20 @@ struct CreativeAssistantPanel: View {
     }
 
     @MainActor
+    private func cancelMentorQuestion() {
+        guard session.mode == .ask, session.isGenerating else { return }
+        session.mentorTask?.cancel()
+        session.mentorTask = nil
+        session.mentorGenerationID = nil
+        session.isGenerating = false
+        session.mentorMessages.append(CreativeAssistantMessage(
+            role: .assistant,
+            text: "I stopped. No changes were made to your project."
+        ))
+        session.status = "Stopped. Your timeline is unchanged."
+    }
+
+    @MainActor
     private func sendOrCancel() {
         if isCheckingSpeechLanguage {
             speechLanguageCheckTask?.cancel()
@@ -2035,9 +2357,13 @@ struct CreativeAssistantPanel: View {
         } else if isPreparingSpeechLanguage {
             speechLanguageSetupTask?.cancel()
         } else if session.isGenerating {
-            cancelProjectGeneration()
+            if session.mode == .ask {
+                cancelMentorQuestion()
+            } else {
+                cancelProjectGeneration()
+            }
         } else {
-            generatePlan()
+            sendCurrentMessage()
         }
     }
 

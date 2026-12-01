@@ -345,7 +345,7 @@ public struct CaptionStyle: Codable, Hashable, Sendable {
         fontName: String = "Helvetica Neue",
         fontScale: Double = 0.045,
         foreground: RGBAColor = .white,
-        background: RGBAColor = RGBAColor(red: 0, green: 0, blue: 0, alpha: 0.72),
+        background: RGBAColor = RGBAColor(red: 0, green: 0, blue: 0, alpha: 0),
         horizontalMarginFraction: Double = 0.07,
         bottomMarginFraction: Double = 0.055
     ) {

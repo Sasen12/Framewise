@@ -54,6 +54,15 @@ struct EditorWorkspace: View {
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear(perform: migrateRightPanelPreference)
+        .onChange(of: store.selectedClipID) { _, selectedID in
+            if selectedID != nil { showProgramForTimelineSelection() }
+        }
+        .onChange(of: store.selectedTitleID) { _, selectedID in
+            if selectedID != nil { showProgramForTimelineSelection() }
+        }
+        .onChange(of: store.selectedCaptionID) { _, selectedID in
+            if selectedID != nil { showProgramForTimelineSelection() }
+        }
         .alert(
             store.fcpxmlExportReport != nil
                 ? "FCPXML Export Complete"
@@ -211,6 +220,23 @@ struct EditorWorkspace: View {
         rightPanelMigrated = true
     }
 
+    private func showProgramForTimelineSelection() {
+        guard viewerLayout != .program else { return }
+        viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
+    }
+
+    private func seekViewer(by offset: Double, sourceMode: Bool) {
+        let framesPerSecond = max(store.project.frameRate.framesPerSecond, 1)
+        if sourceMode {
+            let duration = max(0, store.selectedAsset?.duration.seconds ?? 0)
+            store.setSourcePlayhead(seconds: min(duration, max(0, store.sourcePlayheadSeconds + offset)))
+        } else {
+            let duration = max(0, Double(store.project.durationFrames) / framesPerSecond)
+            let current = Double(store.playheadFrame) / framesPerSecond
+            store.setPlayhead(seconds: min(duration, max(0, current + offset)))
+        }
+    }
+
     private func viewerWorkspace(dividerWidth: CGFloat) -> some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
@@ -278,8 +304,15 @@ struct EditorWorkspace: View {
     }
 
     private var viewerTransport: some View {
-        HStack(spacing: 10) {
-            Text(formatTime(Double(store.playheadFrame) / store.project.frameRate.framesPerSecond))
+        let sourceMode = viewerLayout == .source
+        let sourceDuration = max(store.selectedAsset?.duration.seconds ?? 0, 1)
+        let transportAvailable = sourceMode ? store.selectedAsset != nil : store.project.durationFrames > 0
+        let currentSeconds = sourceMode
+            ? store.sourcePlayheadSeconds
+            : Double(store.playheadFrame) / store.project.frameRate.framesPerSecond
+
+        return HStack(spacing: 10) {
+            Text(formatTime(currentSeconds))
                 .font(.system(size: 11, weight: .medium, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(.primary)
@@ -287,34 +320,71 @@ struct EditorWorkspace: View {
 
             Spacer(minLength: 4)
 
-            Button { store.stepPlayhead(byFrames: -1) } label: { Image(systemName: "backward.frame.fill") }
-                .help("Previous frame · Left Arrow")
-            Button { store.toggleProgramPlayback() } label: {
-                Image(systemName: store.programPlayer.timeControlStatus == .playing ? "pause.fill" : "play.fill")
+            Button { seekViewer(by: -15, sourceMode: sourceMode) } label: {
+                Image(systemName: "gobackward.15")
+            }
+            .disabled(!transportAvailable)
+            .accessibilityLabel("Skip back 15 seconds")
+            .help("Skip back 15 seconds")
+            Button {
+                if sourceMode { store.stepSourcePlayhead(byFrames: -1) }
+                else { store.stepPlayhead(byFrames: -1) }
+            } label: { Image(systemName: "backward.frame.fill") }
+                .disabled(!transportAvailable)
+                .accessibilityLabel(sourceMode ? "Previous source frame" : "Previous timeline frame")
+                .help(sourceMode ? "Previous source frame · Left Arrow" : "Previous timeline frame · Left Arrow")
+            Button {
+                if sourceMode { store.toggleSourcePlayback() }
+                else { store.toggleProgramPlayback() }
+            } label: {
+                Image(systemName: (sourceMode ? store.sourcePlayer.timeControlStatus : store.programPlayer.timeControlStatus) == .playing ? "pause.fill" : "play.fill")
                     .font(.system(size: 13, weight: .semibold))
                     .frame(width: 26, height: 22)
             }
-            .help("Play or pause · Space")
-            Button { store.stepPlayhead(byFrames: 1) } label: { Image(systemName: "forward.frame.fill") }
-                .help("Next frame · Right Arrow")
+            .disabled(!transportAvailable)
+            .help(sourceMode ? "Play or pause source · Space" : "Play or pause · Space")
+            Button {
+                if sourceMode { store.stepSourcePlayhead(byFrames: 1) }
+                else { store.stepPlayhead(byFrames: 1) }
+            } label: { Image(systemName: "forward.frame.fill") }
+                .disabled(!transportAvailable)
+                .accessibilityLabel(sourceMode ? "Next source frame" : "Next timeline frame")
+                .help(sourceMode ? "Next source frame · Right Arrow" : "Next timeline frame · Right Arrow")
+            Button { seekViewer(by: 15, sourceMode: sourceMode) } label: {
+                Image(systemName: "goforward.15")
+            }
+            .disabled(!transportAvailable)
+            .accessibilityLabel("Skip forward 15 seconds")
+            .help("Skip forward 15 seconds")
 
             Spacer(minLength: 4)
 
             Slider(value: Binding(
-                get: { Double(store.playheadFrame) },
-                set: { store.setPlayhead(seconds: $0 / store.project.frameRate.framesPerSecond) }
-            ), in: 0...Double(max(store.project.durationFrames, 1)))
+                get: {
+                    sourceMode
+                        ? store.sourcePlayheadSeconds
+                        : Double(store.playheadFrame) / store.project.frameRate.framesPerSecond
+                },
+                set: { seconds in
+                    if sourceMode { store.setSourcePlayhead(seconds: seconds) }
+                    else { store.setPlayhead(seconds: seconds) }
+                }
+            ), in: 0...(sourceMode ? sourceDuration : max(Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond, 1)))
                 .frame(maxWidth: 220)
-                .help("Scrub the project playhead")
+                .disabled(sourceMode && store.selectedAsset == nil)
+                .accessibilityLabel(sourceMode ? "Scrub the source clip" : "Scrub the project playhead")
+                .help(sourceMode ? "Scrub the source clip" : "Scrub the project playhead")
 
-            Text(formatTime(Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond))
+            Text(formatTime(sourceMode ? (store.selectedAsset?.duration.seconds ?? 0) : Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond))
                 .font(.system(size: 10, design: .monospaced))
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
                 .frame(minWidth: 76, alignment: .trailing)
 
-            AudioMeterView(reading: store.audioMeterReading)
-                .padding(.leading, 6)
+            if !sourceMode {
+                AudioMeterView(reading: store.audioMeterReading)
+                    .padding(.leading, 6)
+            }
         }
         .buttonStyle(.borderless)
         .controlSize(.small)
@@ -393,7 +463,8 @@ struct EditorWorkspace: View {
             player: store.sourcePlayer,
             hasMedia: store.selectedAsset != nil,
             placeholder: "Choose a media file to preview",
-            videoAspectRatio: store.selectedMediaAspectRatio
+            videoAspectRatio: store.selectedMediaAspectRatio,
+            showsNativeControls: false
         )
     }
 
@@ -403,6 +474,7 @@ struct EditorWorkspace: View {
             hasMedia: !store.project.clips.isEmpty,
             placeholder: "Add a clip to V1 to preview the timeline",
             caption: store.visibleCaption,
+            onSelectCaption: store.selectTranscriptCaption,
             titleOverlay: store.visibleTitle,
             captionStyle: store.project.captionStyle ?? CaptionStyle(),
             videoAspectRatio: store.programAspectRatio,
@@ -560,19 +632,28 @@ private struct AudioMeterView: View {
 }
 
 private struct MediaBrowser: View {
+    private enum BrowserLayout: String, CaseIterable { case grid, list }
+    private enum MediaFilter: String, CaseIterable { case all, video, audio }
+
     @Bindable var store: EditorStore
     @State private var search = ""
+    @State private var layout = BrowserLayout.grid
+    @State private var mediaFilter = MediaFilter.all
 
     private var filteredAssets: [MediaAsset] {
-        guard !search.isEmpty else { return store.project.mediaAssets }
-        return store.project.mediaAssets.filter { $0.name.localizedCaseInsensitiveContains(search) }
+        store.project.mediaAssets.filter { asset in
+            let matchesSearch = search.isEmpty || asset.name.localizedCaseInsensitiveContains(search)
+            let isVideo = asset.width > 0 && asset.height > 0
+            let matchesKind = mediaFilter == .all || (mediaFilter == .video ? isVideo : !isVideo)
+            return matchesSearch && matchesKind
+        }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Media")
+                    Text("Media Pool")
                         .font(.system(size: 13, weight: .semibold))
                     Text("\(filteredAssets.count) items")
                         .font(.system(size: 10))
@@ -589,6 +670,32 @@ private struct MediaBrowser: View {
             }
             .padding(.horizontal, 11)
             .padding(.vertical, 10)
+
+            HStack(spacing: 7) {
+                Picker("Media type", selection: $mediaFilter) {
+                    Text("All").tag(MediaFilter.all)
+                    Text("Video").tag(MediaFilter.video)
+                    Text("Audio").tag(MediaFilter.audio)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+
+                Spacer(minLength: 0)
+
+                Button { layout = .grid } label: { Image(systemName: "square.grid.2x2") }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(layout == .grid ? Color.accentColor : Color.secondary)
+                    .help("Thumbnail view")
+                    .accessibilityLabel("Thumbnail view")
+                Button { layout = .list } label: { Image(systemName: "list.bullet") }
+                    .buttonStyle(.borderless)
+                    .foregroundStyle(layout == .list ? Color.accentColor : Color.secondary)
+                    .help("List view")
+                    .accessibilityLabel("List view")
+            }
+            .padding(.horizontal, 9)
+            .padding(.bottom, 7)
 
             HStack(spacing: 7) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
@@ -618,20 +725,19 @@ private struct MediaBrowser: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ScrollView {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 104), spacing: 8)], alignment: .leading, spacing: 10) {
-                        ForEach(filteredAssets) { asset in
-                            Button { store.selectAsset(asset) } label: {
-                                MediaThumbnailCard(
-                                    asset: asset,
-                                    selected: asset.id == store.selectedAssetID,
-                                    isMissing: !FileManager.default.fileExists(atPath: asset.path)
-                                )
+                    Group {
+                        if layout == .grid {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 7)], alignment: .leading, spacing: 8) {
+                                ForEach(filteredAssets) { asset in
+                                    assetTile(asset)
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .draggable("asset:\(asset.id.uuidString)")
-                            .accessibilityLabel("\(asset.name), \(formatTime(asset.duration.seconds))")
-                            .accessibilityValue(asset.id == store.selectedAssetID ? "Selected" : "")
-                            .accessibilityHint("Select this clip. Drag it to a compatible timeline track to add it.")
+                        } else {
+                            LazyVStack(spacing: 2) {
+                                ForEach(filteredAssets) { asset in
+                                    assetRow(asset)
+                                }
+                            }
                         }
                     }
                     .padding(9)
@@ -648,17 +754,57 @@ private struct MediaBrowser: View {
                 .disabled(store.isBusy)
             }
             Button { store.addSelectedMediaToTimeline() } label: {
-                Label("Add to Timeline", systemImage: "plus.square.on.square")
+                Label("Insert into Timeline", systemImage: "plus.square.on.square")
                     .frame(maxWidth: .infinity)
             }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.regular)
+            .buttonStyle(.bordered)
+            .controlSize(.small)
             .disabled(store.selectedAsset == nil || (store.selectedAsset.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false))
             .padding(9)
             .background(.bar)
         }
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
         .overlay(alignment: .trailing) { Rectangle().fill(.quaternary).frame(width: 1) }
+    }
+
+    private func assetTile(_ asset: MediaAsset) -> some View {
+        Button { store.selectAsset(asset) } label: {
+            MediaThumbnailCard(
+                asset: asset,
+                selected: asset.id == store.selectedAssetID,
+                isMissing: !FileManager.default.fileExists(atPath: asset.path)
+            )
+        }
+        .buttonStyle(.plain)
+        .draggable("asset:\(asset.id.uuidString)")
+        .accessibilityLabel("\(asset.name), \(formatTime(asset.duration.seconds))")
+        .accessibilityValue(asset.id == store.selectedAssetID ? "Selected" : "")
+        .accessibilityHint("Select this clip. Drag it to a compatible timeline track to add it.")
+    }
+
+    private func assetRow(_ asset: MediaAsset) -> some View {
+        let selected = asset.id == store.selectedAssetID
+        return Button { store.selectAsset(asset) } label: {
+            HStack(spacing: 9) {
+                MediaListThumbnail(asset: asset, isMissing: !FileManager.default.fileExists(atPath: asset.path))
+                    .frame(width: 66, height: 38)
+                    .clipShape(RoundedRectangle(cornerRadius: 4))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(asset.name).font(.system(size: 10, weight: selected ? .semibold : .medium)).lineLimit(1)
+                    Text("\(asset.width > 0 ? "Video" : "Audio") · \(formatTime(asset.duration.seconds)) · \(asset.width > 0 ? "\(asset.width) × \(asset.height)" : "Audio")")
+                        .font(.system(size: 9, design: .monospaced)).foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(4)
+            .background(selected ? Color.accentColor.opacity(0.15) : .clear, in: RoundedRectangle(cornerRadius: 5))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .draggable("asset:\(asset.id.uuidString)")
+        .accessibilityLabel("\(asset.name), \(formatTime(asset.duration.seconds))")
+        .accessibilityHint("Select this clip. Drag it to the timeline to add it.")
     }
 
     private func importMedia() {
@@ -678,6 +824,37 @@ private struct MediaBrowser: View {
         panel.allowsMultipleSelection = false
         if panel.runModal() == .OK, let url = panel.url {
             Task { await store.relinkMedia(asset, to: url) }
+        }
+    }
+}
+
+@MainActor
+private struct MediaListThumbnail: View {
+    let asset: MediaAsset
+    let isMissing: Bool
+    @State private var thumbnails = TimelineThumbnailRepository.shared
+
+    private var sampleTime: Double {
+        max(0, min(asset.duration.seconds - 0.04, asset.duration.seconds * 0.45))
+    }
+
+    var body: some View {
+        let _ = thumbnails.revision
+        Group {
+            if asset.width > 0, !isMissing, let image = thumbnails.image(for: asset.path, at: sampleTime) {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                Rectangle()
+                    .fill(Color(nsColor: .controlBackgroundColor))
+                    .overlay {
+                        Image(systemName: isMissing ? "exclamationmark.triangle.fill" : (asset.width > 0 ? "film" : "waveform"))
+                            .foregroundStyle(isMissing ? Color.orange : Color.secondary)
+                    }
+            }
+        }
+        .task(id: "\(asset.path)|\(sampleTime)") {
+            guard asset.width > 0, !isMissing else { return }
+            await thumbnails.load(path: asset.path, at: [sampleTime])
         }
     }
 }
@@ -777,6 +954,7 @@ private struct MonitorPanel: View {
     let hasMedia: Bool
     let placeholder: String
     var caption: Caption? = nil
+    var onSelectCaption: ((UUID) -> Void)? = nil
     var titleOverlay: TitleOverlay? = nil
     var captionStyle = CaptionStyle()
     var videoAspectRatio: Double = 16.0 / 9.0
@@ -796,7 +974,10 @@ private struct MonitorPanel: View {
                         let fontSize = max(10, videoHeight * captionStyle.fontScale)
                         let captionHeight = fontSize * 3.1
                         let horizontalMargin = videoWidth * captionStyle.horizontalMarginFraction
-                        Text(caption.text)
+                        Button {
+                            onSelectCaption?(caption.id)
+                        } label: {
+                            Text(caption.text)
                             .font(.custom(captionStyle.fontName, size: fontSize))
                             .fontWeight(.semibold)
                             .multilineTextAlignment(.center)
@@ -805,12 +986,17 @@ private struct MonitorPanel: View {
                             .padding(.horizontal, 6)
                             .frame(width: videoWidth - horizontalMargin * 2, height: captionHeight)
                             .background(previewColor(captionStyle.background), in: RoundedRectangle(cornerRadius: fontSize * 0.18))
+                        }
+                        .buttonStyle(.plain)
+                        .help("Select this caption in the timeline")
+                        .accessibilityLabel("Caption: \(caption.text)")
+                        .accessibilityHint("Select this caption in the timeline")
+                        .accessibilityAddTraits(.isButton)
                             .position(
                                 x: geometry.size.width / 2,
                                 y: (geometry.size.height - videoHeight) / 2
                                     + videoHeight * (1 - captionStyle.bottomMarginFraction) - captionHeight / 2
                             )
-                            .allowsHitTesting(false)
                     }
                     if hasMedia, let titleOverlay {
                         let fontSize = max(10, videoHeight * titleOverlay.fontScale)
@@ -881,10 +1067,25 @@ private struct NativePlayerView: NSViewRepresentable {
     }
 }
 
+private enum TimelineEditTool: String {
+    case select
+    case trim
+    case blade
+
+    var title: String {
+        switch self {
+        case .select: "Selection"
+        case .trim: "Trim"
+        case .blade: "Blade"
+        }
+    }
+}
+
 private struct TimelineToolbar: View {
     @Bindable var store: EditorStore
     @Binding var pixelsPerSecond: Double
     @Binding var snappingEnabled: Bool
+    @Binding var editingTool: TimelineEditTool
     let onFitTimeline: () -> Void
 
     private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
@@ -894,6 +1095,8 @@ private struct TimelineToolbar: View {
             HStack(spacing: 8) {
                 heading
                 Divider().frame(height: 16)
+                toolControls
+                Divider().frame(height: 16)
                 editControls
                 Spacer(minLength: 8)
                 navigationControls
@@ -901,6 +1104,7 @@ private struct TimelineToolbar: View {
             VStack(spacing: 4) {
                 HStack(spacing: 8) {
                     heading
+                    toolControls
                     editControls
                 }
                 HStack(spacing: 8) {
@@ -965,6 +1169,34 @@ private struct TimelineToolbar: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
+    private var toolControls: some View {
+        HStack(spacing: 2) {
+            toolButton(.select, symbol: "arrow.up.left", shortcut: "a")
+            toolButton(.trim, symbol: "arrow.left.and.right", shortcut: "t")
+            toolButton(.blade, symbol: "scissors", shortcut: "b")
+        }
+        .padding(2)
+        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityLabel("Timeline tools")
+    }
+
+    private func toolButton(_ tool: TimelineEditTool, symbol: String, shortcut: Character) -> some View {
+        Button {
+            editingTool = tool
+        } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 11, weight: .medium))
+                .frame(width: 26, height: 23)
+                .background(editingTool == tool ? Color.accentColor.opacity(0.28) : .clear, in: RoundedRectangle(cornerRadius: 4))
+                .contentShape(RoundedRectangle(cornerRadius: 4))
+        }
+        .buttonStyle(.plain)
+        .keyboardShortcut(KeyEquivalent(shortcut))
+        .help("\(tool.title) tool · \(String(shortcut).uppercased())")
+        .accessibilityLabel("\(tool.title) tool")
+        .accessibilityValue(editingTool == tool ? "Selected" : "")
+    }
+
     private var navigationControls: some View {
         HStack(spacing: 8) {
             Button("Fit", systemImage: "arrow.left.and.right", action: onFitTimeline)
@@ -995,6 +1227,7 @@ private struct TimelinePanel: View {
     @State private var trackFrames: [UUID: CGRect] = [:]
     @State private var timelineViewportWidth = 0.0
     @State private var fitRequestID = 0
+    @State private var editingTool = TimelineEditTool.select
 
     private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
     private var durationSeconds: Double { Double(max(store.project.durationFrames, 1)) / framesPerSecond }
@@ -1013,6 +1246,7 @@ private struct TimelinePanel: View {
                 store: store,
                 pixelsPerSecond: $pixelsPerSecond,
                 snappingEnabled: $snappingEnabled,
+                editingTool: $editingTool,
                 onFitTimeline: fitTimeline
             )
             Divider()
@@ -1062,13 +1296,21 @@ private struct TimelinePanel: View {
                                             waveformPeaks: store.waveformPeaks,
                                             selectedClipID: store.selectedClipID,
                                             selectedTitleID: store.selectedTitleID,
+                                            selectedCaptionID: store.selectedCaptionID,
                                             frameRate: framesPerSecond,
                                             pixelsPerSecond: pixelsPerSecond,
                                             contentWidth: timelineWidth,
                                             playheadFrame: store.playheadFrame,
                                             snappingEnabled: snappingEnabled,
+                                            editingTool: editingTool,
                                             trackFrames: trackFrames,
                                             onSelect: store.selectClip,
+                                            onBladeSplit: { clip, frame in
+                                                store.selectClip(clip)
+                                                store.setPlayhead(seconds: Double(frame) / framesPerSecond)
+                                                store.splitSelectedClip()
+                                            },
+                                            onSelectCaption: { store.selectTranscriptCaption($0.id) },
                                             onTrim: store.trimClip,
                                             onSelectTitle: store.selectTitle,
                                             onMoveTitle: store.moveTitle,
@@ -1291,13 +1533,17 @@ private struct TimelineTrackRow: View {
     let waveformPeaks: [UUID: [Float]]
     let selectedClipID: UUID?
     let selectedTitleID: UUID?
+    let selectedCaptionID: UUID?
     let frameRate: Double
     let pixelsPerSecond: Double
     let contentWidth: Double
     let playheadFrame: Int64
     let snappingEnabled: Bool
+    let editingTool: TimelineEditTool
     let trackFrames: [UUID: CGRect]
     let onSelect: (TimelineClip) -> Void
+    let onBladeSplit: (TimelineClip, Int64) -> Void
+    let onSelectCaption: (Caption) -> Void
     let onTrim: (UUID, EditorStore.ClipTrimEdge, Int64) -> Void
     let onSelectTitle: (TitleOverlay) -> Void
     let onMoveTitle: (UUID, Int64, UUID?) -> Void
@@ -1329,7 +1575,9 @@ private struct TimelineTrackRow: View {
                     tint: tint,
                     frameRate: frameRate,
                     pixelsPerFrame: pixelsPerFrame,
+                    editingTool: editingTool,
                     onSelect: { onSelect(clip) },
+                    onBladeSplit: { frame in onBladeSplit(clip, frame) },
                     onTrim: { edge, delta in onTrim(clip.id, edge, delta) },
                     trackName: track.name,
                     onMove: { delta, location in
@@ -1340,14 +1588,21 @@ private struct TimelineTrackRow: View {
                 .offset(x: max(0, Double(clip.timelineStartFrame) * pixelsPerFrame), y: 5)
             }
             ForEach(captions.sorted(by: { $0.startFrame < $1.startFrame })) { caption in
-                Text(caption.text)
+                Button {
+                    onSelectCaption(caption)
+                } label: {
+                    Text(caption.text)
                     .lineLimit(1)
                     .font(.system(size: 9))
                     .padding(.horizontal, 6)
                     .frame(width: max(32, Double(caption.endFrame - caption.startFrame) * pixelsPerFrame), height: 30)
-                    .background(.orange.opacity(0.17), in: RoundedRectangle(cornerRadius: 3))
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(.orange.opacity(0.55), lineWidth: 1))
-                    .offset(x: max(0, Double(caption.startFrame) * pixelsPerFrame), y: 5)
+                    .background(.orange.opacity(caption.id == selectedCaptionID ? 0.42 : 0.17), in: RoundedRectangle(cornerRadius: 3))
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(.orange.opacity(caption.id == selectedCaptionID ? 0.95 : 0.55), lineWidth: caption.id == selectedCaptionID ? 2 : 1))
+                }
+                .buttonStyle(.plain)
+                .help("Select caption and move the playhead to its start")
+                .accessibilityLabel("Caption: \(caption.text)")
+                .offset(x: max(0, Double(caption.startFrame) * pixelsPerFrame), y: 5)
             }
             ForEach(titles.sorted(by: { $0.startFrame < $1.startFrame })) { title in
                 TitleBlock(
@@ -1446,7 +1701,9 @@ private struct ClipBlock: View {
     let tint: Color
     let frameRate: Double
     let pixelsPerFrame: Double
+    let editingTool: TimelineEditTool
     let onSelect: () -> Void
+    let onBladeSplit: (Int64) -> Void
     let onTrim: (EditorStore.ClipTrimEdge, Int64) -> Void
     let trackName: String
     let onMove: (Int64, CGPoint) -> Void
@@ -1513,7 +1770,14 @@ private struct ClipBlock: View {
                             .onEnded { value in
                                 guard abs(value.translation.width) >= 3 || abs(value.translation.height) >= 3 else { return }
                                 let delta = Int64((value.translation.width / pixelsPerFrame).rounded())
-                                onMove(delta, value.location)
+                                switch editingTool {
+                                case .select:
+                                    onMove(delta, value.location)
+                                case .trim:
+                                    onTrim(value.startLocation.x < width / 2 ? .start : .end, delta)
+                                case .blade:
+                                    break
+                                }
                             }
                     )
                 Rectangle().fill(.white.opacity(0.28)).frame(width: trimHandleWidth)
@@ -1526,13 +1790,23 @@ private struct ClipBlock: View {
         .clipShape(RoundedRectangle(cornerRadius: 4))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? Color.white : tint.opacity(0.8), lineWidth: selected ? 2 : 1))
         .contentShape(Rectangle())
-        .onTapGesture(perform: onSelect)
+        .onTapGesture(count: 1, coordinateSpace: .local) { location in
+            if editingTool == .blade {
+                let offset = Int64((location.x / pixelsPerFrame).rounded())
+                let frame = clip.timelineStartFrame + min(clip.durationFrames - 1, max(1, offset))
+                onBladeSplit(frame)
+            } else {
+                onSelect()
+            }
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(asset?.name ?? "Missing media") on \(trackName), starts at frame \(clip.timelineStartFrame), duration \(clip.durationFrames) frames")
         .accessibilityValue(selected ? "Selected" : "")
-        .accessibilityHint("Select the clip. Drag to move it; drag either edge to trim it.")
+        .accessibilityHint(editingTool == .blade
+            ? "Click inside the clip to split it at that frame."
+            : (editingTool == .trim ? "Drag the left or right half to trim that edge." : "Select the clip. Drag to move it; drag either edge to trim it."))
         .accessibilityAddTraits(.isButton)
-        .help("Drag to move. Drag either edge to trim.")
+        .help(editingTool == .blade ? "Click to split at this frame." : (editingTool == .trim ? "Drag left or right to trim." : "Drag to move. Drag either edge to trim."))
     }
 }
 

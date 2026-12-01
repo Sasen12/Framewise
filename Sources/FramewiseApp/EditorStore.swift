@@ -102,6 +102,7 @@ final class EditorStore {
     }
     var selectedSpeechLanguageIdentifier = "en-au"
     var playheadFrame: Int64 = 0
+    private(set) var sourcePlayheadSeconds = 0.0
     var status = "Ready"
     private(set) var sourcePreviewStatus = "No media selected"
     private(set) var programPreviewStatus = "No timeline clip"
@@ -122,6 +123,7 @@ final class EditorStore {
     @ObservationIgnored private var loudnessTask: Task<Void, Never>?
     @ObservationIgnored private var previewAudioMeter: AudioMeterState?
     @ObservationIgnored private var timeObserverToken: Any?
+    @ObservationIgnored private var sourceTimeObserverToken: Any?
     @ObservationIgnored private var pendingProjectAction: PendingProjectAction?
     @ObservationIgnored let speechTranscriptionService: any SpeechTranscriptionEngine
     @ObservationIgnored private var speechInstallTask: Task<Void, Never>?
@@ -204,6 +206,17 @@ final class EditorStore {
                     : .silence
             }
         }
+        sourceTimeObserverToken = sourcePlayer.addPeriodicTimeObserver(
+            forInterval: CMTime(value: 1, timescale: 25),
+            queue: .main
+        ) { [weak self] time in
+            let seconds = time.seconds
+            guard seconds.isFinite else { return }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                sourcePlayheadSeconds = max(0, seconds)
+            }
+        }
         rebuildProgramPreview()
     }
 
@@ -247,6 +260,7 @@ final class EditorStore {
         projectURL = nil
         hasUnsavedChanges = false
         selectedAssetID = nil
+        sourcePlayheadSeconds = 0
         selectedClipID = nil
         selectedTitleID = nil
         selectedCaptionID = nil
@@ -292,6 +306,8 @@ final class EditorStore {
             projectURL = url
             hasUnsavedChanges = false
             selectedAssetID = project.mediaAssets.first?.id
+            sourcePlayheadSeconds = 0
+            if let firstAsset = project.mediaAssets.first { loadSource(firstAsset) }
             selectedClipID = nil
             selectedTitleID = nil
             selectedCaptionID = nil
@@ -1816,6 +1832,23 @@ final class EditorStore {
         else { sourcePlayer.play() }
     }
 
+    func setSourcePlayhead(seconds: Double) {
+        guard seconds.isFinite else { return }
+        let duration = max(0, selectedAsset?.duration.seconds ?? 0)
+        let bounded = min(duration, max(0, seconds))
+        sourcePlayheadSeconds = bounded
+        sourcePlayer.seek(
+            to: CMTime(seconds: bounded, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: .zero
+        )
+    }
+
+    func stepSourcePlayhead(byFrames offset: Int64) {
+        let secondsPerFrame = 1 / max(project.frameRate.framesPerSecond, 1)
+        setSourcePlayhead(seconds: sourcePlayheadSeconds + Double(offset) * secondsPerFrame)
+    }
+
     func toggleProgramPlayback() {
         if programPlayer.timeControlStatus == .playing {
             programPlayer.pause()
@@ -1984,6 +2017,8 @@ final class EditorStore {
         projectURL = nil
         hasUnsavedChanges = true
         selectedAssetID = recovered.mediaAssets.first?.id
+        sourcePlayheadSeconds = 0
+        if let firstAsset = recovered.mediaAssets.first { loadSource(firstAsset) }
         selectedClipID = nil
         selectedTitleID = nil
         selectedCaptionID = nil
@@ -2191,8 +2226,10 @@ final class EditorStore {
     }
 
     private func loadSource(_ media: MediaAsset, at time: RationalTime = .zero) {
+        sourcePlayheadSeconds = max(0, time.seconds)
         guard FileManager.default.fileExists(atPath: media.path) else {
             sourcePlayer.replaceCurrentItem(with: nil)
+            sourcePlayheadSeconds = 0
             sourceItemStatusObservation = nil
             sourceItemToken = nil
             sourcePreviewStatus = "Media is missing"
@@ -2215,6 +2252,7 @@ final class EditorStore {
                 switch itemStatus {
                 case AVPlayerItem.Status.readyToPlay.rawValue:
                     self.sourcePreviewStatus = "Ready"
+                    self.sourcePlayheadSeconds = time.seconds
                     self.sourcePlayer.seek(to: time.cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
                 case AVPlayerItem.Status.failed.rawValue:
                     self.sourcePreviewStatus = "Unavailable: \(errorDescription ?? "Playback failed")"

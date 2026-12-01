@@ -144,3 +144,100 @@ The populated Workroo screen in `build/FramewiseWorkrooWorkspaceWithAIReview.png
 The native project picker is correctly registered as “Framewise Project” and visibly enables Open after a `.frameproj` row is selected. An isolated native Open action completed and produced a recovery file identical to the selected Workroo project. A native import action on the 7.92 GB interview also completed and persisted the expected media metadata. The accessibility bridge timed out after the native panel closed; shell evidence showed the app's main thread idle and both operations' recovery data intact. No new major layout cycle is warranted. Keep the established composition frozen and spend upcoming implementation time on project-wide local creative editing.
 
 Acceptance focus for the next phase: assistant context must cover all imported assets, transcript evidence, existing timeline structure, and the user's full brief; plans must become ordinary validated timeline edits; Workroo review must judge narrative, pace, B-roll relevance, sound, captions, and export quality.
+## 1 December 2026 — DaVinci Resolve hands-on tour and Framewise overhaul
+
+DaVinci Resolve 21, installed on this Mac, was the primary hands-on reference. The Workroo project was opened for inspection only; its timeline, media, and project settings were not changed or saved. Final Cut Pro and Premiere Pro were not installed, so their references remain official documentation and product demonstrations.
+
+### What the live Resolve interface showed
+
+- **Project Manager:** Local/Network/Cloud collection tabs; thumbnail and list modes; New Project tile; searchable project grid; sort, zoom, details, and import/export actions. Existing-project Open and New Project are anchored in the bottom action bar.
+- **Media:** storage/bin navigation at left, source viewer and transport in the upper area, and a dense thumbnail/list Media Pool beneath. Search, bin selection, relink and clip metadata are adjacent to the media they affect.
+- **Edit:** one large viewer in the center, Media Pool/bin navigation at left, contextual Inspector at right, and a multitrack timeline spanning the lower workspace. The timeline keeps track headers, ruler, clips, playhead, and editing tools together. Selection, Trim and Blade are distinct modes; snapping and linked-selection controls are visible in the same row.
+- **Inspector:** compact contextual tabs and expandable parameter groups. Video controls include Transform, Crop, Composite/Opacity, speed and scaling. Audio, Effects, Transitions, Image and File details stay scoped to the current selection.
+- **Cut:** source/program viewing and compact insert/append/overwrite actions support fast assembly, with timeline views directly below.
+- **Fusion, Color and Fairlight:** these are task-specific professional workspaces rather than decorative controls. Fusion uses a node graph; Color combines viewer, nodes, grading tools and scopes; Fairlight gives the multitrack mixer and loudness/meters clear space.
+- **Deliver:** export settings are separated from the render queue, with format, codec, resolution, frame rate, range, subtitles, destination, and queue state visible without burying the timeline workflow.
+- Across pages, the interface uses a dark neutral canvas, thin separators, small but readable labels, persistent selection cues, and restrained color for track or state meaning. It prioritizes the picture and timeline over large rounded cards.
+
+### Framewise decisions
+
+1. Preserve a conventional multitrack timeline; do not copy Resolve-only pages, branding, terminology for unsupported tools, or proprietary assets.
+2. Treat the editing workspace as the primary screen: Media Pool at left with functional thumbnail/list and media-kind filters; large Program viewer with its own transport; compact selection-aware Inspector; resizable full-width timeline with working Select/Trim/Blade modes, snap, track controls, filmstrips and waveforms.
+3. Keep AI assistance available as its own collapsible destination. Its conversation must remain separate from technical Inspector parameters, and panel behavior must protect enough width for the viewer and timeline.
+4. Use native macOS toolbar and segmented controls, SF Symbols, accessible control names, keyboard equivalents, drag/drop and precise resizing. Keep visible controls implemented or disabled with a clear reason.
+5. The editing pass adds operational Selection/Trim/Blade modes (A/T/B), media grid/list and All/Video/Audio filters, caption selection from the viewer and caption lane, and an Inspector header that names the selected item. A live populated Workroo review confirmed actual thumbnail media, the large source viewer and transport, the six visible multitrack lanes, caption blocks and loaded audio waveforms.
+6. Finish and visually verify the user-facing editor, project library, New Project flow and first-run setup before adding branding. The Framewise mark belongs in the macOS Dock only; keep it out of the editor, library and setup. The branded launch banner follows after the app screens are accepted.
+7. Use actual Workroo footage in visual checks without modifying the source project. Do not claim preview/export parity or editorial success from a static mock or build result.
+
+### 2 December 2026 — Live user-facing screen review
+
+The running Framewise app was inspected with a populated disposable Workroo review project. The Media Pool showed 9 source items with thumbnails, the source viewer loaded an actual interview clip with dedicated transport, and the full-width timeline showed V2/V1/T1/A1/A2/CC with filmstrips, captions and audio waveforms. The A1 waveform completed its asynchronous load during the review. No edit, save or export was performed on this project.
+
+The Project Library showed a centered New Project tile beside the recent Workroo project, then was checked in grid/list modes with search. The New Project sheet exposes project name, frame rate and save location, and states that original media stays in place. The first-run screen was checked with a default folder and optional AI: the no-AI route was prominent, while the recommendation included the model size and hardware/storage detail stayed collapsed. Continue without AI returned the app to its regular editor; no runtime or model was installed and no model was downloaded.
+
+The `⌘N` menu action from the library is now wired to open the same New Project sheet as the visible button, and the duplicate footer shortcut was removed. This code path compiled, but its keyboard behavior has not yet been exercised in the running app. The arm64 Debug build succeeded; the CoreSimulator version warning did not prevent the macOS build. No full regression suite was run during this screen review, and no local screenshot artifacts were saved from these observations.
+
+### Reference material
+
+- DaVinci Resolve 21.1 Reference Manual: [Blackmagic Design manual](https://documents.blackmagicdesign.com/UserManuals/DaVinci_Resolve_21.1_Reference_Manual.pdf)
+- Final Cut Pro main window and workspace resizing: [Apple workspace guide](https://support.apple.com/en-in/guide/final-cut-pro/ver2a27194eb/mac)
+- Final Cut Pro interface overview: [Apple guide](https://support.apple.com/en-qa/guide/final-cut-pro/ver92bd100a/mac)
+- Final Cut Pro keyboard shortcuts: [Apple shortcut table](https://support.apple.com/en-ge/guide/final-cut-pro/ver90ba5929/12.4/mac/26.6)
+- Premiere Pro tools and options: [Adobe tools panel](https://helpx.adobe.com/premiere/desktop/get-started/tour-the-workspace/tools-panel-and-options-panel.html)
+- Premiere Pro keyboard shortcuts: [Adobe shortcut reference](https://helpx.adobe.com/premiere/desktop/get-started/keyboard-shortcuts/default-keyboard-shortcuts.html)
+- Premiere Pro Properties panel: [Adobe workflow guide](https://www.adobe.com/learn/premiere-pro/web/properties-panel-streamline-workflow)
+# 2 December 2026 — AI panel conversational density and edit ownership
+
+Live review of the populated Framewise Workroo review project showed a useful three-column editing workspace with the media pool, large viewer, and optional AI panel above the full-width multitrack timeline. The AI panel's always-expanded model, visual review, quality, and performance controls competed with the conversation for vertical space. With no model selected, the setup path also appeared in both the panel body and status area.
+
+The panel now groups model choice, optional visual review, quality preset, and advanced context/inference options in one collapsed-by-default **Editing settings** disclosure. Its summary shows whether AI is optional or names the selected model and quality preset. If installed models exist but none is selected, the status action says **Choose Model** and opens those settings; if none exists, it says **Set Up…**. This avoids directing existing Ollama users through installation. Collapsing these controls visibly increased room for the conversation; expanding the disclosure verified that all prior controls remain available.
+
+The assistant heading now communicates that its plans remain proposals, and the welcome message explicitly says that a project plan does not reach the timeline until the user reviews and applies it. This matches Framewise's editable, user-directed workflow rather than implying a completed autonomous edit. No logo or launch art was added to any app screen.
+
+Observed in the rebuilt arm64 app against actual Workroo footage and its populated multitrack timeline. Build command: `xcodebuild -quiet -project Framewise.xcodeproj -scheme Framewise -configuration Debug -destination 'platform=macOS,name=My Mac,arch=arm64' -derivedDataPath build/DerivedDataUIOverhaul CODE_SIGNING_ALLOWED=NO build` (exit 0; only the existing stale CoreSimulator runtime warning). The project was opened read-only for this visual check; no save/export, AI model operation, or source-media modification occurred. The full regression suite was not run in this pass.
+
+## 2 December 2026 — Timeline selection and contextual Text Inspector
+
+Resolve and Final Cut keep source browsing distinct from timeline playback. Framewise's single-viewer mode now follows that distinction: choosing a timeline clip, title, or caption selects Program automatically; media-pool selection remains available in Source. This prevents a title selection from leaving the one viewer on an empty Source monitor. The Source/Program/Compare selector remains available for deliberate switching.
+
+The populated Workroo layout review showed that the Text Inspector previously kept transcript editing, caption styling, and speech-transcription setup visible alongside a selected title. The Text Inspector now narrows to title text, duration, font, size, position, and backplate controls when a title is selected. Selecting a caption exposes the transcript and caption-style controls; speech transcription appears only when a timeline clip is selected. A project with no selected text or clip now keeps the Inspector focused on the text empty state instead of showing unavailable transcription controls.
+
+Live interaction checks in the rebuilt app confirmed that selecting the title changes Source → Program and leaves only the title section in the Text Inspector. Selecting a caption from the Program preview selected its matching caption in the timeline and changed the Inspector heading; caption transcript/style controls remained visible. The previewed caption rendered as text without a visible black backplate in this project.
+
+The same review also exposed a separate issue: this `Workroo Layout Review` project reports `Unavailable: The operation could not be completed` in Program while its Source monitor displays the interview. The title and caption overlay remain visible on a black Program canvas. This is recorded for focused preview investigation; it is not evidence that the selection/Inspector change caused an engine regression or that all projects fail. Do not save or export the review project to diagnose it.
+
+Arm64 Debug build passed with the existing stale-CoreSimulator warning; `git diff --check` passed. The regression suite was not run. No project edits, saves, exports, model operations, or source-media changes were made. No standalone screenshot artifact was written during this observation.
+
+## 2 December 2026 — New Project entry points and no-selection Inspector
+
+The project-creation code had a setup sheet for project name, frame rate, and save location, but the app-level New Project command still created an untitled workspace directly. That bypassed the Library's clearer setup path. The command now asks the editor to close through its existing save/discard handling, then opens the Library setup sheet; requests made while already in the Library use the same sheet. This prevents divergent first steps without changing project serialization or the edit engine.
+
+In an empty project, the Text Inspector previously repeated the selection instruction and showed language/download controls while transcription was impossible. Those controls are now shown only when a timeline clip is selected. The compact empty state remains available for adding or importing text.
+
+Live verification against the freshly rebuilt arm64 app confirmed that the empty-project Text Inspector shows only “No Text Items” and its guidance, without transcription language or download controls. From that editor, File → New Project presented the project setup sheet while routing through the Library; cancelling returned to the Library. The New Project sheet was also opened from the Library. The unsaved-change save/discard branch was not triggered in this clean-project check and remains to be verified separately.
+
+Both temporary projects used for this interaction check were removed from Recent Projects, and the default project folder was restored to `~/Movies/Framewise Projects`. Their files were kept in the build tree during validation and then removed. Arm64 Debug build succeeded; `git diff --check` passed. No regression suite was run. No user project was edited or saved, and no media, export, or model operation was touched.
+
+## 2 December 2026 — Workspace balance and unified viewer transport
+
+The rebuilt Workroo workspace was inspected at 3024×1728. The media pool occupies about 23% of the width, the viewer 58%, and the Inspector 19%; the timeline spans the full window width and uses about 45% of the client height. These proportions keep footage access, a large viewer, contextual editing, and the multitrack timeline visible together. No panel-size change was justified by this observation.
+
+The screenshot exposed two competing control sets in Source: AVKit's floating player controls over the image and Framewise's dedicated transport row below it. Source and Program now both hide AVKit controls and use Framewise transport. The row provides 15-second backward/forward jumps, frame stepping, play/pause, scrubbing, timecode, and a Program audio meter. Live accessibility checks showed both jump buttons; using forward moved the source time from 00:00.000 to 00:15.000 and backward restored 00:00.000.
+
+The review copy displayed an unavailable-media state in the viewer during this pass. It was closed without saving; the underlying Workroo project and source media were not changed. This remains a separate playback issue and was not addressed as a layout change. Build command: `xcodebuild -project Framewise.xcodeproj -scheme Framewise -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DerivedDataUIOverhaul build` (exit 0; existing stale-CoreSimulator warning). `git diff --check` passed. The regression suite was not run.
+
+## 2 December 2026 — First-run setup fit and action placement
+
+The first-run sheet had vertically growing project-folder and local-AI content followed by the only continue action. It now uses a bounded sheet height based on the display's visible frame, scrolls the setup sections, and keeps the completion action outside the scroll area with a subtle separator. The project folder, reopen-last-project option, recovery status, current hardware recommendation, model download size, and optional-AI explanation were inspected in the live app. The bottom action remained reachable without scrolling on this display. The setup preference was restored after inspection; no project was created and no model was installed or downloaded.
+
+Arm64 Debug build passed with the existing stale-CoreSimulator warning. `git diff --check` passed. No regression tests were run. The current project library and editor remain open in one Framewise instance; the old stale DerivedData preview process was closed before this inspection.
+
+## 2 December 2026 — Editing Mentor Ask/Edit separation
+
+The user-facing AI panel previously opened with a project-edit prompt and mixed project/clip edit proposals into one conversation. Framewise's product direction is now a human-led editor with a local editing mentor. The panel opens in **Ask**, a read-only conversation, and provides suggested questions about cut flow, improvement priorities, and clarity. **Edit** retains the existing project and selected-clip proposal flows, including validation and the user's explicit review/apply step. Each mode keeps a separate conversation history, so advice and pending edit cards do not blend together. Project or selected-clip context remains independently selectable.
+
+The mentor receives a bounded text snapshot: project and sequence summary, track states, media names/durations, up to 24 nearby timeline clips, the selected clip or media, and up to 14 nearby transcript/caption cues. Source paths and raw frames are omitted, and automatic transcript text is labeled unverified. The prompt says no visual evidence is available. Ask responses are cancellable and clearly state that advice does not change the timeline. Model/context settings use Framewise's existing hardware-aware budget; visual-analysis and edit-quality controls are only shown in Edit mode.
+
+The rebuilt arm64 app was inspected with actual footage in the disposable `Workroo Layout Review` project. Ask opened by default, the contextual prompts populated the composer, and switching to Edit displayed the existing review-before-apply project flow; switching back restored Ask and its separate history. The project was not edited, saved, or exported. No model was selected or prompted, no model was downloaded, and no source media changed. This was a visual and interaction check, not a test of answer quality or live inference.
+
+Arm64 Debug build passed with the existing stale-CoreSimulator warning; `git diff --check` passed. The regression suite was not run in this UI pass. No app icon or launch banner work has started; the next visual work remains inside Framewise.

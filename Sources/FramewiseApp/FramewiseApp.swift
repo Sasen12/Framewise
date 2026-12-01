@@ -6,6 +6,8 @@ struct FramewiseApp: App {
     @State private var store = EditorStore()
     @State private var library = RecentProjectsLibrary()
     @State private var showFirstRunSetup = false
+    @AppStorage("Framewise.Library.newProjectRequested") private var newProjectRequested = false
+    @State private var shouldOpenNewProjectAfterClose = false
     @AppStorage("Framewise.Setup.completed") private var completedFirstRunSetup = false
     @AppStorage("Framewise.OpenLastProject") private var openLastProject = false
     @State private var checkedStartupRestore = false
@@ -44,6 +46,15 @@ struct FramewiseApp: App {
                 .onChange(of: store.projectURL) { _, url in
                     if let url { library.record(url) }
                 }
+                .onChange(of: store.isInWorkspace) { wasInWorkspace, isInWorkspace in
+                    guard wasInWorkspace, !isInWorkspace, shouldOpenNewProjectAfterClose else { return }
+                    shouldOpenNewProjectAfterClose = false
+                    newProjectRequested = true
+                }
+                .onChange(of: store.hasPendingProjectAction) { wasPending, isPending in
+                    guard wasPending, !isPending, store.isInWorkspace else { return }
+                    shouldOpenNewProjectAfterClose = false
+                }
                 .onOpenURL { url in
                     store.openProject(at: url)
                 }
@@ -54,7 +65,14 @@ struct FramewiseApp: App {
         .defaultSize(width: 1_680, height: 1_000)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Project") { store.newProject() }
+                Button("New Project…") {
+                    if store.isInWorkspace {
+                        shouldOpenNewProjectAfterClose = true
+                        store.closeProjectToLibrary()
+                    } else {
+                        newProjectRequested = true
+                    }
+                }
                     .keyboardShortcut("n", modifiers: .command)
                 Button("Close Project to Library") { store.closeProjectToLibrary() }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
@@ -93,11 +111,14 @@ struct FramewiseApp: App {
                 }
             }
             CommandMenu("Timeline") {
-                Button(store.programPlayer.timeControlStatus == .playing ? "Pause Playback" : "Play Timeline") {
-                    store.toggleProgramPlayback()
+                Button(viewerLayout == "source"
+                       ? (store.sourcePlayer.timeControlStatus == .playing ? "Pause Source Clip" : "Play Source Clip")
+                       : (store.programPlayer.timeControlStatus == .playing ? "Pause Playback" : "Play Timeline")) {
+                    if viewerLayout == "source" { store.toggleSourcePlayback() }
+                    else { store.toggleProgramPlayback() }
                 }
                 .keyboardShortcut(.space, modifiers: [])
-                .disabled(store.project.durationFrames == 0)
+                .disabled(viewerLayout == "source" ? store.selectedAsset == nil : store.project.durationFrames == 0)
 
                 Divider()
 
