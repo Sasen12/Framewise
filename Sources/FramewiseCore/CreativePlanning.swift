@@ -127,6 +127,7 @@ public enum EditingMentorContextBuilder {
         selectedAssetID: UUID? = nil,
         selectedTitleID: UUID? = nil,
         selectedCaptionID: UUID? = nil,
+        visualProfiles: [ProjectMediaVisualProfile] = [],
         maximumCharacters: Int = 18_000
     ) -> String {
         let fps = project.frameRate.framesPerSecond
@@ -190,6 +191,17 @@ public enum EditingMentorContextBuilder {
             lines.append("- \(sourceName(asset.name)) · \(time(asset.duration.seconds))\(dimensions)")
         }
 
+        let visualProfilesByAssetID = Dictionary(visualProfiles.map { ($0.assetID, $0) }, uniquingKeysWith: { _, newer in newer })
+        lines.append("Cached Apple Vision labels (sparse sampled-frame classifications, not verified descriptions or proof of actions):")
+        var visualProfileCount = 0
+        for asset in project.mediaAssets.prefix(20) {
+            guard let profile = visualProfilesByAssetID[asset.id] else { continue }
+            visualProfileCount += 1
+            let labels = profile.labels.prefix(5).map { "\($0.name) (\(percent($0.confidence)))" }.joined(separator: ", ")
+            lines.append("- \(sourceName(asset.name)) · \(profile.sampledFrameCount) cached sample\(profile.sampledFrameCount == 1 ? "" : "s")\(labels.isEmpty ? " · no usable labels" : " · \(labels)")")
+        }
+        if visualProfileCount == 0 { lines.append("- No cached Apple Vision labels are available for the imported sources.") }
+
         let nearbyClips = project.clips
             .filter { $0.timelineEndFrame >= nearbyStart && $0.timelineStartFrame <= nearbyEnd }
             .sorted {
@@ -241,7 +253,7 @@ public enum EditingMentorContextBuilder {
         }
         if nearbyMarkers.isEmpty { lines.append("- No markers near the current focus.") }
 
-        lines.append("No frame-level visual evidence is included in this answer context. Ask for visual review only when the editor has supplied inspected frame evidence.")
+        lines.append("No sampled frame pixels are included in this answer context. Treat sparse visual labels as weak clues only, and ask the user to inspect the viewer before making a specific claim about an action or shot quality.")
         let result = lines.joined(separator: "\n")
         return String(result.prefix(max(1, maximumCharacters)))
     }

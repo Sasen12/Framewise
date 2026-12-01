@@ -2011,7 +2011,15 @@ struct CreativeAssistantPanel: View {
         let question = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, !session.selectedModel.isEmpty, !session.isGenerating else { return }
 
-        let context = mentorContextSummary()
+        let projectSnapshot = store.project
+        let focusFrame = session.scope == .clip
+            ? store.selectedClip?.timelineStartFrame ?? store.playheadFrame
+            : store.playheadFrame
+        let contextMode = session.scope.label
+        let selectedClipID = store.selectedClip?.id
+        let selectedAssetID = store.selectedAsset?.id
+        let selectedTitleID = store.selectedTitle?.id
+        let selectedCaptionID = store.selectedCaption?.id
         let history = session.mentorMessages.suffix(8).map { message in
             LocalAIConversationMessage(
                 role: message.role == .user ? .user : .assistant,
@@ -2032,7 +2040,7 @@ struct CreativeAssistantPanel: View {
         session.mentorMessages.append(CreativeAssistantMessage(role: .user, text: question))
         session.draft = ""
         session.isGenerating = true
-        session.status = "Thinking locally about your edit…"
+        session.status = "Checking saved footage notes, then thinking locally…"
         session.mentorTask = Task { @MainActor in
             defer {
                 if session.mentorGenerationID == requestID {
@@ -2042,6 +2050,17 @@ struct CreativeAssistantPanel: View {
                 }
             }
             do {
+                let visualProfiles = await ProjectMediaVisionAnalyzer.cachedVisualProfiles(for: projectSnapshot.mediaAssets)
+                let context = EditingMentorContextBuilder.summary(
+                    project: projectSnapshot,
+                    focusFrame: focusFrame,
+                    contextMode: contextMode,
+                    selectedClipID: selectedClipID,
+                    selectedAssetID: selectedAssetID,
+                    selectedTitleID: selectedTitleID,
+                    selectedCaptionID: selectedCaptionID,
+                    visualProfiles: visualProfiles
+                )
                 let capabilities = (try? await provider.modelCapabilities(for: model)) ?? LocalAIModelCapabilities()
                 let contextTokens = options.budget(hardware: .current, modelCapabilities: capabilities).contextTokens
                 try Task.checkCancellation()
@@ -2093,24 +2112,6 @@ struct CreativeAssistantPanel: View {
                 session.status = "The local answer could not be completed. Your timeline is unchanged."
             }
         }
-    }
-
-    /// Bounded text only: never includes media paths or source frames. Transcript
-    /// text is included as unverified evidence so the mentor can ground advice.
-    private func mentorContextSummary() -> String {
-        let project = store.project
-        let focusFrame = session.scope == .clip
-            ? store.selectedClip?.timelineStartFrame ?? store.playheadFrame
-            : store.playheadFrame
-        return EditingMentorContextBuilder.summary(
-            project: project,
-            focusFrame: focusFrame,
-            contextMode: session.scope.label,
-            selectedClipID: store.selectedClip?.id,
-            selectedAssetID: store.selectedAsset?.id,
-            selectedTitleID: store.selectedTitle?.id,
-            selectedCaptionID: store.selectedCaption?.id
-        )
     }
 
     @MainActor

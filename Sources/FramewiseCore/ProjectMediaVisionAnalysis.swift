@@ -339,6 +339,41 @@ public enum ProjectMediaVisionAnalyzer {
             .sorted { $0.assetID.uuidString < $1.assetID.uuidString }
     }
 
+    /// Reads only existing Apple Vision label-cache entries. This never decodes
+    /// frames or runs analysis, so the mentor can reuse prior evidence without
+    /// adding work to a read-only question.
+    public static func cachedVisualProfiles(
+        for assets: [MediaAsset],
+        maximumAssets: Int = 20,
+        samplesPerAsset: Int = 3
+    ) async -> [ProjectMediaVisualProfile] {
+        let boundedAssets = Array(assets.filter { $0.width > 0 && $0.height > 0 }.prefix(max(0, min(32, maximumAssets))))
+        let boundedSamples = min(3, max(1, samplesPerAsset))
+        guard !boundedAssets.isEmpty else { return [] }
+        return await Task.detached(priority: .utility) {
+            var profiles: [ProjectMediaVisualProfile] = []
+            for asset in boundedAssets {
+                guard !Task.isCancelled, asset.duration.seconds.isFinite, asset.duration.seconds > 0 else { continue }
+                let fractions: [Double] = switch boundedSamples {
+                case 1: [0.5]
+                case 2: [0.25, 0.75]
+                default: [0.18, 0.5, 0.82]
+                }
+                let observations = fractions.compactMap { fraction -> [ProjectVisualLabel]? in
+                    let seconds = min(max(0, asset.duration.seconds - 0.04), max(0, asset.duration.seconds * fraction))
+                    return cachedObservation(asset: asset, seconds: seconds)
+                }
+                guard !observations.isEmpty else { continue }
+                profiles.append(ProjectMediaVisualProfile(
+                    assetID: asset.id,
+                    sampledFrameCount: observations.count,
+                    labels: aggregate(observations)
+                ))
+            }
+            return profiles
+        }.value
+    }
+
     /// Kept pure so aggregation and evidence thresholds are covered without
     /// depending on the operating system's changing Vision label vocabulary.
     public static func aggregate(_ frameLabels: [[ProjectVisualLabel]], maximumLabels: Int = 8) -> [ProjectVisualLabel] {

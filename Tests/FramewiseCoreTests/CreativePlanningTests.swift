@@ -267,7 +267,12 @@ struct CreativePlanningTests {
             selectedClipID: fixture.videoID,
             selectedAssetID: fixture.assetID,
             selectedTitleID: title.id,
-            selectedCaptionID: fixture.captionID
+            selectedCaptionID: fixture.captionID,
+            visualProfiles: [ProjectMediaVisualProfile(
+                assetID: fixture.assetID,
+                sampledFrameCount: 3,
+                labels: [ProjectVisualLabel(name: "workshop", confidence: 0.72)]
+            )]
         )
 
         #expect(summary.contains("Selected clip settings: framing:"))
@@ -285,7 +290,9 @@ struct CreativePlanningTests {
         #expect(summary.contains("low transcription confidence 42%"))
         #expect(summary.contains("Caption style:"))
         #expect(summary.contains("Opening thought"))
-        #expect(summary.contains("No frame-level visual evidence"))
+        #expect(summary.contains("Cached Apple Vision labels"))
+        #expect(summary.contains("workshop (72%)"))
+        #expect(summary.contains("No sampled frame pixels are included"))
         #expect(summary.count <= 18_000)
         #expect(!summary.contains("/private/source/"))
     }
