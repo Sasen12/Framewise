@@ -214,6 +214,20 @@ public struct ProjectEditorialAgentDraft: Sendable {
     public var canReviseDraft: Bool { hasDraft && revisionCount < 1 }
     public var canInspectDraft: Bool { hasDraft && !draftInspected }
 
+    /// Discover supporting footage once the editor has selected a narrative.
+    /// The shortlist is evidence for the model, never an automatic placement.
+    public mutating func discoverSupportingFootage() -> String? {
+        guard canSearchFootage, !request.segmentCatalog.isEmpty else { return nil }
+        let tokens = selectedBeatIDs.prefix(4).compactMap { tokenByBeatID[$0] }
+        guard !tokens.isEmpty else { return nil }
+        let query = request.creativeBrief.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return nil }
+        let result = searchFootage(query: query, passageIDs: tokens, limit: 3)
+        guard result["ok"] as? Bool != false else { return nil }
+        footageSearchCount += 1
+        return encode(result)
+    }
+
     /// Executes one named local editing tool. Arguments are a JSON object from
     /// Ollama; malformed or unsafe edits return an error without changing state.
     public mutating func execute(name: String, arguments data: Data) -> String {
@@ -662,7 +676,12 @@ public struct ProjectEditorialAgentDraft: Sendable {
         if let first, first.mayBeIncompleteOpening { warnings.append("The first passage may begin or end mid-thought.") }
         if let last, last.mayEndMidThought { warnings.append("The last passage may end mid-thought.") }
         if let target = request.requestedDuration, !target.contains(total) { warnings.append("Compiled passage duration is outside the requested range.") }
-        return ["ok": true, "note": note, "durationSeconds": rounded(total),
+        var openingReview: [String: Any] = [:]
+        if let first, first.mayBeIncompleteOpening {
+            openingReview = passage(first)
+            openingReview["actions"] = ["retain", "replace", "add preceding passage before opening"]
+        }
+        return ["ok": true, "note": note, "openingReview": openingReview, "durationSeconds": rounded(total),
                 "target": request.requestedDuration.map { ["min": $0.minimumSeconds, "max": $0.maximumSeconds] as Any } ?? NSNull(),
                 "passageCount": beats.count, "passages": beats,
                 "cutaways": cutaways.compactMap { placement -> [String: String]? in

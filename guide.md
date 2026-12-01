@@ -1,6 +1,11 @@
 # Development Handoff
 
-Status: PAUSED
+Status: ACTIVE
+
+## Orchestration intervention in progress — 1 December 2026
+- Added a bounded automatic supporting-footage search after successful `make_rough_cut` in the experimental agent loop (`CreativePlanning.swift`, `ProjectEditorialAgent.swift`). It presents up to three candidates for each of the first four selected passages and leaves placement to the model. Draft inspection now includes opening context and possible actions when the opening is flagged.
+- Existing `ProjectEditorialAgentTests` passed 13 tests using `xcodebuild test -project Framewise.xcodeproj -scheme Framewise -destination 'platform=macOS,arch=arm64' -only-testing:FramewiseCoreTests/ProjectEditorialAgentTests`; log `/tmp/framewise-orchestration-test.log`. This is preliminary regression evidence, not proof of the new behavior.
+- Remaining: add targeted tests for automatic shortlist delivery, empty/inappropriate footage, successful placement and actionable opening decisions; assess whether selecting only the first four passages hides suitable later anchors; ensure revision can explicitly extend an opening and that reviewed context is actually available to the model. The app's `InspectorPanel.swift` currently calls `generateProjectPlan`, so verify and integrate the experimental agent into the user-facing workflow without degrading existing functionality. Verify genre and no-dialogue cases; no benchmark was run. Do not claim the intervention complete.
 
 ## Active goal — Natural-language autonomous editing and first-run local AI — 1 December 2026
 - User objective: make project editing work from ordinary, loosely phrased natural-language requests, with the AI autonomously shaping imported clips into the requested result. Make setup approachable for people who do not know Ollama: detect/reuse an existing install and suitable models, otherwise offer to install Ollama and a hardware-appropriate model with clear size and explicit download consent. Manual editing must remain available when AI is skipped.

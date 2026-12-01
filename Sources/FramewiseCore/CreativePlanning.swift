@@ -784,6 +784,11 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                         message: "\(name)\(detail.isEmpty ? "" : " · \(detail)")\(failure)"
                     ))
                     messages.append(["role": "tool", "tool_name": name, "content": result])
+                    if name == "make_rough_cut", outcome?["ok"] as? Bool != false,
+                       let shortlist = draft.discoverSupportingFootage() {
+                        eventLog.append("automatic_footage_discovery: \(shortlist.prefix(180))")
+                        messages.append(["role": "user", "content": "Framewise found these supporting-footage candidates for the selected passages: \(shortlist) Consider whether any improve the edit; use add_cutaway only for suitable choices. It is fine to use none."])
+                    }
                     if consecutiveRepeatedCallsRejected >= 3 {
                         throw OllamaProviderError.invalidPlanResponse("Stopped after three consecutive repeated tool requests. No valid draft was applied.")
                     }
