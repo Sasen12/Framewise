@@ -302,6 +302,21 @@ struct EditorWorkspace: View {
                     .accessibilityHint("Try loading the selected footage again")
                 }
 
+                if let asset = activeViewerProblemAsset {
+                    Button {
+                        relinkPreviewMedia(asset)
+                    } label: {
+                        Label(
+                            FileManager.default.fileExists(atPath: asset.path) ? "Replace" : "Relink",
+                            systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
+                        )
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Choose a readable source for \(asset.name). Existing timeline edits will be preserved.")
+                    .accessibilityLabel("\(FileManager.default.fileExists(atPath: asset.path) ? "Replace" : "Relink") source for \(asset.name)")
+                }
+
                 Spacer(minLength: 8)
 
                 Text("\(Int(store.project.frameRate.framesPerSecond.rounded())) fps")
@@ -365,6 +380,13 @@ struct EditorWorkspace: View {
         case .compare:
             previewCanRetry(store.sourcePreviewStatus) || previewCanRetry(store.programPreviewStatus)
         }
+    }
+
+    private var activeViewerProblemAsset: MediaAsset? {
+        let status = activeViewerStatusDetail
+        return store.project.mediaAssets
+            .filter { !$0.name.isEmpty && status.localizedCaseInsensitiveContains($0.name) }
+            .max { $0.name.count < $1.name.count }
     }
 
     private func retryActivePreview() {
@@ -525,6 +547,19 @@ struct EditorWorkspace: View {
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Framewise project (.frameproj). Existing media stays in place."
         if panel.runModal() == .OK, let url = panel.url { store.openProject(at: url) }
+    }
+
+    private func relinkPreviewMedia(_ asset: MediaAsset) {
+        let panel = NSOpenPanel()
+        let action = FileManager.default.fileExists(atPath: asset.path) ? "Replace" : "Relink"
+        panel.title = "\(action) \(asset.name)"
+        panel.message = "Choose a readable source for this clip. Existing timeline edits will be preserved."
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        if panel.runModal() == .OK, let url = panel.url {
+            Task { await store.relinkMedia(asset, to: url) }
+        }
     }
 
     private func saveProject() {

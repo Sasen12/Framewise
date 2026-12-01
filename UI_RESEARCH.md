@@ -355,3 +355,11 @@ On the rebuilt arm64 app, the selected Workroo caption's size changed 4.5%→6.0
 ## 2 December 2026 — Preview caption selection
 
 Clicking a caption in Program selects the matching transcript cue and corresponding caption-lane item. I verified this in the populated Workroo review at 0.8 seconds: the Inspector changed to the matching transcript cue and the timeline highlighted the caption block. No project edit, save, or export occurred. The source preview remained unavailable, so this verifies the caption selection interaction rather than footage playback.
+
+## 2 December 2026 — Project opening and preview media recovery
+
+The native `Open Framewise Project` picker opened with the normal macOS sidebar and file list. Cancel returned to the project library, and double-clicking the recent Workroo Layout Review item opened its populated multitrack workspace. A fresh isolated arm64 build also opened the same disposable project through the file picker.
+
+The active Program preview identified `clip_000.mp4` as unreadable, but the toolbar previously offered only Retry and directed recovery back to the Media Pool. The viewer now matches the filename reported by the preview error to a known project asset and places a direct Replace/Relink action next to Retry. The action opens the native file picker for that asset and continues through the existing validated `EditorStore.relinkMedia` path, preserving timeline edits and source-range checks. A live check confirmed the accessible action names `clip_000.mp4` and opens its native picker; the picker was cancelled without choosing a file. The final build also makes the picker title agree with Replace versus Relink based on the file's current presence, though that last label adjustment was build-verified rather than reopened in the live app. No project edits, saves, exports, model requests, or media relinks occurred.
+
+The review fixture remains unable to preview `clip_000.mp4`; this pass improved recovery discoverability and did not diagnose or alter the media itself. An Apple Silicon Debug build and `git diff --check` succeeded; Xcode still prints its stale CoreSimulator warning. The full regression suite was not run. Branding remains queued after the in-app screens are accepted; the icon is Dock-only.
