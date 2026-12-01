@@ -156,6 +156,15 @@ struct InspectorPanel: View {
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
         .onChange(of: store.selectedTitleID) { _, _ in
             titleDraft = store.selectedTitle?.text ?? ""
+            if store.selectedTitleID != nil { inspectorSectionRawValue = InspectorTab.text.rawValue }
+        }
+        .onChange(of: store.selectedCaptionID) { _, selectedID in
+            if selectedID != nil { inspectorSectionRawValue = InspectorTab.text.rawValue }
+        }
+        .onChange(of: store.selectedAssetID) { _, selectedID in
+            if selectedID != nil, store.selectedClipID == nil {
+                inspectorSectionRawValue = InspectorTab.clip.rawValue
+            }
         }
         .onChange(of: store.selectedTimelineMarkerID) { _, _ in
             markerDraft = store.selectedTimelineMarker?.name ?? ""
@@ -163,6 +172,11 @@ struct InspectorPanel: View {
         .onAppear {
             titleDraft = store.selectedTitle?.text ?? ""
             markerDraft = store.selectedTimelineMarker?.name ?? ""
+            if store.selectedTitleID != nil || store.selectedCaptionID != nil {
+                inspectorSectionRawValue = InspectorTab.text.rawValue
+            } else if store.selectedAssetID != nil, store.selectedClipID == nil {
+                inspectorSectionRawValue = InspectorTab.clip.rawValue
+            }
         }
     }
 
