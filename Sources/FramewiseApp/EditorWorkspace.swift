@@ -175,18 +175,28 @@ struct EditorWorkspace: View {
         GeometryReader { geometry in
             let dividerWidth: CGFloat = 8
             let hasRightPanel = showInspector || showAssistant
-            let minimumViewerWidth: CGFloat = 480
-            let separatorCount = CGFloat((showMediaBrowser ? 1 : 0) + (showInspector ? 1 : 0) + (showAssistant ? 1 : 0))
+            let compactRightDock = showInspector && showAssistant && geometry.size.width < 1_320
+            let minimumViewerWidth: CGFloat = compactRightDock ? 380 : 480
+            let rightDockSeparators = compactRightDock ? 1 : (showInspector ? 1 : 0) + (showAssistant ? 1 : 0)
+            let separatorCount = CGFloat((showMediaBrowser ? 1 : 0) + rightDockSeparators)
             let availableForPanes = max(0, geometry.size.width - minimumViewerWidth - dividerWidth * separatorCount)
             let requestedMedia = showMediaBrowser ? CGFloat(mediaPanelWidth) : 0
             let requestedInspector = showInspector ? CGFloat(inspectorPanelWidth) : 0
             let requestedAssistant = showAssistant ? CGFloat(assistantPanelWidth) : 0
-            let requestedPanes = requestedMedia + requestedInspector + requestedAssistant
+            let requestedCompactDock = max(requestedInspector, requestedAssistant)
+            let requestedPanes = requestedMedia + (compactRightDock ? requestedCompactDock : requestedInspector + requestedAssistant)
             let scale = requestedPanes > availableForPanes && requestedPanes > 0 ? availableForPanes / requestedPanes : 1
-            let visibleMediaWidth = showMediaBrowser ? max(210, requestedMedia * scale) : 0
-            let visibleInspectorWidth = showInspector ? max(230, requestedInspector * scale) : 0
-            let visibleAssistantWidth = showAssistant ? max(250, requestedAssistant * scale) : 0
-            let visibleRightPanelWidth = visibleInspectorWidth + visibleAssistantWidth + dividerWidth * CGFloat((showInspector ? 1 : 0) + (showAssistant ? 1 : 0))
+            let compactDockWidth = compactRightDock
+                ? min(400, max(260, min(requestedCompactDock, availableForPanes - (showMediaBrowser ? 180 : 0))))
+                : 0
+            let visibleMediaWidth = showMediaBrowser
+                ? (compactRightDock ? min(requestedMedia, max(180, availableForPanes - compactDockWidth)) : max(210, requestedMedia * scale))
+                : 0
+            let visibleInspectorWidth = showInspector ? (compactRightDock ? compactDockWidth : max(230, requestedInspector * scale)) : 0
+            let visibleAssistantWidth = showAssistant ? (compactRightDock ? compactDockWidth : max(250, requestedAssistant * scale)) : 0
+            let visibleRightPanelWidth = compactRightDock
+                ? compactDockWidth + dividerWidth
+                : visibleInspectorWidth + visibleAssistantWidth + dividerWidth * CGFloat(rightDockSeparators)
 
             HStack(spacing: 0) {
                 if showMediaBrowser {
@@ -206,8 +216,14 @@ struct EditorWorkspace: View {
                         session: creativeAssistantSession,
                         showInspector: $showInspector,
                         showAssistant: $showAssistant,
+                        usesCompactTabs: compactRightDock,
                         inspectorWidth: visibleInspectorWidth,
                         assistantWidth: visibleAssistantWidth,
+                        onResizeCompact: { proposedWidth in
+                            let width = min(400, max(260, proposedWidth))
+                            inspectorPanelWidth = Double(width)
+                            assistantPanelWidth = Double(width)
+                        },
                         onResizeInspector: { proposedWidth in
                             inspectorPanelWidth = Double(min(440, max(230, proposedWidth / max(scale, 0.65))))
                         },
