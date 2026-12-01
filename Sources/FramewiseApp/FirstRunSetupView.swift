@@ -10,8 +10,36 @@ struct FirstRunSetupView: View {
     @State private var projectFolder: URL
     @State private var selectedInstalledModel = ""
     @State private var confirmsDownload = false
+    @State private var step: SetupStep = .workspace
     @AppStorage("Framewise.AI.selectedModel") private var savedModel = ""
     @AppStorage("Framewise.OpenLastProject") private var openLastProject = false
+    @AppStorage("Framewise.Project.defaultFrameRate") private var defaultFrameRate = "25"
+
+    private enum SetupStep: Int, CaseIterable {
+        case workspace
+        case localAI
+
+        var title: String {
+            switch self {
+            case .workspace: "Project home"
+            case .localAI: "Local AI"
+            }
+        }
+
+        var detail: String {
+            switch self {
+            case .workspace: "Choose where projects live and set your defaults."
+            case .localAI: "Reuse a model or set one up with your permission."
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .workspace: "folder.badge.gearshape"
+            case .localAI: "sparkles"
+            }
+        }
+    }
 
     init(library: RecentProjectsLibrary, onFinish: @escaping () -> Void) {
         self.library = library
@@ -22,220 +50,44 @@ struct FirstRunSetupView: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Welcome to Framewise")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("Set your project folder. Local AI is optional; manual editing works either way.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-            }
-            .padding(.bottom, 14)
+        HStack(spacing: 0) {
+            navigationRail
 
-            ScrollView(.vertical) {
-                VStack(alignment: .leading, spacing: 14) {
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Label("Default project folder", systemImage: "folder")
-                                .font(.system(size: 13, weight: .semibold))
-                            HStack(spacing: 8) {
-                                Text(projectFolder.abbreviatedPath)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .lineLimit(1)
-                                    .truncationMode(.middle)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.horizontal, 9)
-                                    .padding(.vertical, 7)
-                                    .background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
-                                Button("Choose…", action: chooseFolder)
-                            }
-                            Toggle("Reopen the last project when Framewise starts", isOn: $openLastProject)
-                                .font(.system(size: 11))
-                            Label("Automatic recovery is on", systemImage: "checkmark.circle")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 4)
-                    }
+            Rectangle()
+                .fill(Color.primary.opacity(0.08))
+                .frame(width: 1)
 
-                    GroupBox {
-                        VStack(alignment: .leading, spacing: 10) {
-                            HStack {
-                                Label("Local AI editing", systemImage: "sparkles")
-                                    .font(.system(size: 13, weight: .semibold))
-                                Spacer()
-                                Text("OPTIONAL")
-                                    .font(.system(size: 9, weight: .bold))
-                                    .tracking(0.7)
-                                    .foregroundStyle(.secondary)
-                            }
-                            Text("Describe the video you want. Framewise can shape it with local AI; you can also skip this and edit manually.")
-                                .font(.system(size: 11))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 0) {
+                pageHeader
+                    .padding(.bottom, 20)
 
-                            Label(
-                                localAI.ollamaAvailable ? "Local AI service found" : "Local AI setup available",
-                                systemImage: localAI.ollamaAvailable ? "checkmark.circle.fill" : "circle.dashed"
-                            )
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(localAI.ollamaAvailable ? .green : .secondary)
-
-                    if !localAI.compatibleModels.isEmpty {
-                        HStack(spacing: 8) {
-                            Picker("Installed model", selection: $selectedInstalledModel) {
-                                ForEach(localAI.compatibleModels) { model in
-                                    Text(modelLabel(model)).tag(model.name)
-                                }
-                            }
-                            Button("Use This Model") {
-                                savedModel = selectedInstalledModel
-                                localAI.reuseInstalledModel(selectedInstalledModel)
-                                finish(saveModel: true)
-                            }
-                            .disabled(selectedInstalledModel.isEmpty)
+                ScrollView(.vertical) {
+                    Group {
+                        switch step {
+                        case .workspace: workspaceContent
+                        case .localAI: localAIContent
                         }
                     }
-
-                    if let recommendation = localAI.selectedRecommendation {
-                        HStack(alignment: .firstTextBaseline, spacing: 8) {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text("Recommended for this Mac")
-                                    .font(.system(size: 10, weight: .medium))
-                                    .foregroundStyle(.secondary)
-                                Text(recommendation.displayName)
-                                    .font(.system(size: 13, weight: .semibold))
-                            }
-                            Spacer()
-                            Text("\(recommendation.downloadSizeLabel) download")
-                                .font(.system(size: 10, weight: .medium))
-                                .foregroundStyle(.secondary)
-                        }
-                        .accessibilityElement(children: .combine)
-
-                        if localAI.recommendations.count > 1 {
-                            DisclosureGroup("Choose a different model") {
-                                Picker("Local model", selection: $localAI.selectedRecommendationID) {
-                                    ForEach(localAI.recommendations) { option in
-                                        Text("\(option.displayName) · \(option.downloadSizeLabel)").tag(option.id)
-                                    }
-                                }
-                                .labelsHidden()
-                                .disabled(localAI.isWorking)
-                                Text(recommendation.description)
-                                    .font(.system(size: 10))
-                                    .foregroundStyle(.secondary)
-                            }
-                            .font(.system(size: 10, weight: .medium))
-                        }
-
-                        if !localAI.compatibleModels.isEmpty {
-                            Text("Framewise can use an installed model. A download is optional.")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        } else if !localAI.models.isEmpty {
-                            Text("\(localAI.models.count) installed models do not fit the recommended memory settings for this Mac. You can still choose a smaller option or continue without AI.")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        } else {
-                            Text("Framewise checks for an installed model first. It will ask before downloading anything.")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.secondary)
-                        }
-
-                        if !localAI.hasEnoughDiskSpace(for: recommendation) {
-                            Label("Setup needs about \(recommendation.estimatedSetupSpaceLabel) free; \(localAI.availableDiskLabel) is available.", systemImage: "externaldrive.badge.exclamationmark")
-                                .font(.system(size: 10))
-                                .foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-
-                        Button {
-                            confirmsDownload = true
-                        } label: {
-                            if localAI.isWorking || localAI.isRefreshing || !localAI.hasCheckedRuntime {
-                                ProgressView().controlSize(.small)
-                            } else {
-                                Label(
-                                    localAI.compatibleModels.isEmpty
-                                        ? "Set Up Local AI · \(recommendation.downloadSizeLabel)"
-                                        : "Set Up Another Model",
-                                    systemImage: "arrow.down.circle"
-                                )
-                            }
-                        }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(localAI.isWorking || localAI.isRefreshing || !localAI.hasCheckedRuntime)
-                    } else {
-                        Text("No local AI recommendation is available for this Mac right now. Manual editing is ready, and you can set up AI later.")
-                            .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                    if let progress = localAI.progress {
-                        ProgressView(value: progress)
-                    } else if localAI.isWorking {
-                        ProgressView().controlSize(.small)
-                    }
-                    if localAI.isWorking || localAI.errorMessage != nil {
-                        Text(localAI.errorMessage ?? localAI.status)
-                            .font(.system(size: 10))
-                            .foregroundStyle(localAI.errorMessage == nil ? Color.secondary : Color.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-
-                            DisclosureGroup("Hardware and storage details") {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    LabeledContent("Mac memory", value: localAI.hardware.physicalMemoryLabel)
-                                    LabeledContent("Free on system drive", value: localAI.availableDiskLabel)
-                                    Text("If AI downloads are stored on another drive, available space there may differ.")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .font(.system(size: 10, weight: .medium))
-                                .padding(.top, 4)
-                            }
-                            .font(.system(size: 10, weight: .medium))
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.vertical, 4)
-                    }
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+                    .padding(.bottom, 6)
                 }
-                .padding(.bottom, 4)
-            }
-            .scrollIndicators(.automatic)
-            .frame(maxHeight: .infinity)
+                .scrollIndicators(.automatic)
+                .frame(maxHeight: .infinity)
 
-            HStack {
-                if hasUsableModelChoice {
-                    Button("Continue without AI") { finish(saveModel: false) }
-                        .buttonStyle(.borderless)
-                        .disabled(localAI.isWorking)
-                    Spacer()
-                    Button(localAI.configuredModelName.isEmpty ? "Continue with AI" : "Finish Setup") { finish(saveModel: true) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(localAI.isWorking)
-                        .keyboardShortcut(.defaultAction)
-                } else {
-                    Spacer()
-                    Button("Continue without AI") { finish(saveModel: false) }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(localAI.isWorking)
-                        .keyboardShortcut(.defaultAction)
-                }
+                footer
+                    .padding(.top, 16)
+                    .overlay(alignment: .top) {
+                        Rectangle()
+                            .fill(Color.primary.opacity(0.08))
+                            .frame(height: 1)
+                    }
             }
-            .padding(.top, 12)
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(Color.primary.opacity(0.08))
-                    .frame(height: 1)
-            }
+            .padding(.horizontal, 28)
+            .padding(.vertical, 24)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
-        .padding(24)
-        .frame(width: 620, height: setupHeight)
+        .frame(width: 900, height: setupHeight)
+        .background(Color(nsColor: .windowBackgroundColor))
         .task { await localAI.refresh() }
         .onChange(of: localAI.compatibleModels.map(\.name)) { _, names in
             if !names.contains(selectedInstalledModel) { selectedInstalledModel = names.first ?? "" }
@@ -257,6 +109,422 @@ struct FirstRunSetupView: View {
         } message: {
             Text("Framewise will prepare local AI on this Mac, reuse a compatible model already available when possible, and ask before downloading anything. Your project footage stays on this Mac.")
         }
+    }
+
+    private var navigationRail: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Image(systemName: "film.stack")
+                .font(.system(size: 24, weight: .medium))
+                .foregroundStyle(Color.accentColor)
+                .frame(width: 48, height: 48)
+                .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 12))
+                .padding(.bottom, 24)
+
+            Text("WELCOME")
+                .font(.system(size: 10, weight: .bold))
+                .tracking(1.1)
+                .foregroundStyle(.tertiary)
+            Text("Make a home\nfor your edits.")
+                .font(.system(size: 22, weight: .semibold))
+                .lineSpacing(1)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+                .padding(.bottom, 26)
+
+            VStack(spacing: 5) {
+                ForEach(SetupStep.allCases, id: \.self) { item in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.16)) { step = item }
+                    } label: {
+                        setupNavigationItem(item)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityAddTraits(step == item ? .isSelected : [])
+                }
+            }
+
+            Spacer(minLength: 22)
+
+            VStack(alignment: .leading, spacing: 8) {
+                Label("Local-first", systemImage: "lock.shield")
+                    .font(.system(size: 11, weight: .semibold))
+                Text("Your footage stays on this Mac. AI setup is optional, and manual editing is always available.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(13)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10))
+        }
+        .padding(22)
+        .frame(width: 236)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55))
+    }
+
+    private func setupNavigationItem(_ item: SetupStep) -> some View {
+        let isSelected = step == item
+        return HStack(spacing: 11) {
+            Image(systemName: item.symbol)
+                .font(.system(size: 13, weight: .semibold))
+                .frame(width: 30, height: 30)
+                .background(isSelected ? Color.accentColor.opacity(0.2) : Color.primary.opacity(0.055), in: RoundedRectangle(cornerRadius: 7))
+                .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 5) {
+                    Text(item.title)
+                        .font(.system(size: 12, weight: isSelected ? .semibold : .medium))
+                    if item == .localAI {
+                        Text("OPTIONAL")
+                            .font(.system(size: 8, weight: .bold))
+                            .tracking(0.5)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                Text(item == .workspace ? "Folder and defaults" : "Model recommendation")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+            if isSelected {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.horizontal, 9)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(isSelected ? Color.primary.opacity(0.075) : Color.clear, in: RoundedRectangle(cornerRadius: 9))
+        .contentShape(RoundedRectangle(cornerRadius: 9))
+    }
+
+    private var pageHeader: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                Text("SETUP  ·  0\(step.rawValue + 1) / 02")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                HStack(spacing: 4) {
+                    ForEach(SetupStep.allCases, id: \.self) { item in
+                        Capsule()
+                            .fill(step.rawValue >= item.rawValue ? Color.accentColor : Color.primary.opacity(0.13))
+                            .frame(width: 22, height: 3)
+                    }
+                }
+            }
+            Text(step.title)
+                .font(.system(size: 21, weight: .semibold))
+            Text(step.detail)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private var workspaceContent: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            setupCard("PROJECT LOCATION", subtitle: "New projects will be saved here.", symbol: "folder") {
+                HStack(spacing: 10) {
+                    Image(systemName: "folder.fill")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 34, height: 34)
+                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Default project folder")
+                            .font(.system(size: 11, weight: .semibold))
+                        Text(projectFolder.abbreviatedPath)
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                    }
+                    Spacer(minLength: 4)
+                    Button("Choose…", action: chooseFolder)
+                        .buttonStyle(.bordered)
+                }
+                .padding(10)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 9))
+            }
+
+            setupCard("EDITING DEFAULTS", subtitle: "You can change these for any individual project.", symbol: "slider.horizontal.3") {
+                Picker("Default sequence frame rate", selection: $defaultFrameRate) {
+                    Text("24 fps · Film").tag("24")
+                    Text("25 fps · PAL").tag("25")
+                    Text("29.97 fps · NTSC").tag("29.97")
+                    Text("30 fps").tag("30")
+                }
+                .accessibilityLabel("Default sequence frame rate")
+
+                Divider().opacity(0.6)
+
+                Toggle(isOn: $openLastProject) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Open the last project at startup")
+                            .font(.system(size: 11, weight: .medium))
+                        Text("Turn this off to start in the Project Manager.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .toggleStyle(.switch)
+
+                Label("Automatic project recovery is enabled", systemImage: "checkmark.circle.fill")
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(spacing: 9) {
+                Image(systemName: "info.circle")
+                    .foregroundStyle(Color.accentColor)
+                Text("You can change your save location and editing defaults later in Framewise Settings.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    private var localAIContent: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Image(systemName: "sparkles")
+                    .font(.system(size: 18, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 42, height: 42)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Your choice")
+                        .font(.system(size: 13, weight: .semibold))
+                    Text("Manual editing is ready even if you skip this step.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+                Text("OPTIONAL")
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundStyle(.tertiary)
+            }
+
+            setupCard("LOCAL AI EDITING", subtitle: "Describe the video you want. Framewise can shape an editable timeline with AI that runs on this Mac.", symbol: "cpu") {
+                Label(
+                    localAI.ollamaAvailable ? "Local AI service found" : "Checking local AI availability",
+                    systemImage: localAI.ollamaAvailable ? "checkmark.circle.fill" : "circle.dashed"
+                )
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(localAI.ollamaAvailable ? .green : .secondary)
+
+                if !localAI.compatibleModels.isEmpty {
+                    HStack(spacing: 8) {
+                        Picker("Installed model", selection: $selectedInstalledModel) {
+                            ForEach(localAI.compatibleModels) { model in
+                                Text(modelLabel(model)).tag(model.name)
+                            }
+                        }
+                        Button("Use This Model") {
+                            savedModel = selectedInstalledModel
+                            localAI.reuseInstalledModel(selectedInstalledModel)
+                            finish(saveModel: true)
+                        }
+                        .disabled(selectedInstalledModel.isEmpty || localAI.isWorking)
+                    }
+                }
+
+                if let recommendation = localAI.selectedRecommendation {
+                    HStack(alignment: .center, spacing: 10) {
+                        Image(systemName: "memorychip")
+                            .font(.system(size: 14))
+                            .foregroundStyle(Color.accentColor)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(localAI.models.isEmpty ? "Recommended for this Mac" : "Smaller model recommendation")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(recommendation.displayName)
+                                .font(.system(size: 12, weight: .semibold))
+                        }
+                        Spacer()
+                        Text("\(recommendation.downloadSizeLabel) download")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 9))
+                    .accessibilityElement(children: .combine)
+
+                    if localAI.recommendations.count > 1 {
+                        DisclosureGroup("Choose a different model") {
+                            Picker("Local model", selection: $localAI.selectedRecommendationID) {
+                                ForEach(localAI.recommendations) { option in
+                                    Text("\(option.displayName) · \(option.downloadSizeLabel)").tag(option.id)
+                                }
+                            }
+                            .labelsHidden()
+                            .disabled(localAI.isWorking)
+                            Text(recommendation.description)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.secondary)
+                        }
+                        .font(.system(size: 10, weight: .medium))
+                    }
+
+                    if !localAI.compatibleModels.isEmpty {
+                        Text("Framewise can reuse an installed model. No download is required.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    } else if !localAI.models.isEmpty {
+                        Text("Your installed models are larger than the recommended memory settings. Choose a smaller option or continue without AI.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        Text("Framewise checks for existing models first and asks before downloading anything.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+
+                    if !localAI.hasEnoughDiskSpace(for: recommendation) {
+                        Label("Setup needs about \(recommendation.estimatedSetupSpaceLabel) free; \(localAI.availableDiskLabel) is available.", systemImage: "externaldrive.badge.exclamationmark")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+
+                    Button { confirmsDownload = true } label: {
+                        if localAI.isWorking || localAI.isRefreshing || !localAI.hasCheckedRuntime {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Label(
+                                localAI.compatibleModels.isEmpty
+                                    ? "Set Up Local AI · \(recommendation.downloadSizeLabel)"
+                                    : "Set Up Another Model",
+                                systemImage: "arrow.down.circle"
+                            )
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(localAI.isWorking || localAI.isRefreshing || !localAI.hasCheckedRuntime)
+                } else {
+                    Text("No local AI recommendation is available for this Mac right now. Manual editing is ready, and you can set up AI later.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if let progress = localAI.progress {
+                    ProgressView(value: progress)
+                } else if localAI.isWorking {
+                    ProgressView().controlSize(.small)
+                }
+                if localAI.isWorking || localAI.errorMessage != nil {
+                    Text(localAI.errorMessage ?? localAI.status)
+                        .font(.system(size: 10))
+                        .foregroundStyle(localAI.errorMessage == nil ? Color.secondary : Color.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                DisclosureGroup("Hardware and storage details") {
+                    VStack(alignment: .leading, spacing: 6) {
+                        LabeledContent("Mac memory", value: localAI.hardware.physicalMemoryLabel)
+                        LabeledContent("Free on system drive", value: localAI.availableDiskLabel)
+                        Text("If AI downloads are stored on another drive, available space there may differ.")
+                            .font(.system(size: 10))
+                            .foregroundStyle(.secondary)
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .padding(.top, 4)
+                }
+                .font(.system(size: 10, weight: .medium))
+            }
+
+            HStack(alignment: .top, spacing: 9) {
+                Image(systemName: "lock.fill")
+                    .foregroundStyle(Color.accentColor)
+                Text("Once installed, AI editing runs locally. Your source footage is not uploaded.")
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 2)
+        }
+    }
+
+    private func setupCard<Content: View>(
+        _ title: String,
+        subtitle: String,
+        symbol: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .top, spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 28, height: 28)
+                    .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 7))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title)
+                        .font(.system(size: 9, weight: .bold))
+                        .tracking(0.8)
+                        .foregroundStyle(.secondary)
+                    Text(subtitle)
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            content()
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.55), in: RoundedRectangle(cornerRadius: 12))
+        .overlay {
+            RoundedRectangle(cornerRadius: 12)
+                .strokeBorder(Color.primary.opacity(0.075), lineWidth: 1)
+        }
+    }
+
+    private var footer: some View {
+        HStack(spacing: 12) {
+            if step == .workspace {
+                Button("Skip AI · Start Editing") { finish(saveModel: false) }
+                    .buttonStyle(.borderless)
+                    .disabled(localAI.isWorking)
+                Spacer()
+                Button("Continue") {
+                    withAnimation(.easeInOut(duration: 0.16)) { step = .localAI }
+                }
+                .buttonStyle(.borderedProminent)
+                .keyboardShortcut(.defaultAction)
+            } else {
+                Button("Back") {
+                    withAnimation(.easeInOut(duration: 0.16)) { step = .workspace }
+                }
+                .buttonStyle(.borderless)
+                .disabled(localAI.isWorking)
+                Spacer()
+                if hasUsableModelChoice {
+                    Button("Continue without AI") { finish(saveModel: false) }
+                        .buttonStyle(.borderless)
+                        .disabled(localAI.isWorking)
+                    Button(localAI.configuredModelName.isEmpty ? "Finish Setup" : "Start Editing") {
+                        finish(saveModel: true)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(localAI.isWorking)
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Continue without AI") { finish(saveModel: false) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(localAI.isWorking)
+                        .keyboardShortcut(.defaultAction)
+                }
+            }
+        }
+        .padding(.top, 14)
     }
 
     private func finish(saveModel: Bool) {
@@ -284,7 +552,7 @@ struct FirstRunSetupView: View {
     }
 
     private var setupHeight: CGFloat {
-        min(760, max(520, (NSScreen.main?.visibleFrame.height ?? 840) - 80))
+        min(760, max(620, (NSScreen.main?.visibleFrame.height ?? 840) - 80))
     }
 
     private func chooseFolder() {

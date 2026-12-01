@@ -434,3 +434,11 @@ Direct review of the running app showed that the Workroo split clips had no medi
 The shared thumbnail decode is no longer cancelled when a SwiftUI card task disappears, because the same frame can be consumed by both the media browser and timeline. Media cards now show loading progress and a plain “Thumbnail unavailable” fallback after a confirmed failure. This is intended to remove cancellation races and give the browser a clearer loading/error state. The code change is in `Sources/FramewiseApp/TimelineThumbnailRepository.swift` and `Sources/FramewiseApp/EditorWorkspace.swift`.
 
 The arm64 test build succeeds and 173/174 tests pass; the only failure is the known editorial-agent test fixture that exits without a compiled rough cut. The running app used for the observation predates this change, so the new fallback and thumbnail recovery are not visually verified yet. No edits, saves or exports occurred during the source-media inspection.
+
+## 2 December 2026 — First-run setup
+
+The setup screen has two explicit stages. The first establishes the project home and a few real editing defaults: save folder, default sequence frame rate, startup reopening, and the existing recovery status. The second handles local AI as an optional setup, preserving model discovery, the hardware-based recommendation, download size and disk-space detail, reuse of a compatible installed model, and a confirmation before installation.
+
+This uses an editor-style left rail and dense right-hand task surface. It avoids placing a large AI form beside project settings, makes the manual-editing path visible at both stages, and reuses the same saved frame-rate preference already consumed by New Project. The left icon is an interface affordance only; no Framewise logo has been added inside the application. The Dock identity and launch banner remain deferred.
+
+The new build succeeds on arm64. The full suite reports 173/174, with the existing editorial-agent fixture failure. Computer Use could not attach to the rebuilt Framewise process during this pass, so the new welcome layout still needs a live visual check. No model was downloaded and no project was created or changed.

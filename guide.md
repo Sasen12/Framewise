@@ -856,3 +856,11 @@ Continue the native, local-first editor from the original master specification. 
 - The running UI predates this thumbnail code; a rebuilt-app screenshot is still required before calling the visual fix verified. The current live check only confirmed source playback and did not edit/save/export the Workroo review project.
 - Next: open the rebuilt app and confirm the clip thumbnails populate; if any still fail, capture the AVFoundation error rather than changing the media. Continue the first-run/setup and editing-interior redesign. Dock mark and launch banner stay deferred.
 - Status ACTIVE.
+
+## 2 December 2026 — First-run setup flow
+- Rebuilt `Sources/FramewiseApp/FirstRunSetupView.swift` as a two-step native setup surface: project home and optional local AI. The sidebar communicates progress and the AI choice; manual editing can be selected from either step without downloading a model.
+- Project home now configures the existing default project folder, the existing `Framewise.Project.defaultFrameRate` preference consumed by New Project, startup reopening, and enabled recovery behavior. The second step retains installed-model discovery, hardware-aware recommendation, download-size/storage disclosure, explicit download confirmation, and installed-model reuse.
+- Arm64 Debug build succeeds. Full suite: 173 passed / 1 failed of 174. The only failure remains `ProjectEditorialAgentTests/productionReviewAppliesOpeningCorrectionAndRequiresReinspection()` with `The agent finished without creating a compiled rough cut`; no first-run-specific failure was reported. `git diff --check` passes.
+- Computer Use attachment to the rebuilt app timed out, so this exact setup build has not received a fresh visual inspection. No preference reset, project creation, model download, media import, save, or export was performed in this pass. Reopen the built app and inspect both setup steps before calling the visual check complete.
+- Next: visually verify setup and thumbnail recovery in the rebuilt app, then continue the inside-app overhaul through Deliver/export and remaining real editor interactions. Keep the Dock icon and launch banner deferred until the interactive interior is complete. Do not use Graphify.
+- Status ACTIVE.
