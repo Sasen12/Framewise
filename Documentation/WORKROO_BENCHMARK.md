@@ -1,5 +1,27 @@
 # Workroo autonomous edit benchmark — 1 December 2026
 
+## Matched Gemma run after narrative ownership correction — 1 December 2026
+
+The run reused the same Gemma 12B QAT model, 12,288-token context, 14 request and 20 tool-call ceilings, Workroo interview/assets, cached 366 transcript cues, 81 passages, 33 visual windows, and creative brief. The normalized input matched the previous run after accounting for randomly generated segment IDs and the new `conclusionOrFarewell` classification. Transcript cache reuse was 12/12; no retranscription occurred.
+
+| Measure | Result |
+| --- | ---: |
+| Model requests / tool calls / invalid / repeated | 8 / 7 / 2 / 0 |
+| Model time / planning / render / total | 100.99 s / 105.37 s / 24.07 s / 129.87 s |
+| Selected passages / runtime | 6 / 65.68 s |
+| Cutaways / captions | 0 / 37 |
+| Peak sampled runner RSS / minimum sampled free memory | 8,619.2 MiB / 11% |
+| Export | 3840×2160 H.264 25 fps, stereo AAC 48 kHz; 190.9 MiB |
+| Full decode | Passed with zero errors |
+
+The agent selected a clearer cause-to-resolution arc: B036 brake-pad conflict, B042 trust motivation, B008 progress updates, B010 service photos, B015 improved customer interaction, and B056 trust/good mechanic conclusion. Compared with the earlier 150-second cut, it did not add the farewell or interviewer prompt as filler; the ending is complete and thematically appropriate. The shorter runtime and preserved model sequence materially improve narrative direction.
+
+The rendered edit is still not customer-ready. It opens mid-thought (“So replacing…”), B036 contains badly garbled ASR, and B042/B010/B015 also read awkwardly or fragmentarily. Captions reproduce those source transcripts; 37 cues are burned in, but accuracy against human-reviewed speech remains unverified. The selected cut has no B-roll, so it stays on the interview two-shot throughout and misses the brief's visual variety. There is no title. The conclusion lands on the good-mechanic idea and resolves cleanly. No measured InVideo comparison or numeric audience-quality score is claimed.
+
+The first matched invocation correctly generated and inspected a 65.68-second reviewable draft, but the benchmark harness then attempted to compile its plan through the strict duration path and stopped before export. The harness now exports the already-validated compiled draft returned by the same agent session. The recorded export used that fix; there was no additional model-planning pass beyond the matched run. Files: `build/FramewiseWorkrooPostNarrativeValidatedGemma12BRun.log`, `...Metrics.json`, `...Memory1s.jsonl`, `.frameproj`, `.mov`, `.srt`, `...Contact.jpg`, and `...End.jpg`.
+
+**Next evidence-led priorities:** improve ASR or allow human correction before planning; preserve sentence-aware complete-thought boundaries and avoid launching on incomplete transcript cuts; improve visual evidence and ensure the agent considers B-roll when appropriate. Do not force cutaways or lengthen the timeline. The bounded agent already uses a coherent outline with a single rough-cut decision here; no extra review stage is justified by this run. Test other genres and silent footage separately before generalizing this result.
+
 ## Deterministic candidate-sufficiency intervention — 1 December 2026
 
 Before spending another Gemma request, the agent was exercised against each of the three exact failed selections from the A10f568 run. The new `inspect_project` candidate pool contained 17 complete, non-overlapping passages totaling 146.60 seconds before any creative cut decision, above the 120-second minimum. All three previous selections (72.16, 90.84, and 113.00 seconds) compiled through the same runtime optimizer to 150-second drafts, with the requested opening B036 first and conclusion B056 last. No warning, model request, retry, retranscription, project write, or render was needed for this isolated check.

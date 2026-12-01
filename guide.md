@@ -1,6 +1,15 @@
 # Development Handoff
 
-Status: ACTIVE
+Status: PAUSED
+
+## Matched narrative-ownership benchmark — 1 December 2026
+- The corrected agent preserves the model's selected passage IDs/order and does not add filler for duration. On matched Gemma 12B inputs (12/12 transcript caches, 366 cues, 81 passages, 33 visual windows, same brief, 12,288 context, 14 requests/20 tools), it selected six passages and produced a 65.68s reviewable draft, below the requested 120–180s. Normalized input equivalence differs only by UUID-backed footage-segment IDs and the corrected farewell classification.
+- Result improves narrative shape over the earlier 150s runtime-filled failure: B036 conflict → B042 trust motive → B008 progress updates → B010 service photos → B015 customer interaction → B056 good-mechanic conclusion. The inserted farewell and interviewer prompt are gone, and the ending resolves. It remains below customer quality: it opens mid-sentence, several ASR passages are garbled/fragmented, captions mirror the weak transcript, and the model chose no B-roll. Review contact and final frame in `build/FramewiseWorkrooPostNarrativeValidatedGemma12BContact.jpg` and `...End.jpg`.
+- Metrics: 8 requests, 7 tool calls, 2 invalid calls, 0 repeated calls; 100.99s model, 105.37s planning, 24.07s rendering, 129.87s total; peak sampled runner RSS 8,619.2 MiB, minimum sampled free memory 11%. Full 4K H.264/AAC decode passed. No title/cutaways; 37 burned-in captions, not human-accuracy-scored. The prior failed invocation exposed a harness bug: it discarded the agent's validated reviewable draft and invoked strict compilation; the harness now exports the agent's exact compiled draft. Detailed report in `Documentation/WORKROO_BENCHMARK.md`.
+- Remaining weakness is chiefly transcript quality and passage-boundary fidelity, then visual evidence/selection. Do not reintroduce automatic dialogue fill or force a runtime target. No additional model stage is justified by this single run. Follow with isolated ASR/passages and visual-evidence checks, then validate generality on a different genre and footage without dialogue before claiming general-purpose quality.
+- Graphify code graph refreshed: 2,109 nodes, 5,715 edges, 450 communities. Its incremental detector found five changed documentation files; semantic extraction was not completed before this pause. Do not claim the documentation layer is current yet.
+- Checkpoint pending in this pause: commit/push the benchmark harness fix, report, handoff and refreshed graph. The original agent choices, run log, metrics, rendered `.mov`, captions, contact sheet, final frame and decode evidence are in `build/FramewiseWorkrooPostNarrativeValidatedGemma12B*`.
+- Resume by reviewing this benchmark, completing Graphify semantic extraction for the five changed documents, then commit/push the pending checkpoint. No additional benchmark is needed to establish this result.
 
 ## Narrative intervention — 1 December 2026
 - Root cause: runtime expansion converted retrieval rank and text similarity into story decisions, inserting unchosen passages and even selecting a conclusion without model approval. Technical validity cannot establish a narrative relationship.

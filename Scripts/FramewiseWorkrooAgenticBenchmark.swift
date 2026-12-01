@@ -178,6 +178,7 @@ struct FramewiseWorkrooAgenticBenchmark {
         let plan: ProjectEditorialPlan
         let planningStarted = Date()
         var agentMetrics: ProjectEditorialAgentMetrics?
+        var compiledAgentDraft: ProjectDocument?
         var agentEvents: [String] = []
         do {
             let contextTokens = Int(ProcessInfo.processInfo.environment["FRAMEWISE_BENCHMARK_CONTEXT_TOKENS"] ?? "12288") ?? 12_288
@@ -195,6 +196,7 @@ struct FramewiseWorkrooAgenticBenchmark {
             )
             plan = agent.plan
             agentMetrics = agent.metrics
+            compiledAgentDraft = agent.compiledDraft
             agentEvents = agent.events
             print("AGENT METRICS: requests \(agent.metrics.modelRequests) · tool calls \(agent.metrics.toolCalls) · repeated rejected \(agent.metrics.repeatedCallsRejected) · model \(String(format: "%.2f", agent.metrics.modelElapsedSeconds))s · total \(String(format: "%.2f", agent.metrics.elapsedSeconds))s · tokens \(agent.metrics.promptTokens)/\(agent.metrics.generatedTokens)")
             print("AGENT FINAL: \(agent.finalMessage)")
@@ -220,7 +222,16 @@ struct FramewiseWorkrooAgenticBenchmark {
             print("REVIEW STRENGTHS: \(review.strengths.joined(separator: " | "))")
             print("REVIEW RISKS: \(review.risks.joined(separator: " | "))")
         }
-        let output = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: prepared.project)
+        // The agent already compiled and validated its disposable reviewable
+        // draft. Recompiling its plan through the strict public-plan path would
+        // reject an intentional short draft and prevent us from exporting the
+        // exact timeline the agent inspected.
+        let output: ProjectDocument
+        if let compiledAgentDraft {
+            output = compiledAgentDraft
+        } else {
+            output = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: prepared.project)
+        }
         guard let agentMetrics else { throw ProjectEditorialPlanError.invalidPlan("the agent benchmark did not return measured run data") }
         let metricsURL = URL(fileURLWithPath: "build/\(benchmarkOutputStem)Metrics.json")
         let metricsData = try JSONEncoder().encode(agentMetrics)
