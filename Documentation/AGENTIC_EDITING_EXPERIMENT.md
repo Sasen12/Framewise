@@ -46,4 +46,46 @@ The experiment confirms that Ollama's multi-turn tool exchange works and that th
 
 The failed attempt's logs and normalized input manifests are in ignored `build/` files named `FramewiseWorkrooAgenticQwen35_4B_Recovery*`; no `.frameproj` or `.mov` was produced. The earlier bounded-search attempt is retained under `FramewiseWorkrooAgenticQwen35_4B_Gated*`.
 
-Graphify's incremental refresh is complete: 2,022 nodes, 5,542 edges, and 214 labeled communities. Its integrity check found no missing, dangling, collapsed, duplicate, or self-loop edges; prior supported document history was preserved. The graph report and interactive visualization were regenerated. Do not keep retuning this Qwen prompt or run another live attempt in this experiment. The evidence points to a small-model tool reliability/runtime-selection limit; a future model comparison should be requested and controlled before expanding this tool set.
+Graphify's incremental refresh is complete: 2,022 nodes, 5,542 edges, and 214 labeled communities. Its integrity check found no missing, dangling, collapsed, duplicate, or self-loop edges; prior supported document history was preserved. The graph report and interactive visualization were regenerated. The instruction not to retune or rerun Qwen was followed. A later matched Gemma4 model/architecture experiment is recorded below; it leaves the agentic workflow experimental.
+
+## Matched Gemma4 agentic comparison — 1 December 2026
+
+### Input match and execution
+
+The installed `gemma4:12b-it-qat` ran through the same experimental tool loop using the static Gemma4 benchmark's creative brief, 12 assets, 81 complete transcript passages, 33 sparse visual segments, deterministic compiler, validators, and renderer. It used the same 12,288-token context. The benchmark re-imported C0046 and the project media assets, reused all 12 transcript caches (366 timed cues), and reused cached Vision labels. Preparation took 0.02 seconds and visual-catalog reconstruction 0.01 seconds. After replacing generated asset/beat/segment IDs with stable row positions, the agent manifest matched `FramewiseWorkrooMatchedGemma4InputManifest.json` exactly. The model received descriptions and labels, not raw footage, frames, source paths, or audio.
+
+The first request-limit-matched pass used 12 model requests and 12 tools. It rejected two rough cuts as too short (maximum available 81.12 and 99.80 seconds against a 120-second minimum), built a 129.80-second draft on its third attempt, and inspected it. The request limit expired before the model returned a final response, so that pass did not save or render a project. The benchmark harness now accepts `FRAMEWISE_BENCHMARK_MAX_REQUESTS` (default 12, bounded to 16) to measure a narrowly adjusted request budget without changing the tool cap.
+
+A rerun increased only that cap to 13; the 20-tool cap, context, model, cached evidence, brief, and editor remained fixed. It completed with 13 model requests, 12 tool calls, three invalid tool results, zero repeated-call rejections, and 44,809 prompt / 1,038 generated tokens. Two tool results were rejected rough-cut attempts; one was an extra passage search after exploration was complete. The final plan selected 10 passages in the model's order. Planning took 179.63 seconds; raw import through completed export took 228.30 seconds, including a 47.99-second render.
+
+| Measure | Agentic Gemma4 12B | Static Gemma4 12B reference |
+| --- | ---: | ---: |
+| Model requests | 13 | 6 |
+| Editing-tool calls | 12 | Not applicable |
+| Invalid tool results / repeated-call rejects | 3 / 0 | 2 targeted corrections |
+| Model-planning time | 179.63 s | 247.40 s |
+| Rendered timeline | 129.80 s / 10 passages | 148.92 s / 30 passages |
+| Cutaways / opening title / captions | 0 / 0 / 70 | 6 / 1 / 89 |
+| Import to completed export | 228.30 s | 303.54 s |
+| Peak sampled Ollama runner RSS | 8,902.3 MiB | 8.11 GiB |
+| Minimum sampled system-free estimate | 9% | 10% |
+| Export | 3840×2160 H.264 25 fps; stereo AAC 48 kHz; 376,663,554 bytes | 3840×2160 H.264 25 fps; stereo AAC 48 kHz; 432 MB |
+| Full FFmpeg decode | Passed | Passed |
+
+All memory values are one-second process/system samples, not an operating-system unified-memory high-water mark. The 12-request pass peaked at 9,035.3 MiB runner RSS and 10% sampled free memory; it produced no export. The 13-request completion peaked at 8,902.3 MiB and also reached 9% sampled free memory. Both completed after the model unloaded. Do not treat these values as evidence of comfortable 16 GB headroom.
+
+### Rendered editorial result
+
+This is an editorial failure, not an acceptance pass. It improved on the static Gemma cut in one narrow, visible way: it selected B036, the requested brake-pad/customer-reaction passage, first and included B056's good-mechanic statement. However, B036 starts mid-thought and contains unverified, garbled automatic transcription (“as soon as I ran her”); B042 immediately starts “The whole, so that's the whole reason…”. The last two passages come after the good-mechanic statement, including a long, incoherent B026 passage (“some men would be more saving vehicles”), so the cut does not finish naturally. It ends on that passage rather than the requested conclusion. Captions are burned in and decode, but inherit material ASR errors; no human-verified transcript or caption-accuracy score exists.
+
+The agent searched once for `workshop tools machinery` and received zero results despite the catalog containing sampled `garage` and `machine` labels. The search implementation used exact token overlap (`machinery` did not match `machine`, `workshop` did not match `garage`), so the model never got a candidate to place. The draft therefore has no B-roll, even though some general workshop shots could support broad workshop dialogue. This is a deterministic retrieval defect, separate from the conservative `ProjectBrollGrounding` safety check. The model did not claim it had used cutaways; its final response said none were available.
+
+The compiled project has 20 linked V1/A1 clips, 70 burned-in caption cues, no title card, no overlays, and a 129.80-second timeline. The rendered contact sheet at `build/FramewiseWorkrooAgenticGemma4MatchedContact.png` shows consistent two-person interview coverage but no visual changeaway. The H.264 3840×2160/25 fps video and stereo AAC/48 kHz audio fully decode. The source media and original projects remain unchanged; the `.frameproj`, `.srt`, and benchmark logs/manifests are disposable outputs.
+
+Against the static Gemma run, the agentic run took 75.24 seconds less end-to-end and 67.77 seconds less planning time, but used 13 requests versus 6, selected one-third as many passages, and left the render 15.92 seconds shorter than the 145.72-second InVideo reference. It improved the requested story anchors but failed on sentence/context quality, transcript accuracy, ending discipline, and cutaway retrieval. There is no blinded audience score. This result is not sufficient to promote agentic editing to customers or replace the static planner.
+
+### Next evidence-based step
+
+Keep the edit engine and safety gate unchanged. Fix the measured footage-search mismatch with deterministic concept-family and morphology matching, add a regression for the exact `workshop tools machinery` query, then run a single matched replay to see whether relevant, grounded cutaways become available. Do not broaden the tool set or keep raising budgets without measuring their value. The editing path remains experimental until its rendered result passes narrative, transcript, B-roll, runtime, and export review.
+
+Artifacts: `build/FramewiseWorkrooAgenticGemma4Matched.frameproj`, `.mov`, `.srt`, `Contact.png`, `Metrics.json`, `Run.log`, `Memory1s.jsonl`, and `InputManifest.json`; the input-mismatch preflight and 12-request run are retained with `InputPathError` and `12RequestLimit` filenames. The `.mov` is retained for this review and can be regenerated from the saved disposable project.

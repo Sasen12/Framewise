@@ -151,10 +151,12 @@ struct FramewiseWorkrooAgenticBenchmark {
         var agentEvents: [String] = []
         do {
             let contextTokens = Int(ProcessInfo.processInfo.environment["FRAMEWISE_BENCHMARK_CONTEXT_TOKENS"] ?? "12288") ?? 12_288
+            let maximumRequests = min(16, max(1, Int(ProcessInfo.processInfo.environment["FRAMEWISE_BENCHMARK_MAX_REQUESTS"] ?? "12") ?? 12))
+            print("AGENT LIMITS: \(maximumRequests) model requests · 20 editing-tool calls · context \(contextTokens)")
             let agent = try await provider.generateAgenticProjectPlan(
                 for: request, in: prepared.project, model: model,
                 limits: ProjectEditorialAgentLimits(
-                    maximumRequests: 12, maximumToolCalls: 20, contextTokens: contextTokens,
+                    maximumRequests: maximumRequests, maximumToolCalls: 20, contextTokens: contextTokens,
                     outputTokens: 1_024, unloadModelWhenFinished: true
                 ),
                 progress: { update in

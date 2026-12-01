@@ -6,6 +6,26 @@ The bounded project-editing agent was tested with the same Qwen3.5 4B, brief, ca
 
 The failed run used 9 model requests and 20 tool calls in 46.04 seconds. Eight repeated calls were rejected; six other tool results were rejected (two too-short cuts, one search-budget overrun, and three malformed arguments). Sampled Ollama RSS peaked at 4,804.6 MiB; sampled system free memory bottomed at 29%. It made no valid draft or render, so it has no editorial-quality, B-roll, caption, audio, runtime, or export result. Input, model, timing, and recovery details are in [AGENTIC_EDITING_EXPERIMENT.md](AGENTIC_EDITING_EXPERIMENT.md). This is a failed architecture experiment, not an editorial pass.
 
+## Matched agentic Gemma4 12B comparison — 1 December 2026
+
+The same installed `gemma4:12b-it-qat` was run through the experimental tool loop with the static Gemma4 brief, assets, 81 transcript passages, 33 visual segments, 12,288-token context, deterministic compiler, and renderer. The manifest matched the saved static input exactly after normalizing only generated IDs. All 12 transcript and visual-analysis caches were reused; there were 366 timed cues, zero retranscriptions, and no source frames or paths sent to the model.
+
+The first pass hit the 12-request limit after compiling and inspecting a valid rough cut, so it had no export. Raising only the request cap to 13 let the exact same run finish. It used 13 model requests and 12 tool calls; three tool results were invalid (two cuts too short for the requested runtime and one transcript search after exploration was complete), with no duplicate-call rejections. A third cut attempt selected 10 passages and compiled to 129.80 seconds. Planning took 179.63 seconds; total import-through-export time was 228.30 seconds, including a 47.99-second render.
+
+| Measure | Agentic Gemma4 | Static Gemma4 |
+| --- | ---: | ---: |
+| Model requests / editing tools | 13 / 12 | 6 / not applicable |
+| Planning / full run | 179.63 s / 228.30 s | 247.40 s / 303.54 s |
+| Timeline / dialogue passages | 129.80 s / 10 | 148.92 s / 30 |
+| Cutaways / title / captions | 0 / 0 / 70 | 6 / 1 / 89 |
+| Peak runner RSS / minimum sampled free memory | 8,902.3 MiB / 9% | 8.11 GiB / 10% |
+| Render | 3840×2160 H.264 25 fps, stereo AAC 48 kHz; 376,663,554 bytes | 3840×2160 H.264 25 fps, stereo AAC 48 kHz; 432 MB |
+| Full FFmpeg decode | Passed | Passed |
+
+The agentic edit opens on the requested brake-pad/customer-reaction passage and includes the “good mechanic” line. It still fails editorially: the opening is mid-thought and ASR-garbled, it places two passages after the apparent conclusion, and it ends on an incoherent line about “men” and “women” saving vehicles. Its 70 burned-in captions inherit unverified ASR errors. The model searched for `workshop tools machinery` and got zero candidates because the deterministic search compares exact words: it does not connect “machinery” to “machine” or “workshop” to “garage,” even though those labels exist. Consequently the rendered timeline has no B-roll and no title. This is a retrieval defect before the existing B-roll grounding gate, not evidence that the footage catalog contained no workshop shots.
+
+The H.264/AAC export fully decodes, and the output contact sheet shows a consistent two-person interview shot with no cutaways. This indicates a narrow narrative-anchor improvement over the static Gemma render, not an acceptable documentary. It uses more than twice the model requests, reaches the lower portion of the requested runtime, and remains 15.92 seconds shorter than the 145.72-second InVideo reference. The output is not an audience-quality pass, and the sampled 9% memory low is not comfortable headroom evidence for the 16 GB baseline. See [AGENTIC_EDITING_EXPERIMENT.md](AGENTIC_EDITING_EXPERIMENT.md) for detailed measurements, the failed 12-request attempt, sample limitations, and artifact paths.
+
 ## Qwen3.5 4B phone/computer grounding follow-up — 1 December 2026
 
 This follow-up reran the current Qwen3.5 4B planner after separating specific phone, computer, and tablet grounding concepts. It reused the 12-file cached transcript (366 cues, 81 passages), the same 33 sparse visual candidates, brief, deterministic compiler, validators, and export path. The first outline prompt SHA remained `6c8b83be9b02d72f9210be19757b403bffaf6ec0943b2d299d28b79681fb5b44`. The requested context changed from 9,216 tokens in the earlier 4B run to 12,288 here, so this is not a clean A/B test of the grounding change. No images were sent and no footage was retranscribed.
