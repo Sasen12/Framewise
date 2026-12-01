@@ -121,6 +121,26 @@ struct FramewiseWorkrooAgenticBenchmark {
             try manifestData.write(to: URL(fileURLWithPath: manifestPath), options: .atomic)
         }
         print("MODEL_INPUT_MANIFEST_SHA256: \(manifestHash) · \(request.beats.count) passages · \(request.segments.count) segments · \(request.assets.count) assets")
+        if ProcessInfo.processInfo.environment["FRAMEWISE_CORRECTION_DIAGNOSTIC"] == "1" {
+            var draft = ProjectEditorialAgentDraft(request: request, sourceProject: prepared.project)
+            func call(_ name: String, _ arguments: [String: Any]) throws -> [String: Any] {
+                let data = try JSONSerialization.data(withJSONObject: arguments)
+                return try JSONSerialization.jsonObject(with: Data(draft.execute(name: name, arguments: data).utf8)) as? [String: Any] ?? [:]
+            }
+            guard try call("inspect_project", [:])["ok"] as? Bool == true else { throw NSError(domain: "CorrectionDiagnostic", code: 1) }
+            let original = ["B036", "B042", "B008", "B010", "B015", "B049", "B056"]
+            let cut = try call("make_rough_cut", ["passage_ids": original, "intent": "Preserve the selected story.", "summary": "Review the opening context and conclusion.", "picture_asset_id": "A001"])
+            guard cut["ok"] as? Bool == true, try call("inspect_draft", [:])["ok"] as? Bool == true else { throw NSError(domain: "CorrectionDiagnostic", code: 2) }
+            let change = try call("review_decision", ["action": "extend", "passage_id": "B035", "other_id": "B036"])
+            guard change["ok"] as? Bool == true, !draft.hasInspectedDraft else { throw NSError(domain: "CorrectionDiagnostic", code: 3) }
+            do { _ = try draft.finalizedResult(); throw NSError(domain: "CorrectionDiagnostic", code: 4) } catch is ProjectEditorialPlanError { }
+            guard try call("inspect_draft", [:])["ok"] as? Bool == true else { throw NSError(domain: "CorrectionDiagnostic", code: 5) }
+            let (plan, compiled) = try draft.finalizedResult()
+            guard plan.orderedBeatIDs.prefix(2).elementsEqual([request.beats[34].id, request.beats[35].id]) else { throw NSError(domain: "CorrectionDiagnostic", code: 6) }
+            try EditEngine.validate(compiled)
+            print("CORRECTION REPLAY: B035 → B036 applied, stale finalization rejected, reinspection passed; \(compiled.clips.count) compiled clips; source unchanged")
+            return
+        }
         if ProcessInfo.processInfo.environment["FRAMEWISE_POOL_DIAGNOSTICS"] == "1" {
             let failedSelections = [
                 ["B036", "B042", "B008", "B049", "B046", "B056"],
