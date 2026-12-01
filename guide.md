@@ -1,6 +1,12 @@
 # Development Handoff
 
-Status: PAUSED
+Status: ACTIVE
+
+## Media intelligence investigation — 1 December 2026
+- Current baseline `e2dba33`; prior checkpoint is pushed. User requested a controlled comparison against manually verified transcript and footage descriptions, followed by a focused general-purpose correction; no full benchmark, model download or UI redesign.
+- Investigated `OnDeviceSpeechTranscription.swift`: Apple SpeechAnalyzer uses the time-indexed transcription-with-alternatives preset and confidence metadata, processing serial temporary M4A chunks with model retention while in use; the cached result does not establish word accuracy. Prior Apple/Whisper comparison used an unverified SRT, so disagreement is not measured word error.
+- `ProjectEditorialAgent.swift` footage search restricts results by grounding before embedding ranking, returns at most three per selected passage, and supplies a short description plus labels. Sparse midpoint categories cannot reliably identify activity, shot quality or movement. A prior three-frame Qwen3.5 4B experiment fabricated some visual details and cost 33 calls; richer text is not automatically reliable. One prior manually inspected C0035 frame showed parked cars and workshop equipment without a visible repair, but its visual-detail diagnostic did not compare editorial decisions with verified descriptions.
+- Outstanding: manually verify a bounded audio excerpt and multiple matched positive/negative footage segments; compare planning decisions under identical inputs through the same interface, varying one evidence source at a time. Implement and verify the highest-impact general correction only after the control establishes it; record actual model calls, time, memory and uncertainty. Do not present ASR disagreement or generated labels as human ground truth. No new experiment, code change or model download has yet been completed in this intervention.
 
 ## Matched narrative-ownership benchmark — 1 December 2026
 - The corrected agent preserves the model's selected passage IDs/order and does not add filler for duration. On matched Gemma 12B inputs (12/12 transcript caches, 366 cues, 81 passages, 33 visual windows, same brief, 12,288 context, 14 requests/20 tools), it selected six passages and produced a 65.68s reviewable draft, below the requested 120–180s. Normalized input equivalence differs only by UUID-backed footage-segment IDs and the corrected farewell classification.
