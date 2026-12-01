@@ -1377,6 +1377,10 @@ private struct TimelinePanel: View {
                                             onSelectTitle: store.selectTitle,
                                             onMoveTitle: store.moveTitle,
                                             onResizeTitle: store.resizeTitle,
+                                            onDeleteTitle: { title in
+                                                store.selectTitle(title)
+                                                store.deleteSelectedTitle()
+                                            },
                                             onMoveClip: { clipID, delta, destinationTrackID in
                                                 guard let clip = store.project.clips.first(where: { $0.id == clipID }),
                                                       delta != 0 || destinationTrackID != clip.trackID else { return }
@@ -1614,6 +1618,7 @@ private struct TimelineTrackRow: View {
     let onSelectTitle: (TitleOverlay) -> Void
     let onMoveTitle: (UUID, Int64, UUID?) -> Void
     let onResizeTitle: (UUID, EditorStore.ClipTrimEdge, Int64) -> Void
+    let onDeleteTitle: (TitleOverlay) -> Void
     let onMoveClip: (UUID, Int64, UUID) -> Void
     let onDeleteClip: (TimelineClip) -> Void
     let onDropAsset: (UUID, Int64) -> Void
@@ -1678,8 +1683,10 @@ private struct TimelineTrackRow: View {
                     title: title,
                     selected: title.id == selectedTitleID,
                     pixelsPerFrame: pixelsPerFrame,
+                    playheadFrame: playheadFrame,
                     onSelect: { onSelectTitle(title) },
-                    onResize: { edge, delta in onResizeTitle(title.id, edge, delta) }
+                    onResize: { edge, delta in onResizeTitle(title.id, edge, delta) },
+                    onDelete: { onDeleteTitle(title) }
                 )
                 .offset(x: max(0, Double(title.startFrame) * pixelsPerFrame), y: 5)
             }
@@ -1715,11 +1722,16 @@ private struct TitleBlock: View {
     let title: TitleOverlay
     let selected: Bool
     let pixelsPerFrame: Double
+    let playheadFrame: Int64
     let onSelect: () -> Void
     let onResize: (EditorStore.ClipTrimEdge, Int64) -> Void
+    let onDelete: () -> Void
     @State private var dragGrabOffsetFrames: Int64 = 0
 
     private var width: Double { max(36, Double(title.endFrame - title.startFrame) * pixelsPerFrame) }
+    private var playheadIsInsideTitle: Bool {
+        playheadFrame > title.startFrame && playheadFrame < title.endFrame
+    }
     private func trimGesture(_ edge: EditorStore.ClipTrimEdge) -> some Gesture {
         DragGesture(minimumDistance: 1)
             .onEnded { value in
@@ -1753,11 +1765,20 @@ private struct TitleBlock: View {
             guard case .active(let location) = phase else { return }
             dragGrabOffsetFrames = min(title.endFrame - title.startFrame - 1, max(0, Int64((location.x / pixelsPerFrame).rounded())))
         }
+        .contextMenu {
+            Button("Select Title", action: onSelect)
+            Button("Trim End to Playhead") {
+                onResize(.end, playheadFrame - title.endFrame)
+            }
+            .disabled(!playheadIsInsideTitle)
+            Divider()
+            Button("Remove Title", role: .destructive, action: onDelete)
+        }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Title, \(title.text), starts at frame \(title.startFrame), duration \(title.endFrame - title.startFrame) frames")
-        .accessibilityHint("Select the title. Drag to move it; drag either edge to resize it.")
+        .accessibilityHint("Select the title. Drag to move it; drag either edge to resize it. Right-click for title actions.")
         .accessibilityAddTraits(.isButton)
-        .help("Drag to move. Drag either edge to resize.")
+        .help("Drag to move. Drag either edge to resize. Right-click for title actions.")
     }
 }
 
