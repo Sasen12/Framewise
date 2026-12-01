@@ -175,53 +175,107 @@ struct ProjectEditorialAgentTests {
     }
 
     @Test
-    func runtimeRejectionUnlocksTwoTargetedSearchesWithoutRepeatingShownPassages() throws {
+    func runtimeCandidateExpansionSatisfiesRuntimeWithoutSearchRetries() throws {
         let fixture = makeFixture()
         var project = fixture.project
         let captionTrackID = try #require(project.captionTrack?.id)
         project.captions.append(contentsOf: [
-            Caption(trackID: captionTrackID, startFrame: 150, endFrame: 175, text: "Fourth thought about trust."),
-            Caption(trackID: captionTrackID, startFrame: 200, endFrame: 225, text: "Fifth thought about service.")
+            Caption(trackID: captionTrackID, startFrame: 150, endFrame: 175, text: "Fourth thought about trust is complete."),
+            Caption(trackID: captionTrackID, startFrame: 200, endFrame: 225, text: "Fifth thought about service is complete.")
         ])
         var request = try ProjectEditorialContextBuilder.request(for: "Tell a three second story.", in: project)
         request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 3, maximumSeconds: 3)
         var draft = ProjectEditorialAgentDraft(request: request, sourceProject: project)
 
-        _ = draft.execute(name: "inspect_project", arguments: try json([:]))
-        for topic in ["first thought", "second thought", "third thought"] {
-            _ = draft.execute(name: "search_passages", arguments: try json(["query": topic, "limit": 1]))
-        }
-        #expect(!ProjectEditorialAgentTools.definitions(for: draft).contains {
-            (($0["function"] as? [String: Any])?["name"] as? String) == "search_passages"
-        })
-
-        let tooShort = try object(draft.execute(name: "make_rough_cut", arguments: try json([
+        let inspection = try object(draft.execute(name: "inspect_project", arguments: try json([:])))
+        let candidates = try #require(inspection["runtimeCandidatePool"] as? [[String: Any]])
+        #expect(!candidates.isEmpty)
+        #expect(candidates.compactMap { $0["seconds"] as? Double }.reduce(0, +) >= 3)
+        let made = try object(draft.execute(name: "make_rough_cut", arguments: try json([
             "passage_ids": ["B001"],
             "intent": "Tell a clear short story.",
             "summary": "A complete opening thought introduces the story.",
             "picture_asset_id": "A001"
         ])))
-        #expect(tooShort["ok"] as? Bool == false)
-        #expect((tooShort["error"] as? String)?.contains("requested range starts at") == true)
-        #expect(draft.hasDraft == false)
-        #expect(draft.canSearchPassages == true)
-
-        let recovery = try object(draft.execute(name: "search_passages", arguments: try json(["query": "fourth thought", "limit": 1])))
-        let recoveryResults = try #require(recovery["results"] as? [[String: Any]])
-        #expect(recoveryResults.first?["id"] as? String == "B004")
-        #expect(recovery["revealedPoolSeconds"] as? Double == 4)
-        #expect(recovery["targetMinimumSeconds"] as? Double == 3)
-        #expect(draft.canSearchPassages == true)
-        let made = try object(draft.execute(name: "make_rough_cut", arguments: try json([
-            "passage_ids": ["B001", "B002", "B004"],
-            "intent": "Introduce, develop, and resolve the story.",
-            "summary": "Three complete transcript passages form the short story.",
-            "picture_asset_id": "A001"
-        ])))
         #expect(made["ok"] as? Bool == true)
+        #expect(made["durationSeconds"] as? Double == 3)
+        #expect((made["warnings"] as? [String] ?? []).isEmpty)
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
         #expect(made["durationSeconds"] as? Double == 3)
         #expect(try EditEngine.validate(draft.finalizedResult().1) == ())
+    }
+
+    @Test
+    func insufficientMaterialProducesAnExplicitValidReviewableDraft() throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a coherent five-second story.", in: fixture.project)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 5, maximumSeconds: 5)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+
+        let made = try object(draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B001", "B002", "B003"],
+            "intent": "Keep the opening and conclusion intact.",
+            "summary": "Use the complete available thoughts as a short reviewable draft.",
+            "picture_asset_id": "A001"
+        ])))
+        #expect(made["ok"] as? Bool == true)
+        #expect(made["durationSeconds"] as? Double == 3)
+        #expect((made["warnings"] as? [String] ?? []).contains(where: { $0.contains("reviewable draft") && $0.contains("inspect the duration") }))
+
+        let revised = try object(draft.execute(name: "revise_rough_cut", arguments: try json([
+            "action": "remove", "passage_id": "B002"
+        ])))
+        #expect(revised["ok"] as? Bool == true)
+        #expect((revised["warnings"] as? [String] ?? []).contains(where: { $0.contains("reviewable draft") }))
+        _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        let (plan, compiled) = try draft.finalizedResult()
+        #expect(plan.orderedBeatIDs.first == request.beats[0].id)
+        #expect(plan.orderedBeatIDs.last == request.beats[2].id)
+        #expect(try EditEngine.validate(compiled) == ())
+        #expect(fixture.project.clips.isEmpty)
+
+        do {
+            _ = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: fixture.project)
+            Issue.record("A warning string alone must not bypass the normal requested-duration check.")
+        } catch let error as ProjectEditorialPlanError {
+            #expect(String(describing: error).contains("requests"))
+        }
+    }
+
+    @Test
+    func protectedAnchorsRemainReviewableWhenTheyExceedTheDurationPreference() throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a coherent story.", in: fixture.project)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 1.5, maximumSeconds: 1.5)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        let made = try object(draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B001", "B003"], "intent": "Preserve the chosen boundaries.",
+            "summary": "Both complete boundary thoughts remain in this reviewable draft.", "picture_asset_id": "A001"
+        ])))
+        #expect(made["ok"] as? Bool == true)
+        #expect(made["durationSeconds"] as? Double == 2)
+        #expect((made["warnings"] as? [String] ?? []).contains(where: { $0.contains("reviewable draft") }))
+        _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        let (_, compiled) = try draft.finalizedResult()
+        #expect(try EditEngine.validate(compiled) == ())
+    }
+
+    @Test
+    func overlappingPassagesDoNotDoubleCountTowardRequestedRuntime() throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a coherent story.", in: fixture.project)
+        request.beats[1].startSeconds = request.beats[0].startSeconds + 0.25
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 3, maximumSeconds: 3)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        let made = try object(draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B001", "B002", "B003"], "intent": "Preserve complete non-overlapping thoughts.",
+            "summary": "The runtime selector must not count overlapping source passages twice.", "picture_asset_id": "A001"
+        ])))
+        #expect(made["ok"] as? Bool == true)
+        #expect(made["durationSeconds"] as? Double == 2)
+        #expect((made["warnings"] as? [String] ?? []).contains(where: { $0.contains("reviewable draft") }))
+        let selected = (made["passages"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+        #expect(!selected.contains("B002"))
     }
 
     @Test

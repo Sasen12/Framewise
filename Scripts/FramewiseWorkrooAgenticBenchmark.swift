@@ -121,6 +121,36 @@ struct FramewiseWorkrooAgenticBenchmark {
             try manifestData.write(to: URL(fileURLWithPath: manifestPath), options: .atomic)
         }
         print("MODEL_INPUT_MANIFEST_SHA256: \(manifestHash) · \(request.beats.count) passages · \(request.segments.count) segments · \(request.assets.count) assets")
+        if ProcessInfo.processInfo.environment["FRAMEWISE_POOL_DIAGNOSTICS"] == "1" {
+            let failedSelections = [
+                ["B036", "B042", "B008", "B049", "B046", "B056"],
+                ["B036", "B042", "B005", "B008", "B049", "B046", "B015", "B056"],
+                ["B036", "B042", "B005", "B008", "B049", "B046", "B015", "B056", "B024", "B022"]
+            ]
+            var poolProbe = ProjectEditorialAgentDraft(request: request, sourceProject: prepared.project)
+            let inspect = try JSONSerialization.jsonObject(with: Data(poolProbe.execute(name: "inspect_project", arguments: JSONSerialization.data(withJSONObject: [:])).utf8)) as? [String: Any] ?? [:]
+            let candidatePool = inspect["runtimeCandidatePool"] as? [[String: Any]] ?? []
+            let candidateSeconds = inspect["runtimeCandidatePoolSeconds"] as? Double ?? 0
+            let poolSufficient = inspect["runtimeCandidatePoolSufficient"] as? Bool ?? false
+            print("PREDECISION CANDIDATE POOL: count=\(candidatePool.count) duration=\(candidateSeconds)s minimum=\(request.requestedDuration?.minimumSeconds ?? 0)s sufficient=\(poolSufficient)")
+            guard poolSufficient else { throw NSError(domain: "FramewisePoolDiagnostic", code: 0) }
+            for (index, ids) in failedSelections.enumerated() {
+                var draft = ProjectEditorialAgentDraft(request: request, sourceProject: prepared.project)
+                let args: [String: Any] = ["passage_ids": ids, "intent": "Preserve the requested story order.",
+                    "summary": "Use the model's preferred beats and expand with complete relevant alternatives.",
+                    "picture_asset_id": "A001"]
+                let data = try JSONSerialization.data(withJSONObject: args)
+                let result = try JSONSerialization.jsonObject(with: Data(draft.execute(name: "make_rough_cut", arguments: data).utf8)) as? [String: Any] ?? [:]
+                let selected = (result["passages"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
+                let selectedSeconds = ids.compactMap { token -> Double? in
+                    guard let index = Int(token.dropFirst()), request.beats.indices.contains(index - 1) else { return nil }
+                    return request.beats[index - 1].availableDurationSeconds
+                }.reduce(0, +)
+                print("POOL REPLAY \(index + 1): previous=\(String(format: "%.2f", selectedSeconds))s ok=\(result["ok"] as? Bool ?? false) duration=\(result["durationSeconds"] ?? "nil")s count=\(selected.count) first=\(selected.first ?? "nil") last=\(selected.last ?? "nil") warnings=\(result["warnings"] ?? [])")
+                guard result["ok"] as? Bool == true else { throw NSError(domain: "FramewisePoolDiagnostic", code: index + 1) }
+            }
+            return
+        }
         if ProcessInfo.processInfo.environment["FRAMEWISE_DIAGNOSTICS_ONLY"] == "1" {
             for (index, beat) in request.beats.enumerated() {
                 print(String(format: "BEAT B%03d %.2fs", index + 1, beat.availableDurationSeconds) + " · " + beat.transcript)

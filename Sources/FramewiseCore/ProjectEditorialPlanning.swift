@@ -486,6 +486,76 @@ public struct ProjectEditorialRequest: Hashable, Sendable {
 /// narrative order. The model supplies editorial priority and order; Framewise
 /// owns exact durations and retains all protected opening and closing passages.
 public enum ProjectEditorialRuntimeOptimizer {
+    public struct Selection: Sendable {
+        public var beatIDs: [UUID]
+        public var warning: String?
+    }
+
+    public static func selectBestEffort(
+        orderedBeatIDs: [UUID], requiredBeatIDs: Set<UUID> = [], request: ProjectEditorialRequest
+    ) throws -> Selection {
+        do {
+            return Selection(beatIDs: try select(orderedBeatIDs: orderedBeatIDs, requiredBeatIDs: requiredBeatIDs, request: request), warning: nil)
+        } catch let error as ProjectEditorialPlanError {
+            guard case let .invalidPlan(reason) = error,
+                  reason.contains("maximum available duration") || reason.contains("could not reach")
+                    || reason.contains("protected narrative passages exceed the requested runtime") else { throw error }
+            guard let target = request.requestedDuration else { throw error }
+            let ids = Array(Set(orderedBeatIDs)).filter { id in request.beats.contains(where: { $0.id == id }) }
+            guard !ids.isEmpty else { throw error }
+            let ordered = orderedBeatIDs.filter { ids.contains($0) }
+            let anchors = Set([ordered.first, ordered.last].compactMap { $0 })
+            let anchorDuration = anchors.compactMap { id in request.beats.first(where: { $0.id == id })?.availableDurationSeconds }.reduce(0, +)
+            let chosen: [UUID]
+            if anchorDuration > target.maximumSeconds {
+                // Keep the model's intended opening and ending even when those
+                // two complete thoughts alone exceed a duration preference.
+                chosen = ordered.filter(anchors.contains)
+            } else {
+                chosen = try selectBestBelowMinimum(orderedBeatIDs: ordered, requiredBeatIDs: anchors, maximumSeconds: target.maximumSeconds, request: request)
+            }
+            let duration = chosen.compactMap { id in request.beats.first(where: { $0.id == id })?.availableDurationSeconds }.reduce(0, +)
+            let warning = "Requested runtime was not achievable from the available relevant complete passages. This reviewable draft is \(Int(duration.rounded())) seconds for a \(Int(target.minimumSeconds))–\(Int(target.maximumSeconds))-second request; inspect the duration before approval."
+            return Selection(beatIDs: chosen, warning: warning)
+        }
+    }
+
+    private static func selectBestBelowMinimum(orderedBeatIDs: [UUID], requiredBeatIDs: Set<UUID>, maximumSeconds: Double, request: ProjectEditorialRequest) throws -> [UUID] {
+        let beats = Dictionary(uniqueKeysWithValues: request.beats.map { ($0.id, $0) })
+        guard requiredBeatIDs.isSubset(of: Set(orderedBeatIDs)), requiredBeatIDs.allSatisfy({ beats[$0] != nil }) else {
+            throw ProjectEditorialPlanError.invalidPlan("the reviewable draft has an unavailable narrative anchor")
+        }
+        let rate = request.frameRate.framesPerSecond
+        let maximum = Int((maximumSeconds * rate).rounded(.down))
+        let required = requiredBeatIDs.reduce(0) { $0 + Int((beats[$1]!.availableDurationSeconds * rate).rounded()) }
+        guard required <= maximum else { throw ProjectEditorialPlanError.invalidPlan("protected narrative anchors exceed the requested maximum duration") }
+        var nonOverlapping: [UUID] = []
+        for id in orderedBeatIDs where !requiredBeatIDs.contains(id) {
+            guard let beat = beats[id] else { continue }
+            let conflicts = (Array(requiredBeatIDs) + nonOverlapping).contains { acceptedID in
+                guard let accepted = beats[acceptedID] else { return false }
+                return max(accepted.startSeconds, beat.startSeconds) < min(accepted.endSeconds, beat.endSeconds) - 0.05
+            }
+            if !conflicts { nonOverlapping.append(id) }
+        }
+        let middle = nonOverlapping.compactMap { id -> (UUID, Int)? in
+            guard let beat = beats[id] else { return nil }
+            return (id, Int((beat.availableDurationSeconds * rate).rounded()))
+        }
+        var dp: [[UUID]?] = Array(repeating: nil, count: max(0, maximum - required) + 1)
+        dp[0] = []
+        for (id, frames) in middle where frames > 0 && frames < dp.count {
+            for total in stride(from: dp.count - 1 - frames, through: 0, by: -1) {
+                if let prior = dp[total], dp[total + frames] == nil { dp[total + frames] = prior + [id] }
+            }
+        }
+        guard let bestIndex = dp.indices.last(where: { dp[$0] != nil }), let best = dp[bestIndex] else {
+            return orderedBeatIDs.filter(requiredBeatIDs.contains)
+        }
+        let included = Set(best).union(requiredBeatIDs)
+        return orderedBeatIDs.filter(included.contains)
+    }
+
     public static func select(
         orderedBeatIDs: [UUID],
         requiredBeatIDs: Set<UUID> = [],
@@ -517,8 +587,16 @@ public enum ProjectEditorialRuntimeOptimizer {
         guard remainingMaximum <= Int64(Int.max - 1) else {
             throw ProjectEditorialPlanError.invalidPlan("the requested runtime exceeds the deterministic selector limit")
         }
-        let candidates = orderedBeatIDs.filter { !requiredBeatIDs.contains($0) }
-        let candidateDurations = candidates.compactMap { id -> (UUID, Int)? in
+        var nonOverlappingCandidateIDs: [UUID] = []
+        for id in orderedBeatIDs where !requiredBeatIDs.contains(id) {
+            guard let beat = beatsByID[id] else { continue }
+            let conflicts = (Array(requiredBeatIDs) + nonOverlappingCandidateIDs).contains { acceptedID in
+                guard let accepted = beatsByID[acceptedID] else { return false }
+                return max(accepted.startSeconds, beat.startSeconds) < min(accepted.endSeconds, beat.endSeconds) - 0.05
+            }
+            if !conflicts { nonOverlappingCandidateIDs.append(id) }
+        }
+        let candidateDurations = nonOverlappingCandidateIDs.compactMap { id -> (UUID, Int)? in
             guard let beat = beatsByID[id] else { return nil }
             let frames = frameDuration(for: beat, framesPerSecond: rate)
             guard frames > 0, frames <= remainingMaximum else { return nil }
@@ -1324,6 +1402,38 @@ public enum ProjectEditorialPlanCompiler {
         for request: ProjectEditorialRequest,
         in sourceProject: ProjectDocument
     ) throws -> ProjectDocument {
+        try compile(plan, for: request, in: sourceProject, allowingReviewableDurationMismatch: false)
+    }
+
+    /// Explicitly compiles a technically valid short/long draft for review when
+    /// the requested duration cannot be met without violating passage integrity
+    /// or protected narrative anchors. Ordinary plans cannot use warnings to
+    /// bypass the duration validator.
+    public static func compileReviewableDraft(
+        _ plan: ProjectEditorialPlan,
+        for request: ProjectEditorialRequest,
+        in sourceProject: ProjectDocument,
+        warning: String
+    ) throws -> ProjectDocument {
+        guard warning.hasPrefix("Requested runtime was not achievable"),
+              (plan.planningWarnings ?? []).contains(warning),
+              let target = request.requestedDuration else {
+            throw ProjectEditorialPlanError.invalidPlan("a reviewable duration warning must come from the deterministic runtime selector")
+        }
+        let beats = Dictionary(uniqueKeysWithValues: request.beats.map { ($0.id, $0) })
+        let seconds = plan.orderedBeatIDs.compactMap { beats[$0]?.availableDurationSeconds }.reduce(0, +)
+        guard seconds.isFinite, seconds > 0, !target.contains(seconds) else {
+            throw ProjectEditorialPlanError.invalidPlan("the reviewable duration warning does not match an out-of-range draft")
+        }
+        return try compile(plan, for: request, in: sourceProject, allowingReviewableDurationMismatch: true)
+    }
+
+    private static func compile(
+        _ plan: ProjectEditorialPlan,
+        for request: ProjectEditorialRequest,
+        in sourceProject: ProjectDocument,
+        allowingReviewableDurationMismatch: Bool
+    ) throws -> ProjectDocument {
         guard plan.schemaVersion == 1 else { throw ProjectEditorialPlanError.unsupportedSchema(plan.schemaVersion) }
         guard sourceProject.id == request.projectID,
               try ProjectEditorialContextBuilder.snapshotToken(for: sourceProject) == request.projectSnapshotToken else {
@@ -1344,7 +1454,9 @@ public enum ProjectEditorialPlanCompiler {
         guard plan.orderedBeatIDs.allSatisfy({ beatsByID[$0] != nil }) else {
             throw ProjectEditorialPlanError.invalidPlan("the plan selected a beat outside the supplied transcript")
         }
-        try validateRequestedDuration(beatIDs: plan.orderedBeatIDs, request: request)
+        if !allowingReviewableDurationMismatch {
+            try validateRequestedDuration(beatIDs: plan.orderedBeatIDs, request: request)
+        }
 
         var working = sourceProject
         let existingVideoClips = working.clips.filter { clip in

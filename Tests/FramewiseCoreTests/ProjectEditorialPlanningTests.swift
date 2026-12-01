@@ -820,6 +820,8 @@ struct ProjectEditorialPlanningTests {
             beat.isImportant = false
             beat.isRepeatedStatement = false
             beat.editorialDurationSeconds = index < 10 ? 2 : 5
+            beat.startSeconds = Double(index * 10)
+            beat.endSeconds = beat.startSeconds + beat.availableDurationSeconds
             return beat
         }
 

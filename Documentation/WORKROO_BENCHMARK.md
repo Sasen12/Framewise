@@ -1,5 +1,13 @@
 # Workroo autonomous edit benchmark — 1 December 2026
 
+## Deterministic candidate-sufficiency intervention — 1 December 2026
+
+Before spending another Gemma request, the agent was exercised against each of the three exact failed selections from the A10f568 run. The new `inspect_project` candidate pool contained 17 complete, non-overlapping passages totaling 146.60 seconds before any creative cut decision, above the 120-second minimum. All three previous selections (72.16, 90.84, and 113.00 seconds) compiled through the same runtime optimizer to 150-second drafts, with the requested opening B036 first and conclusion B056 last. No warning, model request, retry, retranscription, project write, or render was needed for this isolated check.
+
+The diagnostic reused the same brief, 12 source assets, 366 transcript cues, 81 passages, and 33 visual segments. All 12 transcript caches hit; visual analysis was cached. After normalizing generated footage UUIDs, the input manifest was exactly equal to `FramewiseA10f568InputManifest.json`. Probe log and manifest: `build/FramewiseRuntimePoolWorkrooDiagnostic.log` and `build/FramewiseRuntimePoolDiagnosticInputManifest.json`.
+
+Focused arm64 tests passed 91 tests across the agent and planning suites; the complete arm64 suite then passed 160 tests across six suites (`build/FramewiseDeterministicPoolFocused.log`, `build/FramewiseRuntimePoolFullRegression.log`). These results verify duration sufficiency and project-level technical integrity, not editorial quality; the matched Gemma render below still needs to run and be inspected.
+
 ## A10f568 matched agent replay — 1 December 2026
 
 The full arm64 regression suite passed 157 tests across six suites and built `Framewise.app` and `FramewiseCore.framework` (`build/FramewiseA10f568FullRegression.log`). The benchmark harness was recompiled against that build. A fresh preflight reused all 12 transcript caches (366 cues); after normalizing generated segment IDs, its manifest exactly matched `FramewiseWorkrooBrollRelevanceInputManifest.json`: same brief, 81 passages, 33 visual windows, 12 assets, and target.
