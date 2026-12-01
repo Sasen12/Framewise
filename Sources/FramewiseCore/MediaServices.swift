@@ -429,7 +429,8 @@ public enum VideoExporter {
                 fontSize: fontSize,
                 foreground: captionStyle.foreground,
                 bounds: captionFrame.size,
-                renderWidth: renderSize.width
+                renderWidth: renderSize.width,
+                textShadow: true
             ) {
                 let textLayer = CALayer()
                 textLayer.frame = captionLayer.bounds
@@ -505,7 +506,8 @@ public enum VideoExporter {
         foreground: RGBAColor,
         backplate: RGBAColor? = nil,
         bounds: CGSize,
-        renderWidth: CGFloat
+        renderWidth: CGFloat,
+        textShadow: Bool = false
     ) -> CGImage? {
         let rasterScale = min(1, 1920 / max(renderWidth, 1))
         let width = max(1, Int((bounds.width * rasterScale).rounded()))
@@ -540,13 +542,19 @@ public enum VideoExporter {
         let paragraph = NSMutableParagraphStyle()
         paragraph.alignment = .center
         paragraph.lineBreakMode = .byWordWrapping
+        let shadow = NSShadow()
+        shadow.shadowColor = NSColor.black.withAlphaComponent(0.88)
+        shadow.shadowBlurRadius = max(1, scaledFontSize * 0.14)
+        shadow.shadowOffset = CGSize(width: 0, height: -max(1, scaledFontSize * 0.04))
+        var attributes: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: NSColor(cgColor: foreground.cgColor) ?? NSColor.white,
+            .paragraphStyle: paragraph
+        ]
+        if textShadow { attributes[.shadow] = shadow }
         NSAttributedString(
             string: text,
-            attributes: [
-                .font: font,
-                .foregroundColor: NSColor(cgColor: foreground.cgColor) ?? NSColor.white,
-                .paragraphStyle: paragraph
-            ]
+            attributes: attributes
         ).draw(in: CGRect(x: 0, y: 0, width: width, height: height))
         context.flushGraphics()
         NSGraphicsContext.restoreGraphicsState()
@@ -569,7 +577,7 @@ public enum VideoExporter {
             guard let image = makeCaptionImage(
                 caption.text, fontName: captionStyle.fontName, fontSize: fontSize,
                 foreground: captionStyle.foreground, backplate: captionStyle.background,
-                bounds: frame.size, renderWidth: renderSize.width
+                bounds: frame.size, renderWidth: renderSize.width, textShadow: true
             ) else { continue }
             overlays.append(FramewiseOverlay(startFrame: caption.startFrame, endFrame: caption.endFrame, frame: frame, image: image))
         }

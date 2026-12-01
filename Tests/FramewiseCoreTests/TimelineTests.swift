@@ -170,6 +170,45 @@ struct TimelineTests {
     }
 
     @Test
+    func versionOneProjectMigratesLegacyBlackCaptionBackplateToPlainText() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "Legacy.frameproj")
+        var project = ProjectDocument(name: "Legacy captions")
+        project.schemaVersion = 1
+        project.captionStyle = CaptionStyle(
+            background: RGBAColor(red: 0, green: 0, blue: 0, alpha: 0.72)
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(project).write(to: file)
+
+        let loaded = try ProjectRepository.load(from: file)
+
+        #expect(loaded.schemaVersion == ProjectDocument.currentSchemaVersion)
+        #expect(loaded.captionStyle?.background == CaptionStyle().background)
+    }
+
+    @Test
+    func versionOneProjectKeepsCustomCaptionBackplateColors() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "Custom.frameproj")
+        var project = ProjectDocument(name: "Custom captions")
+        project.schemaVersion = 1
+        let customBackplate = RGBAColor(red: 0.14, green: 0.18, blue: 0.24, alpha: 0.72)
+        project.captionStyle = CaptionStyle(background: customBackplate)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(project).write(to: file)
+
+        let loaded = try ProjectRepository.load(from: file)
+
+        #expect(loaded.schemaVersion == ProjectDocument.currentSchemaVersion)
+        #expect(loaded.captionStyle?.background == customBackplate)
+    }
+
+    @Test
     func olderProjectWithoutTitleCollectionStillDecodes() throws {
         let data = try JSONEncoder().encode(ProjectDocument(name: "Older project"))
         var object = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])

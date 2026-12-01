@@ -9,8 +9,13 @@ public enum ProjectRepository {
         let data = try Data(contentsOf: url)
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
-        let project = try decoder.decode(ProjectDocument.self, from: data)
-        guard project.schemaVersion == ProjectDocument.currentSchemaVersion else {
+        var project = try decoder.decode(ProjectDocument.self, from: data)
+        switch project.schemaVersion {
+        case 1:
+            migrateVersionOne(&project)
+        case ProjectDocument.currentSchemaVersion:
+            break
+        default:
             throw ProjectRepositoryError.unsupportedSchema(project.schemaVersion)
         }
         try EditEngine.validate(project)
@@ -27,5 +32,18 @@ public enum ProjectRepository {
         let data = try encoder.encode(updated)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+    }
+
+    private static func migrateVersionOne(_ project: inout ProjectDocument) {
+        if var style = project.captionStyle,
+           style.background.red == 0,
+           style.background.green == 0,
+           style.background.blue == 0,
+           // Version 1 used this full-frame black plate as its default caption style.
+           abs(style.background.alpha - 0.72) < 0.001 {
+            style.background = CaptionStyle().background
+            project.captionStyle = style
+        }
+        project.schemaVersion = ProjectDocument.currentSchemaVersion
     }
 }

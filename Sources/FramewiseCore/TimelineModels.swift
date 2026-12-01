@@ -359,7 +359,7 @@ public struct CaptionStyle: Codable, Hashable, Sendable {
 }
 
 public struct ProjectDocument: Codable, Identifiable, Sendable {
-    public static let currentSchemaVersion = 1
+    public static let currentSchemaVersion = 2
 
     public var schemaVersion: Int
     public var id: UUID

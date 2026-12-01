@@ -1102,6 +1102,7 @@ private struct MonitorPanel: View {
                             .multilineTextAlignment(.center)
                             .lineLimit(3)
                             .foregroundStyle(previewColor(captionStyle.foreground))
+                            .shadow(color: .black.opacity(0.88), radius: fontSize * 0.14, x: 0, y: 1)
                             .padding(.horizontal, 6)
                             .frame(width: videoWidth - horizontalMargin * 2, height: captionHeight)
                             .background(previewColor(captionStyle.background), in: RoundedRectangle(cornerRadius: fontSize * 0.18))
