@@ -1861,6 +1861,7 @@ private struct TitleBlock: View {
         .accessibilityLabel("Title, \(title.text), starts at frame \(title.startFrame), duration \(title.endFrame - title.startFrame) frames")
         .accessibilityHint("Select the title. Drag to move it; drag either edge to resize it. Right-click for title actions.")
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default) { onSelect() }
         .help("Drag to move. Drag either edge to resize. Right-click for title actions.")
     }
 }
@@ -1996,6 +1997,7 @@ private struct ClipBlock: View {
             ? "Click inside the clip to split it at that frame."
             : (editingTool == .trim ? "Drag the left or right half to trim that edge." : "Select the clip. Drag to move it; drag either edge to trim it. Right-click for edit actions."))
         .accessibilityAddTraits(.isButton)
+        .accessibilityAction(.default) { onSelect() }
         .help(editingTool == .blade ? "Click to split at this frame." : (editingTool == .trim ? "Drag left or right to trim." : "Drag to move. Drag either edge to trim. Right-click for edit actions."))
     }
 }
