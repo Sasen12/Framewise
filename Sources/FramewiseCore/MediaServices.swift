@@ -10,6 +10,7 @@ public enum MediaServiceError: Error, LocalizedError {
     case noAudioTrack(String)
     case noPlayableTrack(String)
     case missingMedia(String)
+    case unreadableMedia(String)
     case emptyTimeline
     case overlappingSegments
     case rangeExceedsMedia(String)
@@ -21,6 +22,7 @@ public enum MediaServiceError: Error, LocalizedError {
         case .noAudioTrack(let name): "No readable audio track was found in \(name)."
         case .noPlayableTrack(let name): "No readable video or audio track was found in \(name)."
         case .missingMedia(let path): "The source media could not be found at \(path). Relink the file and try again."
+        case .unreadableMedia(let name): "Framewise couldn't read \(name). Check that the file or drive is available, then relink it from the Media Pool."
         case .emptyTimeline: "Add a video clip to the timeline before exporting."
         case .overlappingSegments: "Video clips on the same track overlap. Move one clip to another video track or trim it to remove the overlap."
         case .rangeExceedsMedia(let name): "The selected clip range exceeds the duration of \(name)."
@@ -114,17 +116,30 @@ public enum VideoExporter {
             }
 
             let source = AVURLAsset(url: media.url)
-            let sourceTracks = try await source.load(.tracks)
+            let sourceTracks: [AVAssetTrack]
+            let preferredTransform: CGAffineTransform
+            let naturalSize: CGSize
+            let sourceDuration: CMTime
+            do {
+                sourceTracks = try await source.load(.tracks)
+                guard let sourceVideo = sourceTracks.first(where: { $0.mediaType == .video }) else {
+                    throw MediaServiceError.noVideoTrack(media.name)
+                }
+                preferredTransform = try await sourceVideo.load(.preferredTransform)
+                naturalSize = try await sourceVideo.load(.naturalSize)
+                sourceDuration = try await source.load(.duration)
+            } catch let error as MediaServiceError {
+                throw error
+            } catch {
+                throw MediaServiceError.unreadableMedia(media.name)
+            }
             guard let sourceVideo = sourceTracks.first(where: { $0.mediaType == .video }) else {
                 throw MediaServiceError.noVideoTrack(media.name)
             }
-            let preferredTransform = try await sourceVideo.load(.preferredTransform)
-            let naturalSize = try await sourceVideo.load(.naturalSize)
             let timelineStart = project.frameRate.time(forFrame: clip.timelineStartFrame).cmTime
             let sourceStart = clip.sourceIn.cmTime
             let duration = project.frameRate.time(forFrame: clip.durationFrames).cmTime
             let range = CMTimeRange(start: sourceStart, duration: duration)
-            let sourceDuration = try await source.load(.duration)
             guard CMTimeCompare(CMTimeRangeGetEnd(range), sourceDuration) <= 0 else {
                 throw MediaServiceError.rangeExceedsMedia(media.name)
             }
@@ -132,7 +147,11 @@ public enum VideoExporter {
                 withMediaType: .video,
                 preferredTrackID: kCMPersistentTrackID_Invalid
             ) else { throw MediaServiceError.exportUnavailable }
-            try destination.insertTimeRange(range, of: sourceVideo, at: timelineStart)
+            do {
+                try destination.insertTimeRange(range, of: sourceVideo, at: timelineStart)
+            } catch {
+                throw MediaServiceError.unreadableMedia(media.name)
+            }
             videoLayers.append(VideoLayer(
                 clip: clip,
                 trackOrder: project.tracks.firstIndex(where: { $0.id == clip.trackID }) ?? 0,

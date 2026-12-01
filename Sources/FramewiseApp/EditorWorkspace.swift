@@ -717,6 +717,7 @@ private struct MediaBrowser: View {
     @State private var search = ""
     @State private var layout = BrowserLayout.grid
     @State private var mediaFilter = MediaFilter.all
+    @State private var thumbnails = TimelineThumbnailRepository.shared
 
     private var filteredAssets: [MediaAsset] {
         store.project.mediaAssets.filter { asset in
@@ -823,21 +824,29 @@ private struct MediaBrowser: View {
                 .scrollContentBackground(.hidden)
             }
 
-            if let asset = store.selectedAsset, !FileManager.default.fileExists(atPath: asset.path) {
-                Button { relinkMedia(asset) } label: {
-                    Label("Relink Missing Media", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+            HStack(spacing: 7) {
+                if let asset = store.selectedAsset {
+                    Button { relinkMedia(asset) } label: {
+                        Label(
+                            FileManager.default.fileExists(atPath: asset.path) ? "Replace Source" : "Relink Source",
+                            systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
+                        )
+                        .frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.small)
+                    .help("Choose a readable source file while keeping this media item’s timeline edits")
+                    .disabled(store.isBusy)
+                }
+                Button { store.addSelectedMediaToTimeline() } label: {
+                    Label("Insert", systemImage: "plus.square.on.square")
                         .frame(maxWidth: .infinity)
                 }
-                .buttonStyle(.bordered)
-                .disabled(store.isBusy)
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .help("Add the selected source to a compatible timeline track")
+                .disabled(store.selectedAsset == nil || (store.selectedAsset.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false))
             }
-            Button { store.addSelectedMediaToTimeline() } label: {
-                Label("Insert into Timeline", systemImage: "plus.square.on.square")
-                    .frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .controlSize(.small)
-            .disabled(store.selectedAsset == nil || (store.selectedAsset.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false))
             .padding(9)
             .background(.bar)
         }
@@ -855,9 +864,10 @@ private struct MediaBrowser: View {
         }
         .buttonStyle(.plain)
         .draggable("asset:\(asset.id.uuidString)")
+        .contextMenu { mediaContextMenu(for: asset) }
         .accessibilityLabel("\(asset.name), \(formatTime(asset.duration.seconds))")
         .accessibilityValue(asset.id == store.selectedAssetID ? "Selected" : "")
-        .accessibilityHint("Select this clip. Drag it to a compatible timeline track to add it.")
+        .accessibilityHint("Select this clip. Drag it to a compatible timeline track to add it. Right-click for relink and insert actions.")
     }
 
     private func assetRow(_ asset: MediaAsset) -> some View {
@@ -881,8 +891,32 @@ private struct MediaBrowser: View {
         }
         .buttonStyle(.plain)
         .draggable("asset:\(asset.id.uuidString)")
+        .contextMenu { mediaContextMenu(for: asset) }
         .accessibilityLabel("\(asset.name), \(formatTime(asset.duration.seconds))")
-        .accessibilityHint("Select this clip. Drag it to the timeline to add it.")
+        .accessibilityHint("Select this clip. Drag it to the timeline to add it. Right-click for relink and insert actions.")
+    }
+
+    @ViewBuilder
+    private func mediaContextMenu(for asset: MediaAsset) -> some View {
+        let isMissing = !FileManager.default.fileExists(atPath: asset.path)
+        let sampleTime = max(0, min(asset.duration.seconds - 0.04, asset.duration.seconds * 0.45))
+        Button(
+            isMissing ? "Relink Missing Media…" : "Replace or Relink Media…",
+            systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
+        ) {
+            relinkMedia(asset)
+        }
+        if asset.width > 0, thumbnails.thumbnailFailed(for: asset.path, at: sampleTime) {
+            Button("Retry Thumbnail", systemImage: "arrow.clockwise") {
+                Task { await thumbnails.retry(path: asset.path, at: sampleTime) }
+            }
+        }
+        Divider()
+        Button("Insert into Timeline", systemImage: "plus.square.on.square") {
+            store.selectAsset(asset)
+            store.addSelectedMediaToTimeline()
+        }
+        .disabled(store.isBusy || isMissing)
     }
 
     private func importMedia() {
@@ -965,10 +999,17 @@ private struct MediaThumbnailCard: View {
                         .aspectRatio(16 / 9, contentMode: .fit)
                         .clipped()
                 } else {
-                    Image(systemName: isMissing ? "exclamationmark.triangle.fill" : (asset.width > 0 ? "film" : "waveform"))
-                        .font(.system(size: 21, weight: .light))
-                        .foregroundStyle(isMissing ? .orange : .white.opacity(0.65))
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(spacing: 5) {
+                        Image(systemName: isMissing ? "exclamationmark.triangle.fill" : (asset.width > 0 ? (thumbnails.thumbnailFailed(for: asset.path, at: sampleTime) ? "film.slash" : "film") : "waveform"))
+                            .font(.system(size: 21, weight: .light))
+                        if asset.width > 0, !isMissing, thumbnails.thumbnailFailed(for: asset.path, at: sampleTime) {
+                            Text("NO PREVIEW")
+                                .font(.system(size: 8, weight: .semibold))
+                                .tracking(0.45)
+                        }
+                    }
+                    .foregroundStyle(isMissing ? .orange : .white.opacity(0.72))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
                 HStack(spacing: 4) {
                     Image(systemName: asset.width > 0 ? "film" : "waveform")

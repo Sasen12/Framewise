@@ -13,6 +13,7 @@ final class TimelineThumbnailRepository {
 
     @ObservationIgnored private let imageCache = NSCache<NSString, NSImage>()
     @ObservationIgnored private var pendingKeys = Set<String>()
+    @ObservationIgnored private var failedThumbnailKeys = Set<String>()
 
     private init() {
         imageCache.totalCostLimit = 64 * 1_024 * 1_024
@@ -23,11 +24,22 @@ final class TimelineThumbnailRepository {
         imageCache.object(forKey: cacheKey(path: path, seconds: seconds) as NSString)
     }
 
+    func thumbnailFailed(for path: String, at seconds: Double) -> Bool {
+        failedThumbnailKeys.contains(cacheKey(path: path, seconds: seconds))
+    }
+
+    func retry(path: String, at seconds: Double) async {
+        failedThumbnailKeys.remove(cacheKey(path: path, seconds: seconds))
+        revision &+= 1
+        await load(path: path, at: [seconds])
+    }
+
     func load(path: String, at times: [Double]) async {
         guard FileManager.default.fileExists(atPath: path), !times.isEmpty else { return }
         let requests = times.compactMap { seconds -> TimelineThumbnailRequest? in
             let key = cacheKey(path: path, seconds: seconds)
             guard imageCache.object(forKey: key as NSString) == nil,
+                  !failedThumbnailKeys.contains(key),
                   pendingKeys.insert(key).inserted else { return nil }
             return TimelineThumbnailRequest(key: key, seconds: seconds)
         }
@@ -41,26 +53,32 @@ final class TimelineThumbnailRepository {
             generator.maximumSize = CGSize(width: 160, height: 90)
 
             var frames: [TimelineThumbnailFrame] = []
+            var failedKeys: [String] = []
             for request in requests {
                 guard !Task.isCancelled else { break }
                 let time = CMTime(value: Int64((request.seconds * 600).rounded()), timescale: 600)
-                guard let result = try? await generator.image(at: time) else { continue }
-                frames.append(TimelineThumbnailFrame(key: request.key, image: result.image))
+                do {
+                    let result = try await generator.image(at: time)
+                    frames.append(TimelineThumbnailFrame(key: request.key, image: result.image))
+                } catch {
+                    failedKeys.append(request.key)
+                }
             }
-            return frames
+            return TimelineThumbnailLoadResult(frames: frames, failedKeys: failedKeys)
         }
-        let frames = await withTaskCancellationHandler {
+        let result = await withTaskCancellationHandler {
             await worker.value
         } onCancel: {
             worker.cancel()
         }
 
-        for frame in frames {
+        for frame in result.frames {
             let image = NSImage(cgImage: frame.image, size: NSSize(width: frame.image.width, height: frame.image.height))
             let cost = frame.image.width * frame.image.height * 4
             imageCache.setObject(image, forKey: frame.key as NSString, cost: cost)
         }
-        if !frames.isEmpty { revision &+= 1 }
+        result.failedKeys.forEach { failedThumbnailKeys.insert($0) }
+        if !result.frames.isEmpty || !result.failedKeys.isEmpty { revision &+= 1 }
     }
 
     private func cacheKey(path: String, seconds: Double) -> String {
@@ -76,6 +94,11 @@ private struct TimelineThumbnailRequest: Sendable {
 private struct TimelineThumbnailFrame: @unchecked Sendable {
     let key: String
     let image: CGImage
+}
+
+private struct TimelineThumbnailLoadResult: @unchecked Sendable {
+    let frames: [TimelineThumbnailFrame]
+    let failedKeys: [String]
 }
 
 @MainActor
