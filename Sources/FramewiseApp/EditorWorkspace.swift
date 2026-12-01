@@ -268,6 +268,17 @@ struct EditorWorkspace: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .help(activeViewerStatusDetail)
+
+                if activeViewerNeedsRetry {
+                    Button(action: retryActivePreview) {
+                        Label("Retry", systemImage: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .controlSize(.small)
+                    .help("Retry this preview without changing the timeline")
+                    .accessibilityHint("Try loading the selected footage again")
+                }
 
                 Spacer(minLength: 8)
 
@@ -309,12 +320,51 @@ struct EditorWorkspace: View {
     private var activeViewerStatus: String {
         switch viewerLayout {
         case .source:
-            store.sourcePreviewStatus
+            concisePreviewStatus(store.sourcePreviewStatus)
         case .program:
-            store.programPreviewStatus
+            concisePreviewStatus(store.programPreviewStatus)
         case .compare:
-            "Source \(store.sourcePreviewStatus) · Program \(store.programPreviewStatus)"
+            "Source \(concisePreviewStatus(store.sourcePreviewStatus)) · Program \(concisePreviewStatus(store.programPreviewStatus))"
         }
+    }
+
+    private var activeViewerStatusDetail: String {
+        switch viewerLayout {
+        case .source: store.sourcePreviewStatus
+        case .program: store.programPreviewStatus
+        case .compare: "Source: \(store.sourcePreviewStatus) · Program: \(store.programPreviewStatus)"
+        }
+    }
+
+    private var activeViewerNeedsRetry: Bool {
+        switch viewerLayout {
+        case .source: previewCanRetry(store.sourcePreviewStatus)
+        case .program: previewCanRetry(store.programPreviewStatus)
+        case .compare:
+            previewCanRetry(store.sourcePreviewStatus) || previewCanRetry(store.programPreviewStatus)
+        }
+    }
+
+    private func retryActivePreview() {
+        switch viewerLayout {
+        case .source:
+            store.retrySourcePreview()
+        case .program:
+            store.retryProgramPreview()
+        case .compare:
+            if previewCanRetry(store.sourcePreviewStatus) { store.retrySourcePreview() }
+            if previewCanRetry(store.programPreviewStatus) { store.retryProgramPreview() }
+        }
+    }
+
+    private func concisePreviewStatus(_ status: String) -> String {
+        if status.hasPrefix("Unavailable:") { return "Preview unavailable" }
+        if status == "Media is missing" { return "Media missing · Relink in Media Pool" }
+        return status
+    }
+
+    private func previewCanRetry(_ status: String) -> Bool {
+        status == "Taking longer than expected" || status.hasPrefix("Unavailable:")
     }
 
     private var viewerTransport: some View {

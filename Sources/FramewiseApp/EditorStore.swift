@@ -114,6 +114,7 @@ final class EditorStore {
     @ObservationIgnored private var undoHistory: [ProjectDocument] = []
     @ObservationIgnored private var redoHistory: [ProjectDocument] = []
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var sourceLoadingTask: Task<Void, Never>?
     @ObservationIgnored private var sourceItemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var programItemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var sourceItemToken: UUID?
@@ -438,6 +439,17 @@ final class EditorStore {
         selectedCaptionID = nil
         selectedTimelineMarkerID = nil
         loadSource(asset)
+    }
+
+    func retrySourcePreview() {
+        guard let selectedAsset else { return }
+        let time = RationalTime(value: Int64((sourcePlayheadSeconds * 600).rounded()), timescale: 600)
+        loadSource(selectedAsset, at: time)
+    }
+
+    func retryProgramPreview() {
+        guard !project.clips.isEmpty else { return }
+        rebuildProgramPreview()
     }
 
     func selectClip(_ clip: TimelineClip) {
@@ -2226,6 +2238,8 @@ final class EditorStore {
     }
 
     private func loadSource(_ media: MediaAsset, at time: RationalTime = .zero) {
+        sourceLoadingTask?.cancel()
+        sourceLoadingTask = nil
         sourcePlayheadSeconds = max(0, time.seconds)
         guard FileManager.default.fileExists(atPath: media.path) else {
             sourcePlayer.replaceCurrentItem(with: nil)
@@ -2251,15 +2265,29 @@ final class EditorStore {
                 guard let self, self.sourceItemToken == token else { return }
                 switch itemStatus {
                 case AVPlayerItem.Status.readyToPlay.rawValue:
+                    self.sourceLoadingTask?.cancel()
+                    self.sourceLoadingTask = nil
                     self.sourcePreviewStatus = "Ready"
+                    if self.status == "Preview is taking longer than expected" { self.status = "Ready" }
                     self.sourcePlayheadSeconds = time.seconds
                     self.sourcePlayer.seek(to: time.cmTime, toleranceBefore: .zero, toleranceAfter: .zero)
                 case AVPlayerItem.Status.failed.rawValue:
+                    self.sourceLoadingTask?.cancel()
+                    self.sourceLoadingTask = nil
                     self.sourcePreviewStatus = "Unavailable: \(errorDescription ?? "Playback failed")"
                 default:
                     self.sourcePreviewStatus = "Preparing"
                 }
             }
+        }
+        sourceLoadingTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 8_000_000_000)
+            guard let self,
+                  self.sourceItemToken == token,
+                  self.sourcePreviewStatus == "Preparing",
+                  self.sourcePlayer.currentItem?.status == .unknown else { return }
+            self.sourcePreviewStatus = "Taking longer than expected"
+            self.status = "Preview is taking longer than expected"
         }
     }
 
