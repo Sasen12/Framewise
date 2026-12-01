@@ -327,27 +327,40 @@ struct InspectorPanel: View {
            store.project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video {
             let color = clip.colorAdjustment ?? ColorAdjustment()
             section("Color") {
-                HStack {
-                    Button("Exposure −") { store.adjustSelectedExposure(by: -0.25) }
-                    Text(String(format: "%+.2f EV", color.exposureEV))
-                        .font(.system(size: 10, design: .monospaced))
-                    Button("+") { store.adjustSelectedExposure(by: 0.25) }
-                }
-                HStack {
-                    Button("Contrast −") { store.adjustSelectedContrast(by: -0.1) }
-                    Text(String(format: "%.1f", color.contrast))
-                        .font(.system(size: 10, design: .monospaced))
-                    Button("+") { store.adjustSelectedContrast(by: 0.1) }
-                }
-                HStack {
-                    Button("Saturation −") { store.adjustSelectedSaturation(by: -0.1) }
-                    Text(String(format: "%.1f", color.saturation))
-                        .font(.system(size: 10, design: .monospaced))
-                    Button("+") { store.adjustSelectedSaturation(by: 0.1) }
-                }
+                ColorAdjustmentSlider(
+                    title: "Exposure",
+                    value: $store.selectedExposure,
+                    range: -2...2,
+                    valueLabel: String(format: "%+.2f EV", color.exposureEV),
+                    onEditingChanged: { isEditing in
+                        if isEditing { store.beginSelectedColorAdjustmentEditing() }
+                        else { store.endSelectedColorAdjustmentEditing() }
+                    }
+                )
+                ColorAdjustmentSlider(
+                    title: "Contrast",
+                    value: $store.selectedContrast,
+                    range: 0.5...1.5,
+                    valueLabel: String(format: "%.2f", color.contrast),
+                    onEditingChanged: { isEditing in
+                        if isEditing { store.beginSelectedColorAdjustmentEditing() }
+                        else { store.endSelectedColorAdjustmentEditing() }
+                    }
+                )
+                ColorAdjustmentSlider(
+                    title: "Saturation",
+                    value: $store.selectedSaturation,
+                    range: 0...2,
+                    valueLabel: String(format: "%.2f", color.saturation),
+                    onEditingChanged: { isEditing in
+                        if isEditing { store.beginSelectedColorAdjustmentEditing() }
+                        else { store.endSelectedColorAdjustmentEditing() }
+                    }
+                )
                 Button("Reset Color") { store.resetSelectedColorAdjustment() }
                     .disabled(clip.colorAdjustment == nil)
             }
+            .onDisappear { store.endSelectedColorAdjustmentEditing() }
         } else {
             ContentUnavailableView("Select a Video Clip", systemImage: "slider.horizontal.3", description: Text("Exposure, contrast, and saturation controls appear here for the selected video clip."))
                 .font(.callout)

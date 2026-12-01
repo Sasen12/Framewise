@@ -114,6 +114,9 @@ final class EditorStore {
     @ObservationIgnored private var undoHistory: [ProjectDocument] = []
     @ObservationIgnored private var redoHistory: [ProjectDocument] = []
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var colorAdjustmentPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var colorAdjustmentUndoSnapshot: ProjectDocument?
+    @ObservationIgnored private var colorAdjustmentClipID: UUID?
     @ObservationIgnored private var sourceLoadingTask: Task<Void, Never>?
     @ObservationIgnored private var sourceItemStatusObservation: NSKeyValueObservation?
     @ObservationIgnored private var programItemStatusObservation: NSKeyValueObservation?
@@ -139,6 +142,18 @@ final class EditorStore {
     var selectedClip: TimelineClip? { project.clips.first(where: { $0.id == selectedClipID }) }
     var selectedTitle: TitleOverlay? { project.titles?.first(where: { $0.id == selectedTitleID }) }
     var selectedCaption: Caption? { project.captions.first(where: { $0.id == selectedCaptionID }) }
+    var selectedExposure: Double {
+        get { selectedClip?.colorAdjustment?.exposureEV ?? 0 }
+        set { setSelectedExposure(newValue) }
+    }
+    var selectedContrast: Double {
+        get { selectedClip?.colorAdjustment?.contrast ?? 1 }
+        set { setSelectedContrast(newValue) }
+    }
+    var selectedSaturation: Double {
+        get { selectedClip?.colorAdjustment?.saturation ?? 1 }
+        set { setSelectedSaturation(newValue) }
+    }
     var selectedTimelineMarker: TimelineMarker? { project.markers?.first(where: { $0.id == selectedTimelineMarkerID }) }
     var canRippleCutSelectedCaption: Bool {
         guard let caption = selectedCaption else { return false }
@@ -817,20 +832,52 @@ final class EditorStore {
         rebuildProgramPreview()
     }
 
-    func adjustSelectedExposure(by delta: Double) {
-        editSelectedColorAdjustment { $0.exposureEV = min(2, max(-2, $0.exposureEV + delta)) }
+    func beginSelectedColorAdjustmentEditing() {
+        guard let clip = selectedClip,
+              project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video,
+              colorAdjustmentUndoSnapshot == nil else { return }
+        cancelSilenceDetection(clearSuggestions: true)
+        invalidateFillerWordSuggestions()
+        colorAdjustmentUndoSnapshot = project
+        colorAdjustmentClipID = clip.id
     }
 
-    func adjustSelectedContrast(by delta: Double) {
-        editSelectedColorAdjustment { $0.contrast = min(1.5, max(0.5, $0.contrast + delta)) }
+    func setSelectedExposure(_ value: Double) {
+        editSelectedColorAdjustment { $0.exposureEV = min(2, max(-2, value)) }
     }
 
-    func adjustSelectedSaturation(by delta: Double) {
-        editSelectedColorAdjustment { $0.saturation = min(2, max(0, $0.saturation + delta)) }
+    func setSelectedContrast(_ value: Double) {
+        editSelectedColorAdjustment { $0.contrast = min(1.5, max(0.5, value)) }
+    }
+
+    func setSelectedSaturation(_ value: Double) {
+        editSelectedColorAdjustment { $0.saturation = min(2, max(0, value)) }
+    }
+
+    func endSelectedColorAdjustmentEditing() {
+        guard let snapshot = colorAdjustmentUndoSnapshot,
+              let clipID = colorAdjustmentClipID else { return }
+        colorAdjustmentUndoSnapshot = nil
+        colorAdjustmentClipID = nil
+        colorAdjustmentPreviewTask?.cancel()
+        colorAdjustmentPreviewTask = nil
+
+        let previous = snapshot.clips.first(where: { $0.id == clipID })?.colorAdjustment
+        let current = project.clips.first(where: { $0.id == clipID })?.colorAdjustment
+        guard previous != current else { return }
+        undoHistory.append(snapshot)
+        if undoHistory.count > 100 { undoHistory.removeFirst() }
+        redoHistory.removeAll()
+        project.modifiedAt = Date()
+        hasUnsavedChanges = true
+        scheduleRecoveryCheckpoint()
+        rebuildProgramPreview()
+        status = "Adjusted clip color"
     }
 
     func resetSelectedColorAdjustment() {
         guard let clip = selectedClip, project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video else { return }
+        endSelectedColorAdjustmentEditing()
         commit { document in
             guard let index = document.clips.firstIndex(where: { $0.id == clip.id }) else { return }
             document.clips[index].colorAdjustment = nil
@@ -840,13 +887,24 @@ final class EditorStore {
 
     private func editSelectedColorAdjustment(_ edit: (inout ColorAdjustment) -> Void) {
         guard let clip = selectedClip, project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video else { return }
-        commit { document in
-            guard let index = document.clips.firstIndex(where: { $0.id == clip.id }) else { return }
-            var adjustment = document.clips[index].colorAdjustment ?? ColorAdjustment()
-            edit(&adjustment)
-            document.clips[index].colorAdjustment = adjustment
+        if colorAdjustmentClipID != clip.id {
+            endSelectedColorAdjustmentEditing()
+            beginSelectedColorAdjustmentEditing()
         }
-        rebuildProgramPreview()
+        guard colorAdjustmentClipID == clip.id else { return }
+        var updated = project
+        guard let index = updated.clips.firstIndex(where: { $0.id == clip.id }) else { return }
+        var adjustment = updated.clips[index].colorAdjustment ?? ColorAdjustment()
+        edit(&adjustment)
+        updated.clips[index].colorAdjustment = adjustment
+        project = updated
+        hasUnsavedChanges = true
+        colorAdjustmentPreviewTask?.cancel()
+        colorAdjustmentPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
     }
 
     func adjustSelectedCrop(by amount: Double) {
@@ -1982,6 +2040,7 @@ final class EditorStore {
     }
 
     func undo() {
+        endSelectedColorAdjustmentEditing()
         guard let previous = undoHistory.popLast() else { return }
         cancelSilenceDetection(clearSuggestions: true)
         invalidateFillerWordSuggestions()
@@ -1998,6 +2057,7 @@ final class EditorStore {
     }
 
     func redo() {
+        endSelectedColorAdjustmentEditing()
         guard let next = redoHistory.popLast() else { return }
         cancelSilenceDetection(clearSuggestions: true)
         invalidateFillerWordSuggestions()
@@ -2177,6 +2237,7 @@ final class EditorStore {
     }
 
     private func commit(_ mutation: (inout ProjectDocument) -> Void) {
+        endSelectedColorAdjustmentEditing()
         cancelSilenceDetection(clearSuggestions: true)
         invalidateFillerWordSuggestions()
         undoHistory.append(project)
