@@ -721,7 +721,9 @@ private struct TranscriptEditingPanel: View {
                                 Text(formatTime(store.project.frameRate.time(forFrame: caption.startFrame).seconds))
                                     .font(.system(size: 9, design: .monospaced))
                                     .foregroundStyle(.secondary)
-                                    .frame(width: 40, alignment: .leading)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(width: 56, alignment: .leading)
                                 Text(caption.text)
                                     .font(.system(size: 10))
                                     .multilineTextAlignment(.leading)
@@ -915,7 +917,9 @@ private struct SpeechTranscriptionPanel: View {
                                     Text("\(formatTime(store.project.frameRate.time(forFrame: cue.startFrame).seconds))–\(formatTime(store.project.frameRate.time(forFrame: cue.endFrame).seconds))")
                                         .font(.system(size: 9, design: .monospaced))
                                         .foregroundStyle(.secondary)
-                                        .frame(width: 90, alignment: .leading)
+                                        .lineLimit(1)
+                                        .minimumScaleFactor(0.85)
+                                        .frame(width: 116, alignment: .leading)
                                     TextField("Recognized speech", text: Binding(
                                         get: { store.transcriptDraft.first(where: { $0.id == cue.id })?.text ?? "" },
                                         set: { store.updateTranscriptDraft(cue.id, text: $0) }

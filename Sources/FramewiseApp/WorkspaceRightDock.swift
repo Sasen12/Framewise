@@ -3,27 +3,32 @@ import SwiftUI
 struct WorkspaceRightDock: View {
     @Bindable var store: EditorStore
     @Bindable var session: CreativeAssistantSession
-    @Binding var selection: String
-    let width: CGFloat
-
-    private var panel: WorkspaceRightPanel {
-        WorkspaceRightPanel(rawValue: selection) ?? .inspector
-    }
+    @Binding var showInspector: Bool
+    @Binding var showAssistant: Bool
+    let inspectorWidth: CGFloat
+    let assistantWidth: CGFloat
+    let onResizeInspector: (CGFloat) -> Void
+    let onResizeAssistant: (CGFloat) -> Void
 
     var body: some View {
-        Group {
-            switch panel {
-            case .hidden:
-                EmptyView()
-            case .inspector:
+        HStack(spacing: 0) {
+            if showInspector {
+                WorkspaceResizeHandle(axis: .horizontal, initialValue: inspectorWidth, onResize: onResizeInspector)
                 InspectorPanel(store: store)
-            case .assistant:
+                    .frame(width: inspectorWidth)
+                    .frame(maxHeight: .infinity)
+            }
+
+            if showAssistant {
+                WorkspaceResizeHandle(axis: .horizontal, initialValue: assistantWidth, onResize: onResizeAssistant)
                 CreativeAssistantPanel(store: store, session: session) {
-                    selection = WorkspaceRightPanel.hidden.rawValue
+                    showAssistant = false
                 }
+                .frame(width: assistantWidth)
+                .frame(maxHeight: .infinity)
             }
         }
-        .frame(width: width)
+        .background(Color(nsColor: .windowBackgroundColor))
         .frame(maxHeight: .infinity)
     }
 }

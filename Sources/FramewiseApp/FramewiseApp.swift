@@ -13,7 +13,8 @@ struct FramewiseApp: App {
     @State private var checkedStartupRestore = false
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage("Framewise.Workspace.showMediaBrowser") private var showMediaBrowser = true
-    @AppStorage("Framewise.Workspace.rightPanel") private var rightPanelRawValue = WorkspaceRightPanel.inspector.rawValue
+    @AppStorage("Framewise.Workspace.inspectorVisible") private var showInspector = true
+    @AppStorage("Framewise.Workspace.assistantVisible") private var showAssistant = false
     @AppStorage("Framewise.Workspace.viewerLayout") private var viewerLayout = "program"
 
     var body: some Scene {
@@ -99,9 +100,9 @@ struct FramewiseApp: App {
             CommandMenu("Workspace") {
                 Toggle("Media Browser", isOn: $showMediaBrowser)
                     .keyboardShortcut("1", modifiers: [.command, .option])
-                Toggle("Inspector", isOn: WorkspaceRightPanel.inspector.visibility(in: $rightPanelRawValue))
+                Toggle("Inspector", isOn: $showInspector)
                     .keyboardShortcut("2", modifiers: [.command, .option])
-                Toggle("AI Assistant", isOn: WorkspaceRightPanel.assistant.visibility(in: $rightPanelRawValue))
+                Toggle("AI Assistant", isOn: $showAssistant)
                     .keyboardShortcut("3", modifiers: [.command, .option])
                 Divider()
                 Picker("Viewer", selection: $viewerLayout) {

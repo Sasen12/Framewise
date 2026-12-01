@@ -14,8 +14,10 @@ struct EditorWorkspace: View {
     @AppStorage("Framewise.Workspace.timelinePanelHeight") private var timelinePanelHeight = 360.0
     @AppStorage("Framewise.Workspace.viewerLayout") private var viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
     @AppStorage("Framewise.Workspace.showMediaBrowser") private var showMediaBrowser = true
-    @AppStorage("Framewise.Workspace.rightPanel") private var rightPanelRawValue = WorkspaceRightPanel.inspector.rawValue
-    @AppStorage("Framewise.Workspace.rightPanelMigrated") private var rightPanelMigrated = false
+    @AppStorage("Framewise.Workspace.inspectorVisible") private var showInspector = true
+    @AppStorage("Framewise.Workspace.assistantVisible") private var showAssistant = false
+    @AppStorage("Framewise.Workspace.rightPanelsV2Migrated") private var rightPanelsV2Migrated = false
+    @AppStorage("Framewise.Workspace.rightPanel") private var legacyRightPanelRawValue = WorkspaceRightPanel.inspector.rawValue
     @AppStorage("Framewise.Workspace.showInspector") private var legacyShowInspector = true
     @AppStorage("Framewise.Workspace.showAssistant") private var legacyShowAssistant = false
     @State private var creativeAssistantSession = CreativeAssistantSession()
@@ -114,7 +116,7 @@ struct EditorWorkspace: View {
                 }
                 .help("Show or hide the media browser · ⌘⌥1")
 
-                Toggle(isOn: WorkspaceRightPanel.inspector.visibility(in: $rightPanelRawValue)) {
+                Toggle(isOn: $showInspector) {
                     Label("Inspector", systemImage: "slider.horizontal.3")
                 }
                 .help("Show or hide the contextual Inspector · ⌘⌥2")
@@ -150,7 +152,7 @@ struct EditorWorkspace: View {
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .help("Export finished video")
 
-                Toggle(isOn: WorkspaceRightPanel.assistant.visibility(in: $rightPanelRawValue)) {
+                Toggle(isOn: $showAssistant) {
                     Label("AI Assistant", systemImage: "sparkles")
                 }
                 .help("Show or hide the local AI conversation · ⌘⌥3")
@@ -162,19 +164,19 @@ struct EditorWorkspace: View {
     private var upperWorkspace: some View {
         GeometryReader { geometry in
             let dividerWidth: CGFloat = 8
-            let activePanel = WorkspaceRightPanel(rawValue: rightPanelRawValue) ?? .inspector
-            let hasRightPanel = activePanel != .hidden
+            let hasRightPanel = showInspector || showAssistant
             let minimumViewerWidth: CGFloat = 480
-            let separatorCount = CGFloat((showMediaBrowser ? 1 : 0) + (hasRightPanel ? 1 : 0))
+            let separatorCount = CGFloat((showMediaBrowser ? 1 : 0) + (showInspector ? 1 : 0) + (showAssistant ? 1 : 0))
             let availableForPanes = max(0, geometry.size.width - minimumViewerWidth - dividerWidth * separatorCount)
             let requestedMedia = showMediaBrowser ? CGFloat(mediaPanelWidth) : 0
-            let requestedRightPanel = activePanel == .assistant
-                ? CGFloat(assistantPanelWidth)
-                : (activePanel == .inspector ? CGFloat(inspectorPanelWidth) : 0)
-            let requestedPanes = requestedMedia + requestedRightPanel
+            let requestedInspector = showInspector ? CGFloat(inspectorPanelWidth) : 0
+            let requestedAssistant = showAssistant ? CGFloat(assistantPanelWidth) : 0
+            let requestedPanes = requestedMedia + requestedInspector + requestedAssistant
             let scale = requestedPanes > availableForPanes && requestedPanes > 0 ? availableForPanes / requestedPanes : 1
             let visibleMediaWidth = showMediaBrowser ? max(210, requestedMedia * scale) : 0
-            let visibleRightPanelWidth = hasRightPanel ? max(240, requestedRightPanel * scale) : 0
+            let visibleInspectorWidth = showInspector ? max(230, requestedInspector * scale) : 0
+            let visibleAssistantWidth = showAssistant ? max(250, requestedAssistant * scale) : 0
+            let visibleRightPanelWidth = visibleInspectorWidth + visibleAssistantWidth + dividerWidth * CGFloat((showInspector ? 1 : 0) + (showAssistant ? 1 : 0))
 
             HStack(spacing: 0) {
                 if showMediaBrowser {
@@ -189,19 +191,21 @@ struct EditorWorkspace: View {
                     .frame(minWidth: minimumViewerWidth, maxWidth: .infinity, maxHeight: .infinity)
 
                 if hasRightPanel {
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: visibleRightPanelWidth) { proposedWidth in
-                        if activePanel == .assistant {
-                            assistantPanelWidth = Double(min(440, max(258, proposedWidth)))
-                        } else {
-                            inspectorPanelWidth = Double(min(360, max(240, proposedWidth)))
-                        }
-                    }
                     WorkspaceRightDock(
                         store: store,
                         session: creativeAssistantSession,
-                        selection: $rightPanelRawValue,
-                        width: visibleRightPanelWidth
+                        showInspector: $showInspector,
+                        showAssistant: $showAssistant,
+                        inspectorWidth: visibleInspectorWidth,
+                        assistantWidth: visibleAssistantWidth,
+                        onResizeInspector: { proposedWidth in
+                            inspectorPanelWidth = Double(min(440, max(230, proposedWidth / max(scale, 0.65))))
+                        },
+                        onResizeAssistant: { proposedWidth in
+                            assistantPanelWidth = Double(min(480, max(250, proposedWidth / max(scale, 0.65))))
+                        }
                     )
+                    .frame(width: visibleRightPanelWidth)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -209,15 +213,21 @@ struct EditorWorkspace: View {
     }
 
     private func migrateRightPanelPreference() {
-        guard !rightPanelMigrated else { return }
-        if legacyShowAssistant {
-            rightPanelRawValue = WorkspaceRightPanel.assistant.rawValue
-        } else if legacyShowInspector {
-            rightPanelRawValue = WorkspaceRightPanel.inspector.rawValue
-        } else {
-            rightPanelRawValue = WorkspaceRightPanel.hidden.rawValue
+        guard !rightPanelsV2Migrated else { return }
+        let savedPanel = WorkspaceRightPanel(rawValue: legacyRightPanelRawValue)
+            ?? (legacyShowAssistant ? .assistant : legacyShowInspector ? .inspector : .hidden)
+        switch savedPanel {
+        case .hidden:
+            showInspector = false
+            showAssistant = false
+        case .inspector:
+            showInspector = true
+            showAssistant = false
+        case .assistant:
+            showInspector = true
+            showAssistant = true
         }
-        rightPanelMigrated = true
+        rightPanelsV2Migrated = true
     }
 
     private func showProgramForTimelineSelection() {
@@ -499,12 +509,12 @@ private enum ViewerLayoutMode: String, CaseIterable, Identifiable {
     }
 }
 
-private enum WorkspaceResizeAxis {
+enum WorkspaceResizeAxis {
     case horizontal
     case vertical
 }
 
-private struct WorkspaceResizeHandle: View {
+struct WorkspaceResizeHandle: View {
     let axis: WorkspaceResizeAxis
     let initialValue: CGFloat
     let onResize: (CGFloat) -> Void
