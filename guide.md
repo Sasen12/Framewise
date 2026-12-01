@@ -1,6 +1,13 @@
 # Development Handoff
 
-Status: PAUSED
+Status: ACTIVE
+
+## Matched A10f568 validation — 1 December 2026
+- `xcodebuild ... CODE_SIGNING_ALLOWED=NO test` passed **157 tests across six suites** and built `Framewise.app` and `FramewiseCore.framework`; log `build/FramewiseA10f568FullRegression.log`. No build errors. Simulator-version warning is unrelated to the macOS test target.
+- Recompiled `build/FramewiseWorkrooAgenticBenchmarkA10f568`. Cached preflight reused 12/12 transcripts (366 cues). Normalized manifest exactly equals the previous cached manifest: same brief, runtime target, 81 passages, 33 visual windows, 12 assets.
+- Matched Gemma replay: `gemma4:12b-it-qat`, 12,288 context, 14 model request / 20 tool-call ceilings. Three undersized rough-cut attempts (6, 8, 10 passages), then transcript search exhausted. Planning 167.01 s; process 168.25 s; 161 memory samples; runner RSS peak 8,288.1 MiB; sampled free-memory minimum 7%. No draft, cutaway search, render or editorial score. Logs: `build/FramewiseWorkrooA10f568MatchedRun.log`, `build/FramewiseWorkrooA10f568MatchedMemory1s.jsonl`.
+- Root bottleneck is candidate pool selection/feedback use. The optimizer refuses a pool that cannot hit 120s without cutting complete passages, correctly preserving source integrity. Model repeatedly selected only 6–10 passages despite extra searches, and no longer had search available after three themed queries. Before a new model run, inspect exact cumulative-duration tool responses, then test a bounded handoff that lets the model rank discovered material and deterministic selection choose a feasible ordered subset while preserving creative opening/ending intent. Do not raise model/context/retry budgets. B-roll gate and quality remain untested by this replay.
+- Benchmark reports updated: `Documentation/WORKROO_BENCHMARK.md`, `Documentation/AGENTIC_EDITING_EXPERIMENT.md`. Existing code and test changes from `a10f568` remain pushed. This report/handoff update is not yet committed or pushed.
 
 ## Architectural intervention checkpoint — 1 December 2026
 - Goal: make local, single-brief editing general-purpose and creatively coherent. This session is a bounded intervention; do not present the existing editor as commercially autonomous yet.

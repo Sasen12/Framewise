@@ -1,5 +1,16 @@
 # Workroo autonomous edit benchmark — 1 December 2026
 
+## A10f568 matched agent replay — 1 December 2026
+
+The full arm64 regression suite passed 157 tests across six suites and built `Framewise.app` and `FramewiseCore.framework` (`build/FramewiseA10f568FullRegression.log`). The benchmark harness was recompiled against that build. A fresh preflight reused all 12 transcript caches (366 cues); after normalizing generated segment IDs, its manifest exactly matched `FramewiseWorkrooBrollRelevanceInputManifest.json`: same brief, 81 passages, 33 visual windows, 12 assets, and target.
+
+The matched `gemma4:12b-it-qat` run used 12,288 context and the same 14-request/20-tool limits. It made three rough-cut attempts with 6, 8, and 10 passages; all failed because their selected pool could not reach the 120-second minimum. It then exhausted transcript search before requesting another cut. Planning took 167.01 seconds; process elapsed was 168.25 seconds. No draft, B-roll search, export, or editorial review was produced. Therefore B-roll relevance and render quality are unscored; this is not evidence for or against the contextual gate.
+
+The 161 one-second samples recorded 8,288.1 MiB peak Ollama runner RSS and 7% minimum sampled system-free memory. These are sampled values, not an OS unified-memory high-water mark. The run ended and the model should be unloaded before further work. Logs/manifests: `build/FramewiseWorkrooA10f568MatchedRun.log`, `...MatchedMemory1s.jsonl`, `FramewiseA10f568InputManifest.json`, `FramewiseA10f568Preflight.log`.
+
+**Root bottleneck:** the new cumulative-duration signal did not make the model include enough of the revealed candidate pool in its ordered selection. Three thematic searches returned more material, but Gemma repeatedly selected only 6–10 passages; by the time it attempted a broader pool, search was exhausted. This isolates a candidate-pool/selection-contract problem, not a timing calculation bug: the deterministic optimizer correctly refused to shorten or split complete passages. Next, inspect the actual per-search cumulative-duration feedback and implement a deterministic, bounded pool handoff that lets the model rank the discovered passages while the optimizer chooses a feasible subset, preserving protected story endpoints. Test that contract with fixtures and a no-inference compiler replay before another full model benchmark. Do not increase model or retry budgets.
+
+
 ## Experimental agentic tool-call path — 1 December 2026
 
 The bounded project-editing agent was tested with the same Qwen3.5 4B, brief, cached 81 passages, 33 visual candidates, and deterministic compiler as the static planner; generated opaque segment IDs differed, and the agent used 12,288 context tokens versus 9,216 for the static run. The model found the brake-pad incident, trust-development, and good-mechanic ending, but its first candidate covered only about 33.6 seconds of the 120–180 second request. A second candidate was still too short. The model then issued three malformed passage-search calls and repeated rejected calls until the 20-tool-call budget stopped it.
