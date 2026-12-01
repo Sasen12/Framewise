@@ -5,6 +5,38 @@ import Testing
 @Suite("Project Editorial Agent")
 struct ProjectEditorialAgentTests {
     @Test
+    func productionReviewAppliesOpeningCorrectionAndRequiresReinspection() async throws {
+        let fixture = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell the supplied story.", in: fixture.project)
+        AgentURLProtocol.configure(responses: [
+            try chatResponse(tool: "inspect_project", arguments: [:]),
+            try chatResponse(tool: "make_rough_cut", arguments: [
+                "passage_ids": ["B002", "B003"], "intent": "Tell the story.",
+                "summary": "Two selected thoughts.", "picture_asset_id": "A001"
+            ]),
+            try chatResponse(tool: "inspect_draft", arguments: [:]),
+            try chatResponse(tool: "review_decision", arguments: ["action": "extend", "passage_id": "B001", "other_id": "B002"]),
+            try chatResponse(content: "The opening has been corrected."),
+            try chatResponse(tool: "inspect_draft", arguments: [:]),
+            try chatResponse(content: "The changed draft is ready for review.")
+        ])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AgentURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+        let result = try await provider.generateProjectPlanForEditing(
+            for: request, in: fixture.project, model: "local-test",
+            modelCapabilities: LocalAIModelCapabilities(supportsTools: true),
+            agentLimits: ProjectEditorialAgentLimits(maximumRequests: 8, maximumToolCalls: 8, contextTokens: 4096, outputTokens: 384, unloadModelWhenFinished: false)
+        )
+        #expect(result.plan.orderedBeatIDs == request.beats.map(\.id))
+        #expect(result.compiledDraft.clips.count == 6)
+        #expect(try EditEngine.validate(result.compiledDraft) == ())
+        #expect(fixture.project.clips.isEmpty)
+        #expect(result.agentMetrics?.modelRequests == 7)
+    }
+    @Test
     func reviewCorrectionAppliesBeforeOpeningAndRejectsInvalidDestination() throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)

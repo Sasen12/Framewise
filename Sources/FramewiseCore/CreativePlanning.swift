@@ -701,7 +701,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         2. Search for up to three distinct transcript topics: the requested opening, the main development, and the conclusion. Results contain complete spoken passages; do not request them again by ID. Do not repeat or rephrase a search.
         3. `inspect_project` includes a deterministic pool of complete, diverse, relevant passages whose usable duration has been expanded to cover the request where possible. Choose the narrative direction and sequence, placing your preferred opening first and conclusion last. Pass ranked alternatives to `make_rough_cut`; Framewise preserves the endpoints and selects the runtime-fitting subset. Search for more material only when a story topic is genuinely missing, never merely to meet duration. Do not calculate timestamps.
         4. After you create the rough cut, Framewise automatically searches the local footage catalog and gives you a bounded shortlist for representative selected passages. Consider the candidates; use add_cutaway only when a shot improves the story, and leave irrelevant footage unused. Results identify direct, contextual, and illustrative choices. Do not imply that general footage proves a specific incident or action.
-        5. Inspect the compiled draft after its last change. Treat openingReview, closingReview, continuityReview, and warnings as required creative checks, not passive notes. For a flagged opening or ending, compare its adjacent context and supplied alternatives; retain, replace, or add a passage only when it improves completeness and meaning. Review the ordered passages for jumps and use one targeted revision when needed. Never invent or silently insert dialogue. Inspect again after any change and finish only after this review.
+        5. Inspect the compiled draft. Consider the opening, missing context, conclusion, transitions, supporting footage, repetition and runtime. Use the offered review_decision to retain the draft or choose one specific correction by passage ID. Framewise applies it; inspect the changed draft again before finishing. Never invent dialogue. Unresolved issues remain warnings for the user.
 
         Only use tools currently offered and IDs returned by Framewise. If the material does not support a requested event, do not imply that it does. Keep decisions focused and stop once the draft is coherent.
         """
@@ -801,7 +801,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                     let argumentData = try JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys])
                     let fingerprint = name + ":" + String(decoding: argumentData, as: UTF8.self)
                     let result: String
-                    if !seenCallFingerprints.insert(fingerprint).inserted {
+                    if name != "inspect_draft" && !seenCallFingerprints.insert(fingerprint).inserted {
                         repeatedCallsRejected += 1
                         consecutiveRepeatedCallsRejected += 1
                         result = #"{"ok":false,"error":"That exact tool request was already attempted. Use the feedback to make a different targeted decision.","draftChanged":false}"#

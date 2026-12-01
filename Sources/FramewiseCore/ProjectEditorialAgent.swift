@@ -52,7 +52,8 @@ public enum ProjectEditorialAgentTools {
                     draft.canCreateDraft ? "make_rough_cut" : nil
                 ].compactMap { $0 })
             }
-            if draft.hasInspectedDraft { return draft.hasReviewDecision ? [] : ["review_decision"] }
+            if draft.hasReviewDecision { return draft.hasInspectedDraft ? [] : ["inspect_draft"] }
+            if draft.hasInspectedDraft { return ["review_decision"] }
             return Set([
                 draft.canInspectDraft ? "inspect_draft" : nil,
                 draft.canSearchFootage ? "search_footage" : nil,
@@ -337,9 +338,8 @@ public struct ProjectEditorialAgentDraft: Sendable {
                     throw ProjectEditorialPlanError.invalidPlan("inspect the current draft before making one review decision")
                 }
                 let changed = try applyReviewCorrection(action: action, passageID: args.passage_id, otherID: args.other_id ?? nil)
-                if changed { _ = inspectDraft() }
                 reviewDecisionMade = true
-                result = draftSummary(note: changed ? "Correction applied and resulting timeline inspected." : "Draft retained; editorial warnings remain for review.")
+                result = draftSummary(note: changed ? "Correction applied. Inspect the changed timeline before finishing." : "Draft retained; editorial warnings remain for review.")
             default: return encode(["ok": false, "error": "Unknown editing tool. No edit was made."])
             }
             return encode(result)
