@@ -114,6 +114,10 @@ final class EditorStore {
     @ObservationIgnored private var undoHistory: [ProjectDocument] = []
     @ObservationIgnored private var redoHistory: [ProjectDocument] = []
     @ObservationIgnored private var previewTask: Task<Void, Never>?
+    @ObservationIgnored private var videoAdjustmentPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var videoAdjustmentUndoSnapshot: ProjectDocument?
+    @ObservationIgnored private var videoAdjustmentClipID: UUID?
+    @ObservationIgnored private var videoAdjustmentWasDirty = false
     @ObservationIgnored private var colorAdjustmentPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var colorAdjustmentUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var colorAdjustmentClipID: UUID?
@@ -157,6 +161,26 @@ final class EditorStore {
     var selectedSaturation: Double {
         get { selectedClip?.colorAdjustment?.saturation ?? 1 }
         set { setSelectedSaturation(newValue) }
+    }
+    var selectedScaleSliderValue: Double {
+        get { log2(max(0.1, selectedClip?.videoAdjustment?.scale ?? 1)) }
+        set { setSelectedScaleSliderValue(newValue) }
+    }
+    var selectedPositionXPercent: Double {
+        get { (selectedClip?.videoAdjustment?.offsetX ?? 0) * 100 }
+        set { setSelectedPositionPercent(horizontal: newValue) }
+    }
+    var selectedPositionYPercent: Double {
+        get { (selectedClip?.videoAdjustment?.offsetY ?? 0) * 100 }
+        set { setSelectedPositionPercent(vertical: newValue) }
+    }
+    var selectedOpacityPercent: Double {
+        get { (selectedClip?.videoAdjustment?.opacity ?? 1) * 100 }
+        set { setSelectedOpacityPercent(newValue) }
+    }
+    var selectedCropPercent: Double {
+        get { (selectedClip?.videoAdjustment?.cropLeft ?? 0) * 100 }
+        set { setSelectedCropPercent(newValue) }
     }
     var selectedAudioGainDB: Double {
         get {
@@ -844,6 +868,98 @@ final class EditorStore {
             document.clips[index].videoAdjustment = adjustment
         }
         rebuildProgramPreview()
+    }
+
+    func beginSelectedVideoAdjustmentEditing() {
+        guard let clip = selectedClip,
+              project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video else { return }
+        if videoAdjustmentClipID == clip.id, videoAdjustmentUndoSnapshot != nil { return }
+        endSelectedVideoAdjustmentEditing()
+        cancelSilenceDetection(clearSuggestions: true)
+        invalidateFillerWordSuggestions()
+        videoAdjustmentUndoSnapshot = project
+        videoAdjustmentClipID = clip.id
+        videoAdjustmentWasDirty = hasUnsavedChanges
+    }
+
+    func setSelectedScaleSliderValue(_ value: Double) {
+        guard value.isFinite else { return }
+        editSelectedVideoAdjustment { $0.scale = min(10, max(0.1, pow(2, value))) }
+    }
+
+    func setSelectedPositionPercent(horizontal: Double? = nil, vertical: Double? = nil) {
+        guard horizontal?.isFinite != false, vertical?.isFinite != false else { return }
+        editSelectedVideoAdjustment { adjustment in
+            if let horizontal { adjustment.offsetX = min(2, max(-2, horizontal / 100)) }
+            if let vertical { adjustment.offsetY = min(2, max(-2, vertical / 100)) }
+        }
+    }
+
+    func setSelectedOpacityPercent(_ value: Double) {
+        guard value.isFinite else { return }
+        editSelectedVideoAdjustment { $0.opacity = min(1, max(0, value / 100)) }
+    }
+
+    func setSelectedCropPercent(_ value: Double) {
+        guard value.isFinite else { return }
+        let crop = min(0.45, max(0, value / 100))
+        editSelectedVideoAdjustment {
+            $0.cropLeft = crop
+            $0.cropRight = crop
+            $0.cropTop = crop
+            $0.cropBottom = crop
+        }
+    }
+
+    func endSelectedVideoAdjustmentEditing() {
+        guard let snapshot = videoAdjustmentUndoSnapshot,
+              let clipID = videoAdjustmentClipID else { return }
+        videoAdjustmentUndoSnapshot = nil
+        videoAdjustmentClipID = nil
+        videoAdjustmentPreviewTask?.cancel()
+        videoAdjustmentPreviewTask = nil
+
+        let previous = snapshot.clips.first(where: { $0.id == clipID })?.videoAdjustment
+        let current = project.clips.first(where: { $0.id == clipID })?.videoAdjustment
+        guard previous != current else {
+            project = snapshot
+            hasUnsavedChanges = videoAdjustmentWasDirty
+            videoAdjustmentWasDirty = false
+            rebuildProgramPreview()
+            return
+        }
+
+        videoAdjustmentWasDirty = false
+        undoHistory.append(snapshot)
+        if undoHistory.count > 100 { undoHistory.removeFirst() }
+        redoHistory.removeAll()
+        project.modifiedAt = Date()
+        hasUnsavedChanges = true
+        scheduleRecoveryCheckpoint()
+        rebuildProgramPreview()
+        status = "Adjusted clip transform"
+    }
+
+    private func editSelectedVideoAdjustment(_ edit: (inout VideoAdjustment) -> Void) {
+        guard let clip = selectedClip,
+              project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video else { return }
+        if videoAdjustmentUndoSnapshot == nil || videoAdjustmentClipID != clip.id {
+            beginSelectedVideoAdjustmentEditing()
+        }
+        guard videoAdjustmentClipID == clip.id else { return }
+        var updated = project
+        guard let index = updated.clips.firstIndex(where: { $0.id == clip.id }) else { return }
+        var adjustment = updated.clips[index].videoAdjustment ?? VideoAdjustment()
+        edit(&adjustment)
+        updated.clips[index].videoAdjustment = adjustment
+        project = updated
+        hasUnsavedChanges = true
+        videoAdjustmentPreviewTask?.cancel()
+        videoAdjustmentPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
     }
 
     func beginSelectedColorAdjustmentEditing() {
@@ -2122,6 +2238,7 @@ final class EditorStore {
     }
 
     func undo() {
+        endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         guard let previous = undoHistory.popLast() else { return }
@@ -2130,16 +2247,14 @@ final class EditorStore {
         redoHistory.append(project)
         project = previous
         hasUnsavedChanges = true
-        selectedClipID = nil
-        selectedTitleID = nil
-        selectedCaptionID = nil
-        selectedTimelineMarkerID = nil
+        preserveTimelineSelection(in: previous)
         rebuildProgramPreview()
         scheduleRecoveryCheckpoint()
         status = "Undo"
     }
 
     func redo() {
+        endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         guard let next = redoHistory.popLast() else { return }
@@ -2148,13 +2263,25 @@ final class EditorStore {
         undoHistory.append(project)
         project = next
         hasUnsavedChanges = true
-        selectedClipID = nil
-        selectedTitleID = nil
-        selectedCaptionID = nil
-        selectedTimelineMarkerID = nil
+        preserveTimelineSelection(in: next)
         rebuildProgramPreview()
         scheduleRecoveryCheckpoint()
         status = "Redo"
+    }
+
+    private func preserveTimelineSelection(in document: ProjectDocument) {
+        if let selectedClipID, !document.clips.contains(where: { $0.id == selectedClipID }) {
+            self.selectedClipID = nil
+        }
+        if let selectedTitleID, !(document.titles ?? []).contains(where: { $0.id == selectedTitleID }) {
+            self.selectedTitleID = nil
+        }
+        if let selectedCaptionID, !document.captions.contains(where: { $0.id == selectedCaptionID }) {
+            self.selectedCaptionID = nil
+        }
+        if let selectedTimelineMarkerID, !(document.markers ?? []).contains(where: { $0.id == selectedTimelineMarkerID }) {
+            self.selectedTimelineMarkerID = nil
+        }
     }
 
     func restoreRecovery() {
@@ -2321,6 +2448,7 @@ final class EditorStore {
     }
 
     private func commit(_ mutation: (inout ProjectDocument) -> Void) {
+        endSelectedVideoAdjustmentEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         cancelSilenceDetection(clearSuggestions: true)

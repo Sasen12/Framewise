@@ -217,40 +217,68 @@ struct InspectorPanel: View {
                 .buttonStyle(.bordered)
 
             if trackKind == .video {
-                section("Image") {
-                    let adjustment = clip.videoAdjustment ?? VideoAdjustment()
+                section("Transform") {
+                    InspectorSlider(
+                        title: "Scale",
+                        value: $store.selectedScaleSliderValue,
+                        range: log2(0.1)...log2(10),
+                        valueLabel: String(format: "%.0f%%", pow(2, store.selectedScaleSliderValue) * 100),
+                        accessibilityHint: "Scales the selected video clip from 10% to 1,000%.",
+                        onEditingChanged: { isEditing in
+                            if isEditing { store.beginSelectedVideoAdjustmentEditing() }
+                            else { store.endSelectedVideoAdjustmentEditing() }
+                        }
+                    )
+                    InspectorSlider(
+                        title: "Horizontal position",
+                        value: $store.selectedPositionXPercent,
+                        range: -200...200,
+                        valueLabel: String(format: "%+.0f%%", store.selectedPositionXPercent),
+                        accessibilityHint: "Moves the selected video clip left or right.",
+                        onEditingChanged: { isEditing in
+                            if isEditing { store.beginSelectedVideoAdjustmentEditing() }
+                            else { store.endSelectedVideoAdjustmentEditing() }
+                        }
+                    )
+                    InspectorSlider(
+                        title: "Vertical position",
+                        value: $store.selectedPositionYPercent,
+                        range: -200...200,
+                        valueLabel: String(format: "%+.0f%%", store.selectedPositionYPercent),
+                        accessibilityHint: "Moves the selected video clip up or down.",
+                        onEditingChanged: { isEditing in
+                            if isEditing { store.beginSelectedVideoAdjustmentEditing() }
+                            else { store.endSelectedVideoAdjustmentEditing() }
+                        }
+                    )
+                    InspectorSlider(
+                        title: "Opacity",
+                        value: $store.selectedOpacityPercent,
+                        range: 0...100,
+                        valueLabel: String(format: "%.0f%%", store.selectedOpacityPercent),
+                        accessibilityHint: "Sets the selected video clip's opacity.",
+                        onEditingChanged: { isEditing in
+                            if isEditing { store.beginSelectedVideoAdjustmentEditing() }
+                            else { store.endSelectedVideoAdjustmentEditing() }
+                        }
+                    )
+                    InspectorSlider(
+                        title: "Crop evenly",
+                        value: $store.selectedCropPercent,
+                        range: 0...45,
+                        valueLabel: String(format: "%.0f%%", store.selectedCropPercent),
+                        accessibilityHint: "Crops the same amount from each edge of the selected video clip.",
+                        onEditingChanged: { isEditing in
+                            if isEditing { store.beginSelectedVideoAdjustmentEditing() }
+                            else { store.endSelectedVideoAdjustmentEditing() }
+                        }
+                    )
                     HStack {
-                        Button("−") { store.adjustSelectedScale(by: 1 / 1.1) }
-                            .help("Zoom out")
-                        Text("Scale \(Int((adjustment.scale * 100).rounded()))%")
-                            .font(.system(size: 10, design: .monospaced))
-                        Button("+") { store.adjustSelectedScale(by: 1.1) }
-                            .help("Zoom in")
-                        Button("Center") { store.centerSelectedVideo() }
-                    }
-                    HStack {
-                        Button("←") { store.adjustSelectedPosition(horizontal: -0.05) }
-                            .help("Move video left")
-                        Button("→") { store.adjustSelectedPosition(horizontal: 0.05) }
-                            .help("Move video right")
-                        Text(String(format: "X %+.2f", adjustment.offsetX))
-                            .font(.system(size: 9, design: .monospaced))
-                        Button("↑") { store.adjustSelectedPosition(vertical: 0.05) }
-                            .help("Move video up")
-                        Button("↓") { store.adjustSelectedPosition(vertical: -0.05) }
-                            .help("Move video down")
-                        Text(String(format: "Y %+.2f", adjustment.offsetY))
-                            .font(.system(size: 9, design: .monospaced))
-                    }
-                    HStack {
-                        Button("Opacity −") { store.adjustSelectedOpacity(by: -0.1) }
-                        Text("\(Int((adjustment.opacity * 100).rounded()))%")
-                            .font(.system(size: 10, design: .monospaced))
-                        Button("Opacity +") { store.adjustSelectedOpacity(by: 0.1) }
-                    }
-                    HStack {
-                        Button("Crop +5%") { store.adjustSelectedCrop(by: 0.05) }
+                        Button("Center Position") { store.centerSelectedVideo() }
+                            .help("Return the selected clip to the center of the frame")
+                        Spacer(minLength: 4)
                         Button("Reset Crop") { store.resetSelectedCrop() }
+                            .disabled(store.selectedCropPercent == 0)
                     }
                     HStack {
                         Button("Fade In 0.5s") {
@@ -261,6 +289,7 @@ struct InspectorPanel: View {
                         }
                     }
                 }
+                .onDisappear { store.endSelectedVideoAdjustmentEditing() }
 
                 section("Transitions") {
                     Button("Cross Dissolve Before · 0.5s") {
