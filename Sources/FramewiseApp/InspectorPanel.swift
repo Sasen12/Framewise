@@ -1977,7 +1977,7 @@ struct CreativeAssistantPanel: View {
                 guard try ProjectEditorialContextBuilder.snapshotToken(for: store.project) == originalSnapshotToken else {
                     throw ProjectEditorialPlanError.staleProject
                 }
-                _ = try ProjectEditorialPlanCompiler.compile(generated, for: request, in: planningSource)
+                _ = try ProjectEditorialPlanCompiler.compileForReview(generated, for: request, in: planningSource)
                 try Task.checkCancellation()
                 session.projectPlan = generated
                 session.projectPlanRequest = request

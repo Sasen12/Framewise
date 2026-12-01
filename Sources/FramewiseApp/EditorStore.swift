@@ -2045,7 +2045,7 @@ final class EditorStore {
         }
         let compileSource = preparedSourceProject ?? project
         guard compileSource.id == project.id else { throw ProjectEditorialPlanError.staleProject }
-        let updated = try ProjectEditorialPlanCompiler.compile(plan, for: request, in: compileSource)
+        let updated = try ProjectEditorialPlanCompiler.compileForReview(plan, for: request, in: compileSource)
         sourcePlayer.pause()
         programPlayer.pause()
         commit { $0 = updated }

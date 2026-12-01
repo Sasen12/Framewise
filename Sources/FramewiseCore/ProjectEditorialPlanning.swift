@@ -1431,6 +1431,16 @@ public enum ProjectEditorialPlanCompiler {
         return try compile(plan, for: request, in: sourceProject, allowingReviewableDurationMismatch: true)
     }
 
+    /// Revalidate a draft after the user has been shown its duration warning.
+    public static func compileForReview(
+        _ plan: ProjectEditorialPlan, for request: ProjectEditorialRequest, in sourceProject: ProjectDocument
+    ) throws -> ProjectDocument {
+        if let warning = plan.planningWarnings?.first(where: { $0.hasPrefix("Requested runtime was not achievable") }) {
+            return try compileReviewableDraft(plan, for: request, in: sourceProject, warning: warning)
+        }
+        return try compile(plan, for: request, in: sourceProject)
+    }
+
     private static func compile(
         _ plan: ProjectEditorialPlan,
         for request: ProjectEditorialRequest,

@@ -482,6 +482,8 @@ struct ProjectEditorialAgentTests {
         #expect(plan.orderedBeatIDs.first == request.beats[0].id)
         #expect(plan.orderedBeatIDs.last == request.beats[2].id)
         #expect(try EditEngine.validate(compiled) == ())
+        let reviewed = try ProjectEditorialPlanCompiler.compileForReview(plan, for: request, in: fixture.project)
+        #expect(reviewed.clips.count == compiled.clips.count)
         #expect(fixture.project.clips.isEmpty)
 
         do {
