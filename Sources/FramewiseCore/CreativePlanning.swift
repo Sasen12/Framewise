@@ -666,8 +666,8 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         Follow the offered tools through these phases:
         1. Inspect the project once.
         2. Search for up to three distinct transcript topics: the requested opening, the main development, and the conclusion. Results contain complete spoken passages; do not request them again by ID. Do not repeat or rephrase a search.
-        3. Build the rough cut promptly using selected B### IDs in a coherent story order. Include a natural opening and complete ending, and cover the requested runtime. Do this before exploring cutaways. If validation says the selected passages are too short or an ID is unavailable, use any newly offered transcript search for a different topic before retrying; do not repeat the same failed selection.
-        4. After the cut exists, use at most one footage search for visibly supported material. Add only relevant S### cutaways over selected passages.
+        3. Build the rough cut using a generous pool of relevant B### IDs in coherent story order, with a natural opening first and complete ending last. Framewise preserves those boundaries and selects a runtime-fitting subset. Search results report the total duration revealed so far as an upper bound; select enough relevant material without calculating timestamps. Do this before exploring cutaways. If the pool is too short or an ID is unavailable, search another topic before retrying; do not repeat a failed selection.
+        4. After the cut exists, use at most one footage search with one to four selected B### passage IDs. The results identify direct, contextual, and illustrative choices. Use contextual shots to establish a related setting, industry, people, or workflow, and illustrative shots for abstract mood, pacing, or continuity. Do not force literal correspondence to every sentence. A specific incident, repair, or device action still needs matching visual evidence; never imply that general footage proves that event.
         5. Inspect the compiled draft after its last change. Make at most one targeted revision, then inspect it again. Finish only after reviewing the draft.
 
         Only use tools currently offered and IDs returned by Framewise. If the material does not support a requested event, do not imply that it does. Keep decisions focused and stop once the draft is coherent.
@@ -1162,7 +1162,6 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             }
         }
 
-        let selectedIDs = Set(outline.orderedBeatIDs)
         let primaryAssetIDs: Set<UUID>
         if boundedRequest.hasVideoTimeline {
             primaryAssetIDs = boundedRequest.primaryVideoAssetIDs
@@ -1178,7 +1177,8 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             beats: selectedBeatsForFinishing,
             catalog: availableFinishingSegments,
             ids: ids,
-            maximumCandidatesPerBeat: 3
+            maximumCandidatesPerBeat: 3,
+            creativeBrief: boundedRequest.creativeBrief
         )
         var eligibleSegmentIDs = Set(initialCandidateSelection.segmentContexts.map(\.id))
         var finishingRequest = boundedRequest
@@ -1204,7 +1204,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             candidateGroups: initialCandidateSelection.groups
         )
         let finishingJSON = String(decoding: try JSONEncoder.sorted.encode(finishingContext), as: UTF8.self)
-        let finishingUser = "Validated narrative outline and per-passage ranked footage candidates (JSON). `candidateGroups` pairs each selected dialogue beat with up to three segments ranked by direct visual-label evidence; choose only an exact segment/beat pair from those groups. Never calculate timing. An optional attached midpoint image is identified by its imageNumber; it shows only one frame from that segment. Anchor every cutaway to the dialogue it covers. Prefer Apple Vision labels that connect concretely to the dialogue; if those labels are broad, the separate unverified local vision suggestion may guide retrieval only through a specific subject or action that directly matches the line. Ignore its summary, composition, lighting, quality, and generic subjects as relevance evidence. A visible image overrides any conflicting model description. If evidence is weak or unrelated, omit the cutaway. Keep rationale about editorial purpose, not an unverified action or incident. Do not claim a person, action or incident is shown unless the sampled image directly supports it.\n\(finishingJSON)"
+        let finishingUser = "Validated narrative outline and per-passage footage candidates (JSON). `candidateGroups` pairs each selected dialogue beat with up to three segments and a deterministic relevance category; choose only an exact segment/beat pair from those groups. Direct footage depicts a topic named in the dialogue. Contextual footage establishes a related setting, industry, people, or workflow, even when it does not literally depict that sentence. Illustrative footage supports an abstract theme, mood, pacing, or continuity without claiming to prove a fact. Use the creative brief to choose among these roles. A specific factual claim or incident (for example, a brake-pad replacement or a named device action) still requires matching visual evidence; do not use broad contextual/illustrative labels to imply that the image shows that event. Never calculate timing. An optional attached midpoint image is identified by its imageNumber; it shows only one frame from that segment. Use the visible image over a conflicting model description. Keep rationale about editorial purpose, not an unverified action or incident. Do not claim a person, action, or incident is shown unless the image directly supports it.\n\(finishingJSON)"
         var finishingChoice: ProjectEditorialFinishingChoice = try await generateValidated(
             stage: "finishing plan",
             model: model,
@@ -1255,7 +1255,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 let acceptedSegmentIDs = Set(finishingChoice.brollPlacements.map(\.segmentID))
                 let acceptedAnchorTokens = Set(finishingChoice.brollPlacements.map(\.anchorBeatID))
                 let unsupportedPairs = Set(rejectedFinishingDecisions.compactMap { rejection -> FinishingCandidatePair? in
-                    guard rejection.reason.contains("does not support") else { return nil }
+                    guard rejection.reason.contains("support") else { return nil }
                     return FinishingCandidatePair(
                         segmentID: rejection.placement.segmentID,
                         anchorBeatID: rejection.placement.anchorBeatID
@@ -1266,6 +1266,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                     catalog: availableFinishingSegments,
                     ids: ids,
                     maximumCandidatesPerBeat: 3,
+                    creativeBrief: boundedRequest.creativeBrief,
                     excludedSegmentTokens: acceptedSegmentIDs,
                     excludedAnchorTokens: acceptedAnchorTokens,
                     excludedPairs: unsupportedPairs
@@ -1406,7 +1407,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                   let segment = finishingRequest.segments.first(where: { $0.id == segmentID }),
                   let beatID = ids.beatIDsByToken[placement.anchorBeatID],
                   let beat = selectedBeatsForFinishing.first(where: { $0.id == beatID }) else { return false }
-            return ProjectBrollGrounding.reliesOnUnverifiedVision(segment: segment, to: beat.transcript)
+            return ProjectBrollGrounding.reliesOnUnverifiedVision(segment: segment, to: beat.transcript, brief: boundedRequest.creativeBrief)
         }.count
         if unverifiedVisionPlacementCount > 0 {
             planningWarnings.append(
@@ -2182,6 +2183,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
     private struct ProjectFinishingCandidateGroup: Codable {
         var anchorBeatID: String
         var segmentIDs: [String]
+        var relevanceCategories: [String: String]
     }
 
     private struct FinishingCandidateSelection {
@@ -2196,6 +2198,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         catalog: [ProjectEditorialFootageSegment],
         ids: ProjectEditorialModelIDs,
         maximumCandidatesPerBeat: Int,
+        creativeBrief: String,
         excludedSegmentTokens: Set<String> = [],
         excludedAnchorTokens: Set<String> = [],
         excludedPairs: Set<FinishingCandidatePair> = []
@@ -2215,15 +2218,18 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             guard let beatToken = ids.beatTokensByID[beat.id],
                   !excludedAnchorTokens.contains(beatToken) else { continue }
             let ranked = ProjectBrollGrounding.rankedCandidates(
-                catalog, for: beat.transcript, limit: catalog.count
+                catalog, for: beat.transcript, limit: catalog.count, brief: creativeBrief
             )
             var beatSegmentTokens = [String]()
+            var beatRelevanceCategories = [String: String]()
             for segment in ranked {
                 guard let segmentToken = ids.segmentTokensByID[segment.id],
                       !excludedSegmentTokens.contains(segmentToken) else { continue }
                 let pair = FinishingCandidatePair(segmentID: segmentToken, anchorBeatID: beatToken)
                 guard !excludedPairs.contains(pair) else { continue }
                 beatSegmentTokens.append(segmentToken)
+                beatRelevanceCategories[segmentToken] = ProjectBrollGrounding
+                    .relevance(segment: segment.context, to: beat.transcript, brief: creativeBrief)?.rawValue ?? "direct"
                 pairs.insert(pair)
                 if seenSegmentTokens.insert(segmentToken).inserted {
                     segmentTokens.append(segmentToken)
@@ -2234,7 +2240,11 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                 if beatSegmentTokens.count >= limit { break }
             }
             if !beatSegmentTokens.isEmpty {
-                groups.append(ProjectFinishingCandidateGroup(anchorBeatID: beatToken, segmentIDs: beatSegmentTokens))
+                groups.append(ProjectFinishingCandidateGroup(
+                    anchorBeatID: beatToken,
+                    segmentIDs: beatSegmentTokens,
+                    relevanceCategories: beatRelevanceCategories
+                ))
             }
         }
         return FinishingCandidateSelection(
@@ -2273,7 +2283,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
             } else if let segment = allowedSegments[placement.segmentID] {
                 if let anchorBeatID = ids.beatIDsByToken[placement.anchorBeatID], selectedBeats.contains(anchorBeatID),
                    let anchorBeat = request.beats.first(where: { $0.id == anchorBeatID }) {
-                    if !ProjectBrollGrounding.isRelevant(segment: segment, to: anchorBeat.transcript) {
+                    if !ProjectBrollGrounding.isRelevant(segment: segment, to: anchorBeat.transcript, brief: request.creativeBrief) {
                         let labels = segment.visualLabels
                             .filter { $0.confidence >= 0.20 }
                             .prefix(6)
@@ -2283,7 +2293,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
                             " Local vision subjects/actions (unverified): \(($0.subjects + $0.actions).joined(separator: ", "))."
                         } ?? ""
                         let dialogue = String(anchorBeat.transcript.prefix(180))
-                        reason = "the sampled visual evidence does not support the anchored dialogue. Sampled labels: [\(labels)].\(localVisionDetails) Anchored transcript: “\(dialogue)”. Remove this cutaway or choose a segment whose visible evidence matches this line"
+                        reason = "the footage cannot support this passage as direct, contextual, or illustrative imagery. Keep contextual and illustrative cutaways for broad story beats; a specific event still needs matching visual evidence. Sampled labels: [\(labels)].\(localVisionDetails) Anchored transcript: “\(dialogue)”. Remove it or choose a safe segment/beat pair"
                     } else if segment.availableDurationSeconds < 0.4 {
                         reason = "the selected footage segment is shorter than the 0.4-second minimum"
                     } else if placement.rationale.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || placement.rationale.count > 180 {
@@ -2386,7 +2396,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
         )
         let json = String(decoding: (try? JSONEncoder.sorted.encode(context)) ?? Data("{}".utf8), as: UTF8.self)
         return """
-        Correct only the listed rejected finishing decisions. The narrative outline and all validated placements are already fixed and must be preserved. Return replacement B-roll placements only for the rejected choices, using only an exact segment/beat pair in `candidateGroups`. Never repeat an already preserved segment. A cutaway must pass the same concrete visual-label-to-dialogue check; if no candidate is suitable, omit it. Do not invent footage details or timing. Only correct the title or dialogue gain when the corresponding correction flag is true. Return the exact fields allowed by the schema.
+        Correct only the listed rejected finishing decisions. The narrative outline and all validated placements are already fixed and must be preserved. Return replacement B-roll placements only for the rejected choices, using only an exact segment/beat pair in `candidateGroups`. Never repeat an already preserved segment. Direct footage depicts the dialogue topic; contextual footage establishes a related setting, industry, people, or workflow; illustrative footage supports an abstract theme, mood, or continuity without claiming to prove a fact. A specific event or device action still needs matching visual evidence. If no safe candidate is suitable, omit the cutaway. Do not invent footage details or timing. Only correct the title or dialogue gain when the corresponding correction flag is true. Return the exact fields allowed by the schema.
         \(json)
         """
     }
@@ -3151,7 +3161,7 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
     """
 
     private static let projectFinishingPrompt = """
-    You are stage two of Framewise's local documentary editor. Return JSON matching the supplied schema for the validated narrative outline. Select at most 8 useful footage segment IDs and anchor each to a selected transcript beat. Copy only exact short S### segment and B### beat IDs. Use concrete sampled visual labels to connect footage to dialogue. When labels are broad, the separate local vision suggestion may identify a candidate through a specific observed subject or action, but it is unverified and cannot support a factual claim. Ignore its summary, composition, lighting, technical quality, and generic subjects as relevance evidence; a conflicting visible image wins. Broad framing words alone do not establish relevance. Prefer no cutaway over an unrelated or weakly supported one. The rationale states editorial purpose and must not describe an unverified action, person, repair, incident, or business detail. Optional midpoint images are mapped by imageNumber and show one frame only. Never claim the customer, mechanic, repair, or incident is shown unless the image directly supports that claim. Do not calculate timecodes, shot durations, timeline offsets, or tracks. The deterministic editor handles all frame math, trimming, placement, tracks, and silent B-roll audio. A segment description reports sampled frames, not every action. Do not create captions: selected transcript cues remain editable captions. An optional opening title may be suggested; the editor sets its duration. Dialogue gain, if needed, must stay within ±6 dB. Never invent IDs, media paths, claims, or dialogue. Set every unused optional field to null.
+    You are stage two of Framewise's local documentary editor. Return JSON matching the supplied schema for the validated narrative outline. Select at most 8 useful footage segment IDs and anchor each to a selected transcript beat. Copy only exact short S### segment and B### beat IDs. Use each pair's deterministic relevance category: direct footage depicts the topic; contextual footage establishes a related setting, industry, people, or workflow; illustrative footage supports an abstract theme, mood, pacing, or continuity without claiming to prove a fact. Do not force literal correspondence to every sentence. A concrete event, physical repair, or specific device action still requires matching visual evidence; broad contextual or illustrative footage must not imply that it shows the specific event. Use the creative brief for editorial intent. When labels are broad, the separate local vision suggestion may guide a candidate but cannot prove a factual claim. A visible image overrides a conflicting model description. The rationale states editorial purpose and must not describe an unverified action, person, repair, incident, or business detail. Optional midpoint images show one frame only. Do not calculate timecodes, shot durations, timeline offsets, or tracks. The deterministic editor handles all frame math, trimming, placement, tracks, and silent B-roll audio. A segment description reports sampled frames, not every action. Do not create captions: selected transcript cues remain editable captions. An optional opening title may be suggested; the editor sets its duration. Dialogue gain, if needed, must stay within ±6 dB. Never invent IDs, media paths, claims, or dialogue. Set every unused optional field to null.
     """
 
     private static let projectFinishingCorrectionPrompt = """

@@ -2005,6 +2005,42 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func brollGroundingSeparatesDirectContextualAndIllustrativeRelevance() {
+        let brakePad = [ProjectVisualLabel(name: "brake pad", confidence: 0.91)]
+        let garage = [
+            ProjectVisualLabel(name: "garage", confidence: 0.88),
+            ProjectVisualLabel(name: "machine", confidence: 0.81)
+        ]
+        let classroom = [
+            ProjectVisualLabel(name: "classroom", confidence: 0.92),
+            ProjectVisualLabel(name: "book", confidence: 0.84)
+        ]
+        let landscape = [ProjectVisualLabel(name: "landscape", confidence: 0.94)]
+        let headphones = [ProjectVisualLabel(name: "headphones", confidence: 0.96)]
+
+        #expect(ProjectBrollGrounding.relevance(
+            visualLabels: brakePad, to: "The brake pad was replaced yesterday."
+        ) == .direct)
+        #expect(ProjectBrollGrounding.relevance(
+            visualLabels: garage,
+            to: "The workshop software gives each customer a live progress update for every service job."
+        ) == .contextual)
+        #expect(ProjectBrollGrounding.relevance(
+            visualLabels: classroom,
+            to: "Teachers use a learning platform to help students track their progress."
+        ) == .contextual)
+        #expect(ProjectBrollGrounding.relevance(
+            visualLabels: landscape, to: "We believe trust gives every community a hopeful future."
+        ) == .illustrative)
+        #expect(ProjectBrollGrounding.relevance(
+            visualLabels: headphones, to: "We believe trust gives every community a hopeful future."
+        ) == nil)
+        #expect(ProjectBrollGrounding.relevance(
+            visualLabels: garage, to: "The brake pad was replaced yesterday."
+        ) == nil)
+    }
+
+    @Test
     func visualSuggestionCacheIsBoundToSourceModelAndAnalysisRevision() throws {
         let root = FileManager.default.temporaryDirectory
             .appending(path: "FramewiseVisualCache-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -2411,6 +2447,7 @@ struct ProjectEditorialPlanningTests {
         #expect(candidateGroups.contains {
             $0["anchorBeatID"] as? String == "B001"
                 && ($0["segmentIDs"] as? [String] ?? []).contains("S001")
+                && ($0["relevanceCategories"] as? [String: String])?["S001"] == "direct"
         })
     }
 
@@ -2498,7 +2535,7 @@ struct ProjectEditorialPlanningTests {
         let messages = try #require(correctionBody["messages"] as? [[String: Any]])
         let correction = messages.last?["content"] as? String ?? ""
         #expect(correction.contains("Correct only the listed rejected finishing decisions"))
-        #expect(correction.contains("does not support the anchored dialogue"))
+        #expect(correction.contains("cannot support this passage"))
         #expect(correction.contains("wheel"))
         #expect(correction.contains("fresh air"))
         #expect(correction.contains("S001"))
@@ -2737,7 +2774,7 @@ struct ProjectEditorialPlanningTests {
         #expect(plan.orderedBeatIDs.count == 3)
         #expect(plan.brollPlacements.isEmpty)
         #expect(plan.planningWarnings?.first?.contains("rejected") == true)
-        #expect(plan.planningWarnings?.first?.contains("sampled visual evidence does not support") == true)
+        #expect(plan.planningWarnings?.first?.contains("cannot support this passage") == true)
         let lastCorrection = try #require(try JSONSerialization.jsonObject(with: captured[4]) as? [String: Any])
         let messages = try #require(lastCorrection["messages"] as? [[String: Any]])
         let correction = messages.last?[

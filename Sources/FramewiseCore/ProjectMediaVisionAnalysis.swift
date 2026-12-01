@@ -50,7 +50,7 @@ public enum ProjectMediaVisionAnalyzer {
         guard limit > 0 else { return [] }
         func score(_ segment: ProjectEditorialFootageSegment) -> Int {
             beats.reduce(into: 0) { total, beat in
-                if ProjectBrollGrounding.isRelevant(segment: segment.context, to: beat.transcript) {
+                if ProjectBrollGrounding.isRelevant(segment: segment.context, to: beat.transcript, brief: creativeBrief) {
                     total += 1
                 }
             }

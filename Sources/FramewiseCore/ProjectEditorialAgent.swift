@@ -1,4 +1,5 @@
 import Foundation
+import NaturalLanguage
 
 /// Small, bounded tool surface for the experimental iterative editor.
 /// The tools express editorial intent; the existing project compiler owns time,
@@ -10,11 +11,13 @@ public enum ProjectEditorialAgentTools {
             tool("search_passages", "Find complete spoken passages by topic or wording. Returns stable B### IDs and measured duration.", [
                 "query": string("Words or topic to find", max: 120), "limit": integer("Results, 1 to 8", min: 1, max: 8)
             ], ["query"]),
-            tool("search_footage", "Find available cutaway segments by their sampled visual labels and description. IDs are stable S### values.", [
-                "query": string("Visible subject or scene to find", max: 100), "limit": integer("Results, 1 to 10", min: 1, max: 10)
-            ], ["query"]),
-            tool("make_rough_cut", "Create or replace the draft using complete passage IDs in story order. Include enough material for the requested runtime; never provide timestamps or durations.", [
-                "passage_ids": arrayOfStrings("Selected complete passages in intended story order", max: 48),
+            tool("search_footage", "Search cutaways for selected passage IDs. Results are grouped by passage and labeled direct, contextual, or illustrative. Specific factual claims still need matching visual evidence. IDs are stable S### values.", [
+                "query": string("Desired scene, activity, or visual tone", max: 100),
+                "passage_ids": arrayOfStrings("One to four selected B### passage IDs to search for", max: 4),
+                "limit": integer("Candidates per passage, 1 to 3", min: 1, max: 3)
+            ], ["query", "passage_ids"]),
+            tool("make_rough_cut", "Provide a generous pool of useful complete passage IDs in story order. Framewise selects a runtime-fitting subset and preserves the first and last passages; never provide timestamps or durations.", [
+                "passage_ids": arrayOfStrings("Candidate passages in intended story order; the first and last are protected", max: 48),
                 "intent": string("One-sentence editorial direction", max: 300),
                 "summary": string("Brief description grounded in selected dialogue", max: 700),
                 "picture_asset_id": nullableString("A### video ID only when the project has no existing video timeline", max: 8)
@@ -24,7 +27,7 @@ public enum ProjectEditorialAgentTools {
                 "passage_id": string("Current passage ID", max: 8),
                 "other_id": nullableString("Replacement passage ID, or destination passage ID for move/add", max: 8)
             ], ["action", "passage_id"]),
-            tool("add_cutaway", "Place a validated cutaway over a selected dialogue passage. Weak or unrelated visual evidence is rejected.", [
+            tool("add_cutaway", "Place a direct, contextual, or illustrative cutaway over a selected dialogue passage. Specific factual claims still need matching visual evidence.", [
                 "segment_id": string("Stable footage ID such as S014", max: 8),
                 "passage_id": string("Selected dialogue passage ID", max: 8),
                 "rationale": string("Short editorial reason grounded in visible labels", max: 180)
@@ -136,15 +139,6 @@ public struct ProjectEditorialAgentResult: Sendable {
 /// Deterministic local executor for the experimental agent's small tool set.
 /// It owns a draft copy and never commits changes to the caller's project.
 public struct ProjectEditorialAgentDraft: Sendable {
-    /// Search-only vocabulary families help a natural-language request find
-    /// evidence described with a nearby, common label (for example, workshop →
-    /// garage). They do not grant cutaway eligibility; `ProjectBrollGrounding`
-    /// remains the independent safety gate when an edit is applied.
-    private static let footageSearchConceptFamilies: [[String]] = [
-        ["workshop", "garage", "mechanic", "technician", "automotive"],
-        ["tool", "machine", "equipment"]
-    ]
-
     private struct Arguments: Decodable {
         var query: String?
         var limit: Int?
@@ -241,7 +235,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
                 guard canSearchFootage else {
                     return encode(["ok": false, "error": "Search is available once, after a rough cut. Reuse the existing shortlist and review the draft."])
                 }
-                let search = searchFootage(query: args.query ?? "", limit: args.limit ?? 6)
+                let search = searchFootage(query: args.query ?? "", passageIDs: args.passage_ids ?? [], limit: args.limit ?? 3)
                 if search["ok"] as? Bool != false { footageSearchCount += 1 }
                 result = search
             case "make_rough_cut":
@@ -331,48 +325,102 @@ public struct ProjectEditorialAgentDraft: Sendable {
             return ["ok": false, "error": "Enter one or more topic words.", "results": []]
         }
         let terms = words(query)
-        let indexed = request.beats.enumerated().compactMap { index, beat -> (Int, Int, ProjectEditorialBeatContext)? in
+        let embedding = NLEmbedding.sentenceEmbedding(for: .english)
+        let indexed = request.beats.enumerated().compactMap { index, beat -> (Double, Int, ProjectEditorialBeatContext)? in
             let text = words(beat.transcript)
             let overlap = terms.intersection(text).count
             let phraseBoost = beat.transcript.localizedCaseInsensitiveContains(query) ? 4 : 0
-            let score = overlap * 3 + phraseBoost
+            let distance = embedding?.distance(between: query, and: beat.transcript)
+            let semantic = distance.flatMap { $0.isFinite ? 1 - $0 : nil }
+            let score = Double(overlap * 3 + phraseBoost) + (semantic ?? 0)
             let token = tokenByBeatID[beat.id] ?? ""
-            return score > 0 && !revealedPassageTokens.contains(token) ? (score, index, beat) : nil
+            return (overlap > 0 || phraseBoost > 0 || (semantic ?? -1) > 0) && !revealedPassageTokens.contains(token) ? (score, index, beat) : nil
         }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
         let selected = indexed.prefix(min(8, max(1, limit))).map { $0.2 }
         for beat in selected {
             if let token = tokenByBeatID[beat.id] { revealedPassageTokens.insert(token) }
         }
         let results = selected.map(passage)
+        let revealedSeconds = revealedPassageTokens.compactMap { beatByToken[$0]?.availableDurationSeconds }.reduce(0, +)
         return ["ok": true, "query": String(query.prefix(120)), "count": results.count, "results": results,
+                "revealedPoolSeconds": rounded(revealedSeconds),
+                "targetMinimumSeconds": request.requestedDuration.map { rounded($0.minimumSeconds) as Any } ?? NSNull(),
+                "poolNote": "The revealed duration is an upper bound, not a guarantee of a coherent or feasible cut. Select a sufficiently large, relevant ordered pool; Framewise calculates the final subset.",
                 "note": results.isEmpty ? "No new passages matched. Search a different story topic." : "Full passages are shown; later searches will omit these IDs."]
     }
 
-    private func searchFootage(query: String, limit: Int) -> [String: Any] {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            return ["ok": false, "error": "Enter one visible subject or scene to find.", "results": []]
+    private func searchFootage(query: String, passageIDs: [String], limit: Int) -> [String: Any] {
+        let normalizedQuery = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !normalizedQuery.isEmpty else {
+            return ["ok": false, "error": "Describe the scene, activity, or visual tone to find.", "groups": []]
         }
-        let terms = footageSearchTerms(query)
-        let hits = request.segmentCatalog.enumerated().compactMap { index, segment -> (Int, Int, ProjectEditorialFootageSegment)? in
-            let evidence = footageSearchTerms(segment.context.semanticDescription + " " + segment.context.sourceName + " " + segment.context.visualLabels.map(\.name).joined(separator: " "))
-            let exactMatches = terms.intersection(evidence).count
-            let relatedConcepts = Self.footageSearchConceptFamilies.reduce(into: 0) { count, family in
-                let familyTerms = Set(family)
-                if !terms.isDisjoint(with: familyTerms), !evidence.isDisjoint(with: familyTerms) {
-                    count += 1
+        guard (1...4).contains(passageIDs.count), Set(passageIDs).count == passageIDs.count,
+              passageIDs.allSatisfy({ token in
+                  guard let beat = beatByToken[token] else { return false }
+                  return selectedBeatIDs.contains(beat.id)
+              }) else {
+            return ["ok": false, "error": "Use one to four unique selected B### passages from the current draft.", "groups": []]
+        }
+
+        let embedding = NLEmbedding.sentenceEmbedding(for: .english)
+        let normalizedLimit = min(3, max(1, limit))
+        let queryTerms = footageSearchTerms(normalizedQuery)
+        let primaryIDs = request.hasVideoTimeline ? request.primaryVideoAssetIDs : Set([primaryAssetID].compactMap { $0 })
+        var groups = [[String: Any]]()
+        var resultCount = 0
+        for passageToken in passageIDs {
+            guard let beat = beatByToken[passageToken] else { continue }
+            let hits = request.segmentCatalog.compactMap { segment -> (ProjectEditorialFootageSegment, ProjectBrollRelevanceCategory, Double?, Int)? in
+                guard segment.context.availableDurationSeconds >= 0.4,
+                      !primaryIDs.contains(segment.context.assetID),
+                      let relevance = ProjectBrollGrounding.relevance(segment: segment.context, to: beat.transcript, brief: request.creativeBrief) else { return nil }
+                let evidence = footageEvidence(segment)
+                let similarity: Double?
+                if let embedding {
+                    let distance = embedding.distance(between: normalizedQuery, and: evidence)
+                    similarity = distance.isFinite ? 1 - distance : nil
+                } else {
+                    similarity = nil
                 }
+                let lexicalMatches = queryTerms.intersection(footageSearchTerms(evidence)).count
+                return (segment, relevance, similarity, lexicalMatches)
+            }.sorted { left, right in
+                if let leftSimilarity = left.2, let rightSimilarity = right.2,
+                   leftSimilarity != rightSimilarity { return leftSimilarity > rightSimilarity }
+                if left.3 != right.3 { return left.3 > right.3 }
+                if left.0.context.sourceName != right.0.context.sourceName {
+                    return left.0.context.sourceName.localizedStandardCompare(right.0.context.sourceName) == .orderedAscending
+                }
+                if left.0.sourceStartFrame != right.0.sourceStartFrame { return left.0.sourceStartFrame < right.0.sourceStartFrame }
+                return left.0.id < right.0.id
             }
-            let score = exactMatches * 3 + relatedConcepts
-            return score > 0 ? (score, index, segment) : nil
-        }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
-        let results = hits.prefix(min(10, max(1, limit))).map { _, _, segment -> [String: Any] in
-            ["id": tokenBySegmentID[segment.id] ?? "", "source": segment.context.sourceName,
-             "description": String(segment.context.semanticDescription.prefix(220)),
-             "labels": segment.context.visualLabels.prefix(6).map(\.name),
-             "availableSeconds": rounded(segment.context.availableDurationSeconds)]
+            let candidates = hits.prefix(normalizedLimit).map { segment, category, _, _ -> [String: Any] in
+                ["id": tokenBySegmentID[segment.id] ?? "", "relevance": category.rawValue,
+                 "source": segment.context.sourceName,
+                 "description": String(segment.context.semanticDescription.prefix(220)),
+                 "labels": segment.context.visualLabels.prefix(6).map(\.name),
+                 "availableSeconds": rounded(segment.context.availableDurationSeconds)]
+            }
+            resultCount += candidates.count
+            groups.append([
+                "passageID": passageToken,
+                "text": String(beat.transcript.prefix(220)),
+                "candidates": candidates,
+                "note": candidates.isEmpty ? "No safe cutaway candidate for this passage; keep the interview visible." : "Choose imagery for its direct, contextual, or illustrative role; labels describe sampled frames only."
+            ])
         }
-        return ["ok": true, "count": results.count, "results": results,
-                "note": "Sampled labels describe frames only; they do not prove an event or action."]
+        return ["ok": true, "count": resultCount, "groups": groups,
+                "retrieval": embedding == nil ? "local_keyword_fallback" : "apple_sentence_embedding",
+                "note": "Semantic similarity ranks footage locally; it is not factual proof. Concrete claims still require matching visual evidence."]
+    }
+
+    private func footageEvidence(_ segment: ProjectEditorialFootageSegment) -> String {
+        let labels = segment.context.visualLabels
+            .filter { $0.confidence >= 0.20 }
+            .prefix(8)
+            .map { label in label.name }
+            .joined(separator: ", ")
+        return [segment.context.semanticDescription, labels].filter { !$0.isEmpty }.joined(separator: ". ")
     }
 
     private mutating func makeRoughCut(_ args: Arguments) throws -> [String: Any] {
@@ -474,7 +522,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
         }
         let primaryIDs = request.hasVideoTimeline ? request.primaryVideoAssetIDs : Set([primaryAssetID].compactMap { $0 })
         guard !primaryIDs.contains(segment.context.assetID),
-              ProjectBrollGrounding.isRelevant(segment: segment.context, to: beat.transcript) else {
+              let relevance = ProjectBrollGrounding.relevance(segment: segment.context, to: beat.transcript, brief: request.creativeBrief) else {
             throw ProjectEditorialPlanError.invalidBroll(segment.id, "sampled visual labels do not support this dialogue")
         }
         cutaways.append(ProjectBrollPlacement(segmentID: segment.id, anchorBeatID: beat.id, rationale: rationale))
@@ -482,7 +530,9 @@ public struct ProjectEditorialAgentDraft: Sendable {
         draftInspected = false
         do { compiledDraft = try compileCurrentDraft() }
         catch { cutaways.removeLast(); draftInspected = oldInspection; throw error }
-        return draftSummary(note: "Cutaway added after Framewise's visual relevance gate; the interview audio remains on its dialogue track.")
+        var response = draftSummary(note: "Cutaway added as \(relevance.rawValue) footage; the interview audio remains on its dialogue track.")
+        response["relevanceCategory"] = relevance.rawValue
+        return response
     }
 
     private func compileCurrentDraft() throws -> ProjectDocument {
@@ -516,8 +566,12 @@ public struct ProjectEditorialAgentDraft: Sendable {
                 "target": request.requestedDuration.map { ["min": $0.minimumSeconds, "max": $0.maximumSeconds] as Any } ?? NSNull(),
                 "passageCount": beats.count, "passages": beats,
                 "cutaways": cutaways.compactMap { placement -> [String: String]? in
-                    guard let segmentToken = tokenBySegmentID[placement.segmentID], let beatToken = tokenByBeatID[placement.anchorBeatID] else { return nil }
-                    return ["segment": segmentToken, "over": beatToken, "reason": placement.rationale]
+                    guard let segmentToken = tokenBySegmentID[placement.segmentID],
+                          let beatToken = tokenByBeatID[placement.anchorBeatID],
+                          let segment = segmentByToken[segmentToken],
+                          let beat = beatByToken[beatToken] else { return nil }
+                    let category = ProjectBrollGrounding.relevance(segment: segment.context, to: beat.transcript, brief: request.creativeBrief)?.rawValue ?? "unknown"
+                    return ["segment": segmentToken, "over": beatToken, "relevance": category, "reason": placement.rationale]
                 },
                 "warnings": warnings, "compiledClipCount": compiledDraft?.clips.count ?? 0,
                 "compiledCaptionCount": compiledDraft?.captions.count ?? 0]
@@ -537,17 +591,9 @@ public struct ProjectEditorialAgentDraft: Sendable {
 
     private func footageSearchTerms(_ value: String) -> Set<String> {
         Set(words(value).map { term in
-            switch term {
-            case "machinery", "machines": return "machine"
-            case "tools": return "tool"
-            case "workshops": return "workshop"
-            case "garages": return "garage"
-            case "mechanics": return "mechanic"
-            case "technicians": return "technician"
-            case "vehicles": return "vehicle"
-            case "automobiles": return "automobile"
-            default: return term
-            }
+            if term.count > 5, term.hasSuffix("ies") { return String(term.dropLast(3)) + "y" }
+            if term.count > 4, term.hasSuffix("s") { return String(term.dropLast()) }
+            return term
         })
     }
 

@@ -44,7 +44,8 @@ struct ProjectEditorialAgentTests {
             "segment_id": "S001", "passage_id": "B001", "rationale": "The sampled frame supports the outdoor-work line."
         ])))
         #expect(cutaway["ok"] as? Bool == true)
-        #expect(cutaway["cutaways"] as? [[String: String]] == [["segment": "S001", "over": "B001", "reason": "The sampled frame supports the outdoor-work line."]])
+        #expect(cutaway["relevanceCategory"] as? String == "direct")
+        #expect(cutaway["cutaways"] as? [[String: String]] == [["segment": "S001", "over": "B001", "relevance": "direct", "reason": "The sampled frame supports the outdoor-work line."]])
 
         let revised = try object(draft.execute(name: "revise_rough_cut", arguments: json([
             "action": "move", "passage_id": "B003", "other_id": "B002"
@@ -86,6 +87,7 @@ struct ProjectEditorialAgentTests {
     @Test
     func footageSearchMatchesNaturalLanguageWorkshopAndMachineryTerms() throws {
         var fixture = makeFixture()
+        fixture.project.captions[0].text = "The workshop platform sends every customer a progress update about the service job."
         let garageAsset = MediaAsset(
             name: "Workshop machinery shot", path: "/private/garage.mov",
             duration: .init(value: 10, timescale: 1), width: 1_920, height: 1_080, nominalFrameRate: 25
@@ -115,13 +117,28 @@ struct ProjectEditorialAgentTests {
             "picture_asset_id": "A001"
         ]))
 
-        let search = try object(draft.execute(name: "search_footage", arguments: try json([
-            "query": "workshop tools machinery", "limit": 6
+        let invalid = try object(draft.execute(name: "search_footage", arguments: try json([
+            "query": "workshop tools machinery", "passage_ids": ["B099"]
         ])))
-        let results = try #require(search["results"] as? [[String: Any]])
-        #expect(results.count == 1)
-        #expect(results.first?["id"] as? String == "S001")
-        #expect(results.first?["source"] as? String == "C0042.MP4")
+        #expect(invalid["ok"] as? Bool == false)
+        #expect(draft.canSearchFootage)
+        let search = try object(draft.execute(name: "search_footage", arguments: try json([
+            "query": "workshop tools machinery", "passage_ids": ["B001"], "limit": 3
+        ])))
+        let groups = try #require(search["groups"] as? [[String: Any]])
+        let group = try #require(groups.first(where: { $0["passageID"] as? String == "B001" }))
+        let candidates = try #require(group["candidates"] as? [[String: Any]])
+        #expect(candidates.count == 1)
+        #expect(candidates.first?["id"] as? String == "S001")
+        #expect(candidates.first?["source"] as? String == "C0042.MP4")
+        #expect(candidates.first?["relevance"] as? String == "contextual")
+        #expect(search["retrieval"] as? String == "apple_sentence_embedding")
+        #expect(!draft.canSearchFootage)
+        let cutaway = try object(draft.execute(name: "add_cutaway", arguments: try json([
+            "segment_id": "S001", "passage_id": "B001", "rationale": "Show the service setting around the customer update."
+        ])))
+        #expect(cutaway["ok"] as? Bool == true)
+        #expect(cutaway["relevanceCategory"] as? String == "contextual")
         #expect(draft.hasDraft)
     }
 
@@ -150,7 +167,7 @@ struct ProjectEditorialAgentTests {
         #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("search_footage"))
         #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("inspect_draft"))
 
-        _ = draft.execute(name: "search_footage", arguments: try json(["query": "outdoor landscape", "limit": 6]))
+        _ = draft.execute(name: "search_footage", arguments: try json(["query": "outdoor landscape", "passage_ids": ["B001"], "limit": 3]))
         #expect(!toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("search_footage"))
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
         #expect(!toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains("inspect_draft"))
@@ -192,6 +209,8 @@ struct ProjectEditorialAgentTests {
         let recovery = try object(draft.execute(name: "search_passages", arguments: try json(["query": "fourth thought", "limit": 1])))
         let recoveryResults = try #require(recovery["results"] as? [[String: Any]])
         #expect(recoveryResults.first?["id"] as? String == "B004")
+        #expect(recovery["revealedPoolSeconds"] as? Double == 4)
+        #expect(recovery["targetMinimumSeconds"] as? Double == 3)
         #expect(draft.canSearchPassages == true)
         let made = try object(draft.execute(name: "make_rough_cut", arguments: try json([
             "passage_ids": ["B001", "B002", "B004"],

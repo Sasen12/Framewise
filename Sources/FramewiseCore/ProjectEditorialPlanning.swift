@@ -190,10 +190,17 @@ public struct ProjectEditorialFootageSegment: Hashable, Sendable, Identifiable {
     }
 }
 
-/// Conservative, deterministic relevance check for cutaways. Broad visual labels
-/// are useful only when they connect to the meaning of the anchored dialogue.
-/// The planner may suggest a cutaway, but it cannot make an unrelated image
-/// authoritative by adding a persuasive rationale.
+public enum ProjectBrollRelevanceCategory: String, Codable, Hashable, Sendable {
+    case direct
+    case contextual
+    case illustrative
+}
+
+/// Deterministic editorial relevance classification for cutaways. Direct shots
+/// depict a topic named in dialogue; contextual shots establish its place,
+/// industry, people, or workflow; illustrative shots support an abstract theme
+/// without being evidence for a specific claim. A model rationale alone cannot
+/// make an unrelated image authoritative.
 public enum ProjectBrollGrounding {
     private static let stopWords: Set<String> = [
         "a", "an", "and", "are", "as", "at", "be", "been", "being", "but", "by", "for", "from",
@@ -231,17 +238,73 @@ public enum ProjectBrollGrounding {
         // broad electronics family below is suitable only for generic language.
         ["phone", "smartphone", "mobilephone"],
         ["computer", "laptop", "desktop", "monitor", "computermonitor", "workstation"],
-        ["tablet", "ipad"],
-        ["software", "website", "email", "message", "digital", "app", "platform"],
-        ["invoice", "report", "record", "history", "receipt", "ledger", "logbook"]
+        ["tablet", "ipad"]
+    ]
+    private struct ContextualAssociation {
+        var domainTerms: Set<String>
+        var workflowTerms: Set<String>
+        var visualTerms: Set<String>
+    }
+    /// These pair broad story/workflow language with scenes that establish a
+    /// related setting. They do not override the specific-claim guard above.
+    private static let contextualAssociations: [ContextualAssociation] = [
+        .init(
+            domainTerms: Set(["automotive", "vehicle", "car", "repair", "service", "mechanic", "workshop", "garage"]),
+            workflowTerms: Set(["customer", "job", "progress", "platform", "software", "message", "trust", "transparency", "recommendation", "record", "charge", "history", "management", "business"]),
+            visualTerms: Set(["workshop", "garage", "mechanic", "technician", "automobile", "vehicle", "car", "truck", "machine", "tool", "wheel", "tire", "rim", "computer", "document", "sign", "building"])
+        ),
+        .init(
+            domainTerms: Set(["business", "company", "shop", "store", "customer", "client"]),
+            workflowTerms: Set(["management", "team", "sales", "operation", "service", "workflow", "software", "platform", "progress", "communication", "trust", "transparency", "document", "record", "invoice"]),
+            visualTerms: Set(["office", "workplace", "retail", "storefront", "shop", "computer", "document", "paperwork", "meeting", "building", "product", "register", "table"])
+        ),
+        .init(
+            domainTerms: Set(["health", "healthcare", "medical", "patient", "care", "clinic"]),
+            workflowTerms: Set(["treatment", "appointment", "record", "software", "platform", "service"]),
+            visualTerms: Set(["hospital", "clinic", "nurse", "doctor", "patient", "medical", "computer", "document", "bed", "room"])
+        ),
+        .init(
+            domainTerms: Set(["education", "school", "class", "student", "teacher"]),
+            workflowTerms: Set(["lesson", "learning", "training", "course", "software", "platform", "progress"]),
+            visualTerms: Set(["school", "classroom", "student", "teacher", "book", "desk", "blackboard", "computer", "presentation"])
+        ),
+        .init(
+            domainTerms: Set(["construction", "site", "contractor", "building"]),
+            workflowTerms: Set(["project", "safety", "schedule", "software", "management", "progress"]),
+            visualTerms: Set(["construction", "building", "site", "worker", "tool", "machine", "helmet", "scaffold", "crane"])
+        ),
+        .init(
+            domainTerms: Set(["restaurant", "food", "kitchen", "cafe"]),
+            workflowTerms: Set(["menu", "order", "customer", "service", "booking", "software", "platform", "management"]),
+            visualTerms: Set(["restaurant", "kitchen", "chef", "food", "menu", "table", "cafe", "dining"])
+        )
+    ]
+    private static let abstractThemeTerms: Set<String> = [
+        "trust", "transparency", "future", "growth", "opportunity", "challenge", "community",
+        "relationship", "care", "quality", "journey", "confidence", "hope", "resilience",
+        "belonging", "change", "identity", "values", "ambition", "support"
+    ]
+    private static let illustrativeVisualTerms: Set<String> = [
+        "landscape", "nature", "outdoor", "sky", "water", "forest", "road", "street", "building",
+        "window", "light", "sunset", "sunrise", "hands", "book", "page", "city", "team", "collaboration", "meeting",
+        "conversation", "smiling", "handshake", "journey"
     ]
 
-    public static func isRelevant(visualLabels: [ProjectVisualLabel], to transcript: String) -> Bool {
+    public static func isRelevant(visualLabels: [ProjectVisualLabel], to transcript: String, brief: String? = nil) -> Bool {
+        relevance(visualLabels: visualLabels, to: transcript, brief: brief) != nil
+    }
+
+    public static func relevance(
+        visualLabels: [ProjectVisualLabel],
+        to transcript: String,
+        brief: String? = nil
+    ) -> ProjectBrollRelevanceCategory? {
         let transcriptTerms = informativeTerms(in: transcript).subtracting(genericHumanTerms)
-        guard !transcriptTerms.isEmpty else { return false }
+        let contextTerms = transcriptTerms.union(informativeTerms(in: brief ?? "").subtracting(genericHumanTerms))
+        guard !transcriptTerms.isEmpty else { return nil }
         let visualTerms = informativeTerms(in: visualLabels.filter { $0.confidence >= 0.20 }.map(\.name).joined(separator: " "))
             .subtracting(genericHumanTerms)
-        guard !visualTerms.isEmpty else { return false }
+        guard !visualTerms.isEmpty else { return nil }
         let specificTranscriptFamilies = Set(specificConceptFamilies.enumerated().compactMap { index, family in
             transcriptTerms.isDisjoint(with: Set(family)) ? nil : index
         })
@@ -249,20 +312,28 @@ public enum ProjectBrollGrounding {
             let specificVisualFamilies = Set(specificConceptFamilies.enumerated().compactMap { index, family in
                 visualTerms.isDisjoint(with: Set(family)) ? nil : index
             })
-            return !specificTranscriptFamilies.isDisjoint(with: specificVisualFamilies)
+            return !specificTranscriptFamilies.isDisjoint(with: specificVisualFamilies) ? .direct : nil
         }
-        if !transcriptTerms.isDisjoint(with: visualTerms) { return true }
+        if !transcriptTerms.isDisjoint(with: visualTerms) { return .direct }
         let transcriptFamilies = Set(conceptFamilies.enumerated().compactMap { index, family in
             transcriptTerms.isDisjoint(with: Set(family)) ? nil : index
         })
         let visualFamilies = Set(conceptFamilies.enumerated().compactMap { index, family in
             visualTerms.isDisjoint(with: Set(family)) ? nil : index
         })
-        return !transcriptFamilies.isDisjoint(with: visualFamilies)
+        if !transcriptFamilies.isDisjoint(with: visualFamilies) { return .contextual }
+        if contextualAssociations.contains(where: { association in
+            !contextTerms.isDisjoint(with: association.domainTerms)
+                && !contextTerms.isDisjoint(with: association.workflowTerms)
+                && !visualTerms.isDisjoint(with: association.visualTerms)
+        }) { return .contextual }
+        if !transcriptTerms.isDisjoint(with: abstractThemeTerms),
+           !visualTerms.isDisjoint(with: illustrativeVisualTerms) { return .illustrative }
+        return nil
     }
 
-    public static func hasStrongLabelEvidence(segment: ProjectEditorialSegmentContext, to transcript: String) -> Bool {
-        isRelevant(visualLabels: segment.visualLabels, to: transcript)
+    public static func hasStrongLabelEvidence(segment: ProjectEditorialSegmentContext, to transcript: String, brief: String? = nil) -> Bool {
+        isRelevant(visualLabels: segment.visualLabels, to: transcript, brief: brief)
     }
 
     /// Returns a small, stable shortlist for one dialogue passage. This only
@@ -272,7 +343,8 @@ public enum ProjectBrollGrounding {
     public static func rankedCandidates(
         _ segments: [ProjectEditorialFootageSegment],
         for transcript: String,
-        limit: Int
+        limit: Int,
+        brief: String? = nil
     ) -> [ProjectEditorialFootageSegment] {
         guard limit > 0 else { return [] }
         let transcriptTerms = informativeTerms(in: transcript).subtracting(genericHumanTerms)
@@ -280,7 +352,7 @@ public enum ProjectBrollGrounding {
 
         let ranked = segments.compactMap { segment -> (segment: ProjectEditorialFootageSegment, exact: Int, family: Int, confidence: Double)? in
             guard segment.context.availableDurationSeconds >= 0.4,
-                  isRelevant(segment: segment.context, to: transcript) else { return nil }
+                  isRelevant(segment: segment.context, to: transcript, brief: brief) else { return nil }
             let labels = segment.context.visualLabels.filter { $0.confidence >= 0.20 }
             var visualTerms = informativeTerms(in: labels.map(\.name).joined(separator: " "))
                 .subtracting(genericHumanTerms)
@@ -327,8 +399,16 @@ public enum ProjectBrollGrounding {
     /// relevance, but only through concrete observed subjects or actions. Framing,
     /// lighting, quality, summaries, and the language model's editorial rationale
     /// never count as topical evidence.
-    public static func isRelevant(segment: ProjectEditorialSegmentContext, to transcript: String) -> Bool {
-        if isRelevant(visualLabels: segment.visualLabels, to: transcript) { return true }
+    public static func isRelevant(segment: ProjectEditorialSegmentContext, to transcript: String, brief: String? = nil) -> Bool {
+        relevance(segment: segment, to: transcript, brief: brief) != nil
+    }
+
+    public static func relevance(
+        segment: ProjectEditorialSegmentContext,
+        to transcript: String,
+        brief: String? = nil
+    ) -> ProjectBrollRelevanceCategory? {
+        if let category = relevance(visualLabels: segment.visualLabels, to: transcript, brief: brief) { return category }
         guard let suggestion = segment.visualSuggestion,
               suggestion.segmentID == segment.id,
               !suggestion.modelName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
@@ -339,23 +419,25 @@ public enum ProjectBrollGrounding {
               (suggestion.subjects + suggestion.actions).allSatisfy({
                   let value = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                   return !value.isEmpty && value.count <= 64
-              }) else { return false }
+              }) else { return nil }
         let observedDetails = (suggestion.subjects + suggestion.actions)
             .joined(separator: " ")
             .prefix(800)
-        guard !observedDetails.isEmpty else { return false }
-        return isRelevant(
+        guard !observedDetails.isEmpty else { return nil }
+        return relevance(
             visualLabels: [ProjectVisualLabel(name: String(observedDetails), confidence: 1)],
-            to: transcript
+            to: transcript,
+            brief: brief
         )
     }
 
     public static func reliesOnUnverifiedVision(
         segment: ProjectEditorialSegmentContext,
-        to transcript: String
+        to transcript: String,
+        brief: String? = nil
     ) -> Bool {
-        !hasStrongLabelEvidence(segment: segment, to: transcript)
-            && isRelevant(segment: segment, to: transcript)
+        !hasStrongLabelEvidence(segment: segment, to: transcript, brief: brief)
+            && isRelevant(segment: segment, to: transcript, brief: brief)
     }
 
     /// The producer's confidence is explicitly uncalibrated. This conservative
@@ -1370,7 +1452,7 @@ public enum ProjectEditorialPlanCompiler {
                 throw ProjectEditorialPlanError.invalidBroll(placement.segmentID, "anchor, segment range, or editorial intent is invalid")
             }
             guard let anchorBeat = beatsByID[placement.anchorBeatID],
-                  ProjectBrollGrounding.isRelevant(segment: segment.context, to: anchorBeat.transcript) else {
+                  ProjectBrollGrounding.isRelevant(segment: segment.context, to: anchorBeat.transcript, brief: request.creativeBrief) else {
                 throw ProjectEditorialPlanError.invalidBroll(
                     placement.segmentID,
                     "the sampled visual evidence does not support the anchored dialogue; keep the interview or choose a more relevant cutaway"
