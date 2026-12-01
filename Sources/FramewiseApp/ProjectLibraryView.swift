@@ -15,6 +15,7 @@ struct ProjectLibraryView: View {
     @State private var layout = Layout.grid
     @State private var sortOrder = SortOrder.recent
     @State private var showsNewProject = false
+    @AppStorage("Framewise.Library.thumbnailSize") private var thumbnailSize = 300.0
     @AppStorage("Framewise.Library.newProjectRequested") private var newProjectRequested = false
 
     private var visibleProjects: [RecentProjectEntry] {
@@ -39,6 +40,7 @@ struct ProjectLibraryView: View {
                 Group {
                     if layout == .grid {
                         projectGrid
+                        if visibleProjects.isEmpty { emptyLibraryMessage }
                     } else {
                         LazyVStack(spacing: 4) {
                             ForEach(visibleProjects) { entry in projectRow(entry) }
@@ -46,10 +48,9 @@ struct ProjectLibraryView: View {
                         }
                     }
                 }
-                .frame(maxWidth: 1_180, alignment: .leading)
-                .frame(maxWidth: .infinity, alignment: .center)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.horizontal, 28)
-                .padding(.vertical, 28)
+                .padding(.vertical, 24)
             }
 
             Divider()
@@ -62,53 +63,34 @@ struct ProjectLibraryView: View {
             if requested { presentRequestedNewProject() }
         }
         .sheet(isPresented: $showsNewProject) {
-            NewProjectSheet(library: library) { url in
+            NewProjectSheet(library: library) { url, startingMedia in
                 store.openProject(at: url)
+                guard !startingMedia.isEmpty else { return }
+                Task { await store.importMedia(startingMedia) }
             }
         }
     }
 
-    @ViewBuilder
     private var projectGrid: some View {
-        if visibleProjects.isEmpty {
-            VStack(spacing: 20) {
-                newProjectTile.frame(width: 360)
-                emptyLibraryMessage
-            }
-            .frame(maxWidth: .infinity)
-        } else if visibleProjects.count <= 2 {
-            ViewThatFits(in: .horizontal) {
-                HStack(alignment: .top, spacing: 22) {
-                    newProjectTile.frame(width: 360)
-                    ForEach(visibleProjects) { entry in
-                        projectTile(entry).frame(width: 360)
-                    }
-                }
-                adaptiveProjectGrid
-            }
-            .frame(maxWidth: .infinity, alignment: .center)
-        } else {
-            adaptiveProjectGrid
-        }
-    }
-
-    private var adaptiveProjectGrid: some View {
         LazyVGrid(
-            columns: [GridItem(.adaptive(minimum: 278, maximum: 360), spacing: 22, alignment: .topLeading)],
-            alignment: .center,
-            spacing: 26
+            columns: [GridItem(.adaptive(minimum: CGFloat(thumbnailSize), maximum: CGFloat(thumbnailSize)), spacing: 22, alignment: .topLeading)],
+            alignment: .leading,
+            spacing: 24
         ) {
             newProjectTile
-            ForEach(visibleProjects) { entry in projectTile(entry) }
+            ForEach(visibleProjects) { entry in
+                projectTile(entry).frame(width: CGFloat(thumbnailSize))
+            }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text("Projects")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("Local project library")
+                Text("Project Manager")
+                    .font(.system(size: 22, weight: .semibold))
+                Text("Framewise projects on this Mac")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -148,12 +130,25 @@ struct ProjectLibraryView: View {
 
     private var libraryToolbar: some View {
         HStack(spacing: 9) {
-            Label("On This Mac", systemImage: "internaldrive")
+            Label("Local Projects", systemImage: "internaldrive")
                 .font(.system(size: 12, weight: .semibold))
             Text("\(visibleProjects.count) of \(library.projects.count) projects")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
+            Image(systemName: "minus.magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Slider(value: $thumbnailSize, in: 210...390, step: 15)
+                .frame(width: 105)
+                .help("Project thumbnail size")
+                .accessibilityLabel("Project thumbnail size")
+            Image(systemName: "plus.magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            Divider().frame(height: 18).padding(.horizontal, 4)
             if let folder = library.defaultProjectFolderURL {
                 Text(folder.abbreviatedPath)
                     .font(.system(size: 10, design: .monospaced))
@@ -169,21 +164,32 @@ struct ProjectLibraryView: View {
 
     private var newProjectTile: some View {
         Button { showsNewProject = true } label: {
-            VStack(spacing: 10) {
-                RoundedRectangle(cornerRadius: 8)
-                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.6))
+            VStack(alignment: .leading, spacing: 9) {
+                RoundedRectangle(cornerRadius: 7)
+                    .fill(Color(nsColor: .controlBackgroundColor).opacity(0.5))
                     .overlay {
-                        RoundedRectangle(cornerRadius: 8)
-                            .strokeBorder(.quaternary, style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
-                        Image(systemName: "plus")
-                            .font(.system(size: 29, weight: .light))
-                            .foregroundStyle(Color.accentColor)
+                        RoundedRectangle(cornerRadius: 7)
+                            .strokeBorder(Color.primary.opacity(0.2), style: StrokeStyle(lineWidth: 1, dash: [5, 5]))
+                        VStack(spacing: 8) {
+                            Image(systemName: "plus.square.on.square")
+                                .font(.system(size: 32, weight: .light))
+                                .foregroundStyle(Color.accentColor)
+                            Text("CREATE PROJECT")
+                                .font(.system(size: 9, weight: .bold))
+                                .tracking(1.2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .aspectRatio(16.0 / 9.0, contentMode: .fit)
-                Text("New Project")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(.primary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("New Project")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(.primary)
+                    Text("Set a sequence and bring in footage")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                }
             }
             .contentShape(Rectangle())
         }
@@ -233,6 +239,12 @@ struct ProjectLibraryView: View {
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
+                    if let editingDetails = entry.editingDetails {
+                        Text(editingDetails)
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
                 }
             }
             .contentShape(Rectangle())
@@ -259,6 +271,11 @@ struct ProjectLibraryView: View {
                     Text(entry.activityDescription)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
+                    if let editingDetails = entry.editingDetails {
+                        Text(editingDetails)
+                            .font(.system(size: 9, design: .monospaced))
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 Spacer()
                 Text(entry.url.deletingLastPathComponent().abbreviatedPath)
@@ -299,7 +316,7 @@ struct ProjectLibraryView: View {
                 .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 28)
+        .padding(.vertical, 20)
         .accessibilityElement(children: .combine)
     }
 
@@ -368,14 +385,15 @@ struct ProjectLibraryView: View {
 private struct NewProjectSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Bindable var library: RecentProjectsLibrary
-    let onOpen: (URL) -> Void
+    let onOpen: (URL, [URL]) -> Void
 
     @State private var projectName = "Untitled Project"
     @State private var frameRate = FrameRate.fps25
     @State private var folderURL: URL
+    @State private var startingMedia: [URL] = []
     @State private var errorMessage: String?
 
-    init(library: RecentProjectsLibrary, onOpen: @escaping (URL) -> Void) {
+    init(library: RecentProjectsLibrary, onOpen: @escaping (URL, [URL]) -> Void) {
         self.library = library
         self.onOpen = onOpen
         let defaultFolder = library.defaultProjectFolderURL
@@ -392,36 +410,109 @@ private struct NewProjectSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 18) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("New Project")
-                    .font(.system(size: 20, weight: .semibold))
-                Text("Choose a name, sequence frame rate and save location.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-
-            Form {
-                TextField("Project name", text: $projectName)
-                    .accessibilityLabel("Project name")
-                Picker("Frame rate", selection: $frameRate) {
-                    Text("24 fps · Film").tag(FrameRate.fps24)
-                    Text("25 fps · PAL").tag(FrameRate.fps25)
-                    Text("29.97 fps · NTSC").tag(FrameRate.fps2997)
-                    Text("30 fps").tag(FrameRate.fps30)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 12) {
+                Image(systemName: "film.stack")
+                    .font(.system(size: 22, weight: .medium))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 42, height: 42)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("New Project")
+                        .font(.system(size: 19, weight: .semibold))
+                    Text("Set up a sequence and add source footage.")
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
                 }
-                LabeledContent("Location") {
-                    HStack(spacing: 8) {
+                Spacer()
+            }
+            .padding(.bottom, 20)
+
+            HStack(alignment: .top, spacing: 18) {
+                VStack(alignment: .leading, spacing: 14) {
+                    projectSetupSection("PROJECT", systemImage: "doc.text") {
+                        TextField("Project name", text: $projectName)
+                            .textFieldStyle(.roundedBorder)
+                            .accessibilityLabel("Project name")
+                        Picker("Sequence frame rate", selection: $frameRate) {
+                            Text("24 fps · Film").tag(FrameRate.fps24)
+                            Text("25 fps · PAL").tag(FrameRate.fps25)
+                            Text("29.97 fps · NTSC").tag(FrameRate.fps2997)
+                            Text("30 fps").tag(FrameRate.fps30)
+                        }
+                        .accessibilityLabel("Sequence frame rate")
+                    }
+
+                    projectSetupSection("SAVE LOCATION", systemImage: "folder") {
                         Text(folderURL.abbreviatedPath)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                            .lineLimit(2)
                             .truncationMode(.middle)
-                        Button("Choose…", action: chooseFolder)
+                        Button("Choose Folder…", action: chooseFolder)
                     }
                 }
+
+                Rectangle()
+                    .fill(Color.primary.opacity(0.1))
+                    .frame(width: 1)
+
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Label("Starting Media", systemImage: "film")
+                            .font(.system(size: 12, weight: .semibold))
+                        Spacer()
+                        Button("Add Footage…", action: chooseStartingMedia)
+                    }
+                    Text("Video and audio will be added to the Media Pool after the project opens. Original files stay where they are.")
+                        .font(.system(size: 10))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+
+                    if startingMedia.isEmpty {
+                        Label("No footage selected", systemImage: "tray")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.tertiary)
+                            .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
+                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
+                    } else {
+                        ScrollView {
+                            VStack(spacing: 0) {
+                                ForEach(startingMedia, id: \.standardizedFileURL.path) { url in
+                                    HStack(spacing: 8) {
+                                        Image(systemName: "film")
+                                            .foregroundStyle(.secondary)
+                                        Text(url.lastPathComponent)
+                                            .lineLimit(1)
+                                            .frame(maxWidth: .infinity, alignment: .leading)
+                                        Button {
+                                            startingMedia.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
+                                        } label: {
+                                            Image(systemName: "minus.circle")
+                                        }
+                                        .buttonStyle(.borderless)
+                                        .help("Remove \(url.lastPathComponent)")
+                                        .accessibilityLabel("Remove \(url.lastPathComponent)")
+                                    }
+                                    .font(.system(size: 10))
+                                    .padding(.vertical, 6)
+                                    Divider()
+                                }
+                            }
+                        }
+                        .frame(maxHeight: 132)
+                    }
+
+                    if !startingMedia.isEmpty {
+                        Text("\(startingMedia.count) source item\(startingMedia.count == 1 ? "" : "s") selected")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .formStyle(.grouped)
+            .padding(16)
+            .background(Color(nsColor: .controlBackgroundColor).opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
 
             if let errorMessage {
                 Label(errorMessage, systemImage: "exclamationmark.triangle")
@@ -431,7 +522,7 @@ private struct NewProjectSheet: View {
             }
 
             HStack {
-                Text("Original media stays in its current location.")
+                Text("\(Int(frameRate.framesPerSecond.rounded())) fps · Original media stays in place")
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -442,7 +533,22 @@ private struct NewProjectSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 560)
+        .frame(width: 720, height: 500)
+    }
+
+    private func projectSetupSection<Content: View>(
+        _ title: String,
+        systemImage: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Label(title, systemImage: systemImage)
+                .font(.system(size: 9, weight: .bold))
+                .tracking(0.8)
+                .foregroundStyle(.secondary)
+            content()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func chooseFolder() {
@@ -454,6 +560,23 @@ private struct NewProjectSheet: View {
         panel.directoryURL = folderURL
         panel.message = "Choose where to save this project"
         if panel.runModal() == .OK, let url = panel.url { folderURL = url }
+    }
+
+    private func chooseStartingMedia() {
+        let panel = NSOpenPanel()
+        panel.title = "Add Starting Footage"
+        panel.allowedContentTypes = [.movie, .audio]
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.directoryURL = folderURL
+        panel.message = "Select video or audio to add to the new project's Media Pool"
+        if panel.runModal() == .OK {
+            var seen = Set(startingMedia.map { $0.standardizedFileURL.path })
+            for url in panel.urls where seen.insert(url.standardizedFileURL.path).inserted {
+                startingMedia.append(url)
+            }
+        }
     }
 
     private func createProject() {
@@ -476,7 +599,7 @@ private struct NewProjectSheet: View {
             try ProjectRepository.save(ProjectDocument(name: name, frameRate: frameRate), to: destination)
             library.setDefaultProjectFolder(folderURL)
             dismiss()
-            onOpen(destination)
+            onOpen(destination, startingMedia)
         } catch {
             errorMessage = "Framewise couldn't create this project: \(error.localizedDescription)"
         }

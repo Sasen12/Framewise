@@ -11,6 +11,10 @@ struct RecentProjectEntry: Codable, Hashable, Identifiable {
     var name: String
     var lastOpened: Date?
     var modifiedAt: Date?
+    var sourceCount: Int? = nil
+    var clipCount: Int? = nil
+    var sequenceFrameRate: Double? = nil
+    var durationSeconds: Double? = nil
     var id: String { path }
 
     var url: URL { URL(fileURLWithPath: path) }
@@ -20,6 +24,25 @@ struct RecentProjectEntry: Codable, Hashable, Identifiable {
         if let lastOpened { return "Opened \(lastOpened.formatted(.relative(presentation: .named)))" }
         if let modifiedAt { return "Modified \(modifiedAt.formatted(.relative(presentation: .named)))" }
         return "Framewise project"
+    }
+
+    var editingDetails: String? {
+        var details: [String] = []
+        if let sourceCount { details.append("\(sourceCount) media") }
+        if let clipCount { details.append("\(clipCount) clips") }
+        if let sequenceFrameRate {
+            details.append("\(sequenceFrameRate.formatted(.number.precision(.fractionLength(0...3)))) fps")
+        }
+        if let durationSeconds, durationSeconds > 0 {
+            let totalSeconds = Int(durationSeconds.rounded())
+            let hours = totalSeconds / 3_600
+            let minutes = (totalSeconds % 3_600) / 60
+            let seconds = totalSeconds % 60
+            details.append(hours > 0
+                ? String(format: "%d:%02d:%02d", hours, minutes, seconds)
+                : String(format: "%d:%02d", minutes, seconds))
+        }
+        return details.isEmpty ? nil : details.joined(separator: "  ·  ")
     }
 }
 
@@ -56,11 +79,17 @@ final class RecentProjectsLibrary {
         let path = url.standardizedFileURL.path
         let project = try? ProjectRepository.load(from: url)
         let name = project?.name ?? url.deletingPathExtension().lastPathComponent
+        let fps = project?.frameRate.framesPerSecond
+        let duration = project.map { Double($0.durationFrames) / $0.frameRate.framesPerSecond }
         var dismissed = Set(defaults.stringArray(forKey: dismissedKey) ?? [])
         dismissed.remove(path)
         defaults.set(Array(dismissed), forKey: dismissedKey)
         projects.removeAll { $0.path == path }
-        projects.insert(RecentProjectEntry(path: path, name: name, lastOpened: .now, modifiedAt: project?.modifiedAt), at: 0)
+        projects.insert(RecentProjectEntry(
+            path: path, name: name, lastOpened: .now, modifiedAt: project?.modifiedAt,
+            sourceCount: project?.mediaAssets.count, clipCount: project?.clips.count,
+            sequenceFrameRate: fps, durationSeconds: duration
+        ), at: 0)
         projects = Array(projects.prefix(32))
         thumbnails[path] = nil
         persist()
@@ -93,7 +122,10 @@ final class RecentProjectsLibrary {
                           let project = try? ProjectRepository.load(from: url) else { return nil }
                     return RecentProjectEntry(
                         path: url.standardizedFileURL.path, name: project.name,
-                        lastOpened: nil, modifiedAt: project.modifiedAt
+                        lastOpened: nil, modifiedAt: project.modifiedAt,
+                        sourceCount: project.mediaAssets.count, clipCount: project.clips.count,
+                        sequenceFrameRate: project.frameRate.framesPerSecond,
+                        durationSeconds: Double(project.durationFrames) / project.frameRate.framesPerSecond
                     )
                 }
         }.value
