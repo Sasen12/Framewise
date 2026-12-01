@@ -185,6 +185,12 @@ I opened the populated disposable Workroo review project and confirmed the viewe
 
 Arm64 Debug build succeeded with the existing stale-CoreSimulator warning, and `git diff --check` passed. The full regression suite was not run during this visual refinement.
 
+### 2 December 2026 — Caption selection and export entry point
+
+Selecting the first caption moved the playhead to 00:00.800 and updated the contextual Inspector to that caption. The Program view rendered plain white caption text without the black backplate. Its underlying picture showed an AVFoundation “operation could not be completed” state in this disposable review project, so this visual check does not establish caption contrast against footage. Selecting `clip_000.mp4` left the viewer in a preparing state while its media tile remained generic; this appears to be a media-read/preview issue in the review copy and remains undiagnosed.
+
+The Export toolbar action opens the native macOS `Export Video` save sheet with a `.mov` filename and destination. I cancelled without starting an export. The production backend currently uses Highest Quality MOV and writes an SRT sidecar when captions exist; the save sheet does not expose codec, resolution or quality choices. Preserve truthful controls if this surface is expanded; do not present settings the export engine cannot honor.
+
 ### Reference material
 
 - DaVinci Resolve 21.1 Reference Manual: [Blackmagic Design manual](https://documents.blackmagicdesign.com/UserManuals/DaVinci_Resolve_21.1_Reference_Manual.pdf)
