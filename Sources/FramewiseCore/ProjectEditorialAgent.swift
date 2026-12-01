@@ -1,0 +1,426 @@
+import Foundation
+
+/// Small, bounded tool surface for the experimental iterative editor.
+/// The tools express editorial intent; the existing project compiler owns time,
+/// source ranges, track placement, validation, and project mutation.
+public enum ProjectEditorialAgentTools {
+    public static var definitions: [[String: Any]] {
+        [
+            tool("inspect_project", "Summarize the brief, target, tracks, footage, transcripts, and current timeline.", [:], []),
+            tool("search_passages", "Find complete spoken passages by topic or wording. Returns stable B### IDs and measured duration.", [
+                "query": string("Words or topic to find", max: 120), "limit": integer("Results, 1 to 12", min: 1, max: 12)
+            ], ["query"]),
+            tool("get_passage", "Retrieve one complete transcript passage with its editorial warnings.", [
+                "passage_id": string("Stable transcript ID such as B036", max: 8)
+            ], ["passage_id"]),
+            tool("search_footage", "Find available cutaway segments by their sampled visual labels and description. IDs are stable S### values.", [
+                "query": string("Visible subject or scene to find", max: 100), "limit": integer("Results, 1 to 10", min: 1, max: 10)
+            ], ["query"]),
+            tool("make_rough_cut", "Create or replace the draft using complete passage IDs in story order. Include enough material for the requested runtime; never provide timestamps or durations.", [
+                "passage_ids": arrayOfStrings("Selected complete passages in intended story order", max: 48),
+                "intent": string("One-sentence editorial direction", max: 300),
+                "summary": string("Brief description grounded in selected dialogue", max: 700),
+                "picture_asset_id": nullableString("A### video ID only when the project has no existing video timeline", max: 8)
+            ], ["passage_ids", "intent", "summary"]),
+            tool("revise_rough_cut", "Make one targeted add, remove, replace, or move in the existing draft, then recompile and report its state.", [
+                "action": ["type": "string", "enum": ["add", "remove", "replace", "move"]],
+                "passage_id": string("Current passage ID", max: 8),
+                "other_id": nullableString("Replacement passage ID, or destination passage ID for move/add", max: 8)
+            ], ["action", "passage_id"]),
+            tool("add_cutaway", "Place a validated cutaway over a selected dialogue passage. Weak or unrelated visual evidence is rejected.", [
+                "segment_id": string("Stable footage ID such as S014", max: 8),
+                "passage_id": string("Selected dialogue passage ID", max: 8),
+                "rationale": string("Short editorial reason grounded in visible labels", max: 180)
+            ], ["segment_id", "passage_id", "rationale"]),
+            tool("inspect_draft", "Review the compiled draft order, runtime, beginning, ending, warnings, and cutaway placements.", [:], [])
+        ]
+    }
+
+    private static func tool(_ name: String, _ description: String, _ properties: [String: Any], _ required: [String]) -> [String: Any] {
+        ["type": "function", "function": [
+            "name": name, "description": description,
+            "parameters": [
+                "type": "object", "properties": properties, "required": required,
+                "additionalProperties": false
+            ]
+        ]]
+    }
+
+    private static func string(_ description: String, max: Int) -> [String: Any] {
+        ["type": "string", "description": description, "minLength": 1, "maxLength": max]
+    }
+
+    private static func nullableString(_ description: String, max: Int) -> [String: Any] {
+        ["type": ["string", "null"], "description": description, "maxLength": max]
+    }
+
+    private static func integer(_ description: String, min: Int, max: Int) -> [String: Any] {
+        ["type": "integer", "description": description, "minimum": min, "maximum": max]
+    }
+
+    private static func arrayOfStrings(_ description: String, max: Int) -> [String: Any] {
+        ["type": "array", "description": description, "minItems": 1, "maxItems": max,
+         "items": ["type": "string", "minLength": 4, "maxLength": 4]]
+    }
+}
+
+public struct ProjectEditorialAgentLimits: Sendable, Equatable {
+    public var maximumRequests: Int
+    public var maximumToolCalls: Int
+    public var contextTokens: Int
+    public var outputTokens: Int
+    public var unloadModelWhenFinished: Bool
+
+    public init(maximumRequests: Int = 12, maximumToolCalls: Int = 20, contextTokens: Int = 12_288,
+                outputTokens: Int = 1_024, unloadModelWhenFinished: Bool = true) {
+        self.maximumRequests = min(24, max(1, maximumRequests))
+        self.maximumToolCalls = min(40, max(1, maximumToolCalls))
+        self.contextTokens = min(32_768, max(2_048, contextTokens))
+        self.outputTokens = min(2_048, max(128, outputTokens))
+        self.unloadModelWhenFinished = unloadModelWhenFinished
+    }
+}
+
+public struct ProjectEditorialAgentProgress: Sendable, Equatable {
+    public var requestNumber: Int
+    public var toolCallCount: Int
+    public var message: String
+    public init(requestNumber: Int, toolCallCount: Int, message: String) {
+        self.requestNumber = requestNumber; self.toolCallCount = toolCallCount; self.message = message
+    }
+}
+
+public struct ProjectEditorialAgentMetrics: Sendable, Codable, Equatable {
+    public var modelRequests: Int
+    public var toolCalls: Int
+    public var repeatedCallsRejected: Int
+    public var modelElapsedSeconds: Double
+    public var promptTokens: Int
+    public var generatedTokens: Int
+    public var elapsedSeconds: Double
+}
+
+public struct ProjectEditorialAgentResult: Sendable {
+    public var plan: ProjectEditorialPlan
+    /// An isolated, compiled value copy. The source project is never mutated;
+    /// discarding this value cancels the entire experimental draft.
+    public var compiledDraft: ProjectDocument
+    public var metrics: ProjectEditorialAgentMetrics
+    public var events: [String]
+    public var finalMessage: String
+}
+
+/// Deterministic local executor for the experimental agent's small tool set.
+/// It owns a draft copy and never commits changes to the caller's project.
+public struct ProjectEditorialAgentDraft: Sendable {
+    private struct Arguments: Decodable {
+        var query: String?
+        var limit: Int?
+        var passage_id: String?
+        var segment_id: String?
+        var passage_ids: [String]?
+        var intent: String?
+        var summary: String?
+        var picture_asset_id: String??
+        var action: String?
+        var other_id: String??
+        var rationale: String?
+    }
+
+    private let request: ProjectEditorialRequest
+    private let source: ProjectDocument
+    private let beatByToken: [String: ProjectEditorialBeatContext]
+    private let tokenByBeatID: [UUID: String]
+    private let segmentByToken: [String: ProjectEditorialFootageSegment]
+    private let tokenBySegmentID: [String: String]
+    private let assetByToken: [String: ProjectEditorialAssetContext]
+    private let tokenByAssetID: [UUID: String]
+    private var selectedBeatIDs: [UUID] = []
+    private var cutaways: [ProjectBrollPlacement] = []
+    private var intent = ""
+    private var summary = ""
+    private var primaryAssetID: UUID?
+    private var compiledDraft: ProjectDocument?
+
+    public init(request: ProjectEditorialRequest, sourceProject: ProjectDocument) {
+        self.request = request
+        self.source = sourceProject
+        var beats: [String: ProjectEditorialBeatContext] = [:]
+        var beatTokens: [UUID: String] = [:]
+        for (index, beat) in request.beats.enumerated() {
+            let token = String(format: "B%03d", index + 1)
+            beats[token] = beat; beatTokens[beat.id] = token
+        }
+        beatByToken = beats; tokenByBeatID = beatTokens
+        var segments: [String: ProjectEditorialFootageSegment] = [:]
+        var segmentTokens: [String: String] = [:]
+        for (index, segment) in request.segmentCatalog.enumerated() {
+            let token = String(format: "S%03d", index + 1)
+            segments[token] = segment; segmentTokens[segment.id] = token
+        }
+        segmentByToken = segments; tokenBySegmentID = segmentTokens
+        var assets: [String: ProjectEditorialAssetContext] = [:]
+        var assetTokens: [UUID: String] = [:]
+        for (index, asset) in request.assets.enumerated() {
+            let token = String(format: "A%03d", index + 1)
+            assets[token] = asset; assetTokens[asset.assetID] = token
+        }
+        assetByToken = assets; tokenByAssetID = assetTokens
+    }
+
+    public var hasDraft: Bool { compiledDraft != nil }
+
+    /// Executes one named local editing tool. Arguments are a JSON object from
+    /// Ollama; malformed or unsafe edits return an error without changing state.
+    public mutating func execute(name: String, arguments data: Data) -> String {
+        do {
+            let args = try JSONDecoder().decode(Arguments.self, from: data)
+            let result: [String: Any]
+            switch name {
+            case "inspect_project": result = inspectProject()
+            case "search_passages": result = searchPassages(query: args.query ?? "", limit: args.limit ?? 8)
+            case "get_passage": result = getPassage(args.passage_id ?? "")
+            case "search_footage": result = searchFootage(query: args.query ?? "", limit: args.limit ?? 6)
+            case "make_rough_cut": result = try makeRoughCut(args)
+            case "revise_rough_cut": result = try reviseRoughCut(args)
+            case "add_cutaway": result = try addCutaway(args)
+            case "inspect_draft": result = inspectDraft()
+            default: return encode(["ok": false, "error": "Unknown editing tool. No edit was made."])
+            }
+            return encode(result)
+        } catch {
+            return encode(["ok": false, "error": String(error.localizedDescription.prefix(280)), "draftChanged": false])
+        }
+    }
+
+    public func finalizedResult() throws -> (ProjectEditorialPlan, ProjectDocument) {
+        guard !selectedBeatIDs.isEmpty, let compiledDraft else {
+            throw ProjectEditorialPlanError.invalidPlan("the agent did not create a valid rough cut")
+        }
+        let plan = ProjectEditorialPlan(
+            intent: intent, summary: summary, primaryAssetID: primaryAssetID,
+            orderedBeatIDs: selectedBeatIDs, brollPlacements: cutaways
+        )
+        return (plan, compiledDraft)
+    }
+
+    private func inspectProject() -> [String: Any] {
+        let target: Any = request.requestedDuration.map {
+            ["minimum": $0.minimumSeconds, "maximum": $0.maximumSeconds] as [String: Any]
+        } ?? NSNull()
+        return [
+            "ok": true, "project": String(source.name.prefix(100)), "brief": String(request.creativeBrief.prefix(900)),
+            "runtimeTargetSeconds": target, "frameRate": request.frameRate.framesPerSecond,
+            "timelineExists": request.hasVideoTimeline, "assets": request.assets.prefix(16).map { asset in
+                ["id": tokenByAssetID[asset.assetID] ?? "", "name": asset.name, "video": asset.isVideo,
+                 "duration": rounded(asset.durationSeconds)] as [String: Any]
+            },
+            "completePassageCount": request.beats.count, "visualSegmentCount": request.segmentCatalog.count,
+            "currentTimelineClipCount": request.clips.count
+        ]
+    }
+
+    private func searchPassages(query: String, limit: Int) -> [String: Any] {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return ["ok": false, "error": "Enter one or more topic words.", "results": []]
+        }
+        let terms = words(query)
+        let indexed = request.beats.enumerated().compactMap { index, beat -> (Int, Int, ProjectEditorialBeatContext)? in
+            let text = words(beat.transcript)
+            let overlap = terms.intersection(text).count
+            let phraseBoost = beat.transcript.localizedCaseInsensitiveContains(query) ? 4 : 0
+            let score = overlap * 3 + phraseBoost
+            return score > 0 ? (score, index, beat) : nil
+        }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
+        let results = indexed.prefix(min(12, max(1, limit))).map { _, _, beat in passage(beat) }
+        return ["ok": true, "query": String(query.prefix(120)), "count": results.count, "results": results]
+    }
+
+    private func getPassage(_ token: String) -> [String: Any] {
+        guard let beat = beatByToken[token] else { return ["ok": false, "error": "That passage ID is not in this project."] }
+        return ["ok": true, "passage": passage(beat)]
+    }
+
+    private func searchFootage(query: String, limit: Int) -> [String: Any] {
+        let terms = words(query)
+        let hits = request.segmentCatalog.enumerated().compactMap { index, segment -> (Int, Int, ProjectEditorialFootageSegment)? in
+            let evidence = words(segment.context.semanticDescription + " " + segment.context.sourceName + " " + segment.context.visualLabels.map(\.name).joined(separator: " "))
+            let score = terms.intersection(evidence).count
+            return score > 0 ? (score, index, segment) : nil
+        }.sorted { $0.0 == $1.0 ? $0.1 < $1.1 : $0.0 > $1.0 }
+        let results = hits.prefix(min(10, max(1, limit))).map { _, _, segment -> [String: Any] in
+            ["id": tokenBySegmentID[segment.id] ?? "", "source": segment.context.sourceName,
+             "description": String(segment.context.semanticDescription.prefix(220)),
+             "labels": segment.context.visualLabels.prefix(6).map(\.name),
+             "availableSeconds": rounded(segment.context.availableDurationSeconds)]
+        }
+        return ["ok": true, "count": results.count, "results": results,
+                "note": "Sampled labels describe frames only; they do not prove an event or action."]
+    }
+
+    private mutating func makeRoughCut(_ args: Arguments) throws -> [String: Any] {
+        guard let tokens = args.passage_ids, (1...48).contains(tokens.count),
+              Set(tokens).count == tokens.count,
+              let proposedIntent = args.intent?.trimmingCharacters(in: .whitespacesAndNewlines), !proposedIntent.isEmpty,
+              proposedIntent.count <= 300,
+              let proposedSummary = args.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !proposedSummary.isEmpty,
+              proposedSummary.count <= 700 else {
+            throw ProjectEditorialPlanError.invalidPlan("provide unique available passage IDs, concise intent, and summary")
+        }
+        guard tokens.allSatisfy({ beatByToken[$0] != nil }) else {
+            throw ProjectEditorialPlanError.invalidPlan("one or more passage IDs are not available; search the transcript and retry")
+        }
+        let proposedPrimary: UUID?
+        if request.hasVideoTimeline {
+            proposedPrimary = nil
+        } else {
+            let token = args.picture_asset_id ?? nil
+            guard let token, let asset = assetByToken[token], asset.isVideo else {
+                throw ProjectEditorialPlanError.invalidPlan("choose one available A### video as the picture source")
+            }
+            proposedPrimary = asset.assetID
+        }
+        let beats = tokens.compactMap { beatByToken[$0] }
+        let ordered = beats.map(\.id)
+        let protected = Set([ordered.first, ordered.last].compactMap { $0 })
+        let optimized = try ProjectEditorialRuntimeOptimizer.select(
+            orderedBeatIDs: ordered, requiredBeatIDs: protected, request: request
+        )
+        let old = (selectedBeatIDs, intent, summary, primaryAssetID, compiledDraft)
+        selectedBeatIDs = optimized; intent = proposedIntent; summary = proposedSummary
+        primaryAssetID = proposedPrimary; cutaways = []
+        do { compiledDraft = try compileCurrentDraft() }
+        catch {
+            selectedBeatIDs = old.0; intent = old.1; summary = old.2
+            primaryAssetID = old.3; compiledDraft = old.4
+            throw error
+        }
+        return draftSummary(note: "Rough cut compiled. Exact timing, source ranges, linked dialogue audio, captions, and track placement were calculated by Framewise.")
+    }
+
+    private mutating func reviseRoughCut(_ args: Arguments) throws -> [String: Any] {
+        guard compiledDraft != nil, let action = args.action, let token = args.passage_id,
+              let beat = beatByToken[token] else {
+            throw ProjectEditorialPlanError.invalidPlan("create a draft and use an available passage ID before revising")
+        }
+        var revised = selectedBeatIDs
+        let existingIndex = revised.firstIndex(of: beat.id)
+        switch action {
+        case "remove":
+            guard let index = existingIndex else { throw ProjectEditorialPlanError.invalidPlan("that passage is not in the draft") }
+            revised.remove(at: index)
+        case "replace":
+            guard let index = existingIndex, let replacementToken = args.other_id ?? nil,
+                  let replacement = beatByToken[replacementToken], !revised.contains(replacement.id) else {
+                throw ProjectEditorialPlanError.invalidPlan("provide a current passage and one unused replacement passage")
+            }
+            revised[index] = replacement.id
+        case "move":
+            guard let index = existingIndex, let beforeToken = args.other_id ?? nil,
+                  let before = beatByToken[beforeToken], let target = revised.firstIndex(of: before.id) else {
+                throw ProjectEditorialPlanError.invalidPlan("move a selected passage before another selected passage")
+            }
+            revised.remove(at: index)
+            let insertAt = target > index ? target - 1 : target
+            revised.insert(beat.id, at: insertAt)
+        case "add":
+            guard existingIndex == nil else { throw ProjectEditorialPlanError.invalidPlan("that passage is already in the draft") }
+            let insertion: Int
+            if let beforeToken = args.other_id ?? nil, let before = beatByToken[beforeToken], let target = revised.firstIndex(of: before.id) {
+                insertion = target
+            } else { insertion = revised.endIndex }
+            revised.insert(beat.id, at: insertion)
+        default: throw ProjectEditorialPlanError.invalidPlan("supported changes are add, remove, replace, or move")
+        }
+        guard !revised.isEmpty else { throw ProjectEditorialPlanError.invalidPlan("a documentary draft must contain at least one passage") }
+        let protected = Set([revised.first, revised.last].compactMap { $0 })
+        let optimized = try ProjectEditorialRuntimeOptimizer.select(orderedBeatIDs: revised, requiredBeatIDs: protected, request: request)
+        let oldIDs = selectedBeatIDs
+        selectedBeatIDs = optimized
+        do { compiledDraft = try compileCurrentDraft() }
+        catch { selectedBeatIDs = oldIDs; throw error }
+        return draftSummary(note: "Applied one targeted (action) change and recompiled the disposable draft.")
+    }
+
+    private mutating func addCutaway(_ args: Arguments) throws -> [String: Any] {
+        guard compiledDraft != nil, let segmentToken = args.segment_id, let segment = segmentByToken[segmentToken],
+              let beatToken = args.passage_id, let beat = beatByToken[beatToken], selectedBeatIDs.contains(beat.id),
+              let rationale = args.rationale?.trimmingCharacters(in: .whitespacesAndNewlines), !rationale.isEmpty,
+              rationale.count <= 180 else {
+            throw ProjectEditorialPlanError.invalidPlan("choose a selected dialogue passage and an available segment, with a short rationale")
+        }
+        guard cutaways.count < 8 else { throw ProjectEditorialPlanError.tooManyBrollPlacements }
+        guard !cutaways.contains(where: { $0.segmentID == segment.id || $0.anchorBeatID == beat.id }) else {
+            throw ProjectEditorialPlanError.invalidPlan("that passage already has a cutaway or this segment is already used")
+        }
+        let primaryIDs = request.hasVideoTimeline ? request.primaryVideoAssetIDs : Set([primaryAssetID].compactMap { $0 })
+        guard !primaryIDs.contains(segment.context.assetID),
+              ProjectBrollGrounding.isRelevant(segment: segment.context, to: beat.transcript) else {
+            throw ProjectEditorialPlanError.invalidBroll(segment.id, "sampled visual labels do not support this dialogue")
+        }
+        cutaways.append(ProjectBrollPlacement(segmentID: segment.id, anchorBeatID: beat.id, rationale: rationale))
+        do { compiledDraft = try compileCurrentDraft() }
+        catch { cutaways.removeLast(); throw error }
+        return draftSummary(note: "Cutaway added after Framewise's visual relevance gate; the interview audio remains on its dialogue track.")
+    }
+
+    private func compileCurrentDraft() throws -> ProjectDocument {
+        let plan = ProjectEditorialPlan(
+            intent: intent, summary: summary, primaryAssetID: primaryAssetID,
+            orderedBeatIDs: selectedBeatIDs, brollPlacements: cutaways
+        )
+        return try ProjectEditorialPlanCompiler.compile(plan, for: request, in: source)
+    }
+
+    private func inspectDraft() -> [String: Any] {
+        guard compiledDraft != nil else { return ["ok": false, "error": "No rough cut exists yet."] }
+        return draftSummary(note: "This is the compiled disposable draft. No source project has been changed.")
+    }
+
+    private func draftSummary(note: String) -> [String: Any] {
+        let beats = selectedBeatIDs.compactMap { id -> [String: Any]? in
+            guard let beat = request.beats.first(where: { $0.id == id }), let token = tokenByBeatID[id] else { return nil }
+            return ["id": token, "text": String(beat.transcript.prefix(220)),
+                    "seconds": rounded(beat.availableDurationSeconds)]
+        }
+        let total = selectedBeatIDs.compactMap { id in request.beats.first(where: { $0.id == id })?.availableDurationSeconds }.reduce(0, +)
+        let first = selectedBeatIDs.first.flatMap { id in request.beats.first(where: { $0.id == id }) }
+        let last = selectedBeatIDs.last.flatMap { id in request.beats.first(where: { $0.id == id }) }
+        var warnings: [String] = []
+        if let first, first.mayBeIncompleteOpening { warnings.append("The first passage may begin or end mid-thought.") }
+        if let last, last.mayEndMidThought { warnings.append("The last passage may end mid-thought.") }
+        if let target = request.requestedDuration, !target.contains(total) { warnings.append("Compiled passage duration is outside the requested range.") }
+        return ["ok": true, "note": note, "durationSeconds": rounded(total),
+                "target": request.requestedDuration.map { ["min": $0.minimumSeconds, "max": $0.maximumSeconds] as Any } ?? NSNull(),
+                "passageCount": beats.count, "passages": beats,
+                "cutaways": cutaways.compactMap { placement -> [String: String]? in
+                    guard let segmentToken = tokenBySegmentID[placement.segmentID], let beatToken = tokenByBeatID[placement.anchorBeatID] else { return nil }
+                    return ["segment": segmentToken, "over": beatToken, "reason": placement.rationale]
+                },
+                "warnings": warnings, "compiledClipCount": compiledDraft?.clips.count ?? 0,
+                "compiledCaptionCount": compiledDraft?.captions.count ?? 0]
+    }
+
+    private func passage(_ beat: ProjectEditorialBeatContext) -> [String: Any] {
+        ["id": tokenByBeatID[beat.id] ?? "", "text": String(beat.transcript.prefix(1_000)),
+         "seconds": rounded(beat.availableDurationSeconds), "important": beat.isImportant,
+         "incompleteOpening": beat.mayBeIncompleteOpening, "incompleteEnding": beat.mayEndMidThought,
+         "repeated": beat.isRepeatedStatement,
+         "confidence": beat.transcriptionConfidence.map { rounded($0) as Any } ?? NSNull()]
+    }
+
+    private func words(_ value: String) -> Set<String> {
+        Set(value.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init).filter { $0.count > 2 })
+    }
+
+    private func rounded(_ value: Double) -> Double { (value * 100).rounded() / 100 }
+
+    private func encode(_ value: [String: Any]) -> String {
+        guard JSONSerialization.isValidJSONObject(value),
+              let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]),
+              let string = String(data: data, encoding: .utf8) else {
+            return #"{"ok":false,"error":"Tool result could not be encoded; no edit was made."}"#
+        }
+        return string
+    }
+}

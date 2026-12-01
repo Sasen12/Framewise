@@ -641,6 +641,149 @@ public struct OllamaCreativePlanProvider: CreativePlanProvider, ProjectEditorial
     /// Plans a project in bounded passes so language models select narrative beats
     /// and prevalidated footage IDs. Exact source and timeline timing stay in the
     /// deterministic engine. An invalid decision retries only its current stage.
+    /// Experimental alternative: the model explores and edits a disposable draft
+    /// through high-level local tools, then the same deterministic compiler builds
+    /// the final value copy. The established staged planner remains unchanged.
+    public func generateAgenticProjectPlan(
+        for request: ProjectEditorialRequest,
+        in sourceProject: ProjectDocument,
+        model: String,
+        limits: ProjectEditorialAgentLimits = ProjectEditorialAgentLimits(),
+        progress: (@Sendable (ProjectEditorialAgentProgress) async -> Void)? = nil
+    ) async throws -> ProjectEditorialAgentResult {
+        guard !model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw OllamaProviderError.modelRequired
+        }
+        guard request.projectID == sourceProject.id,
+              try ProjectEditorialContextBuilder.snapshotToken(for: sourceProject) == request.projectSnapshotToken else {
+            throw ProjectEditorialPlanError.staleProject
+        }
+        let started = ProcessInfo.processInfo.systemUptime
+        let url = try endpoint("chat")
+        let system = """
+        You are an autonomous documentary editor working through Framewise's local editing tools. Read the user's creative brief as ordinary language; it may be informal or incomplete. Inspect the project, search complete transcript passages and visible footage labels, build a rough cut, inspect the compiled result, and make only targeted changes that improve the brief. Preserve the speaker's meaning. Never invent dialogue, facts, events, identities, or visual actions. Sampled labels are weak evidence, not proof. Avoid generic setup when a brief requests a specific story hook. End on a complete, natural thought. Use only the available tool IDs. Framewise chooses exact source ranges, timing, tracks, captions, and runtime. Do not estimate seconds or timestamps. Keep the tool work focused and stop when the edit is coherent.
+        """
+        let user = "Creative brief (verbatim):\n\(request.creativeBrief)\n\nBegin by inspecting the project. Use the available tools to explore and iteratively build a disposable rough cut. Review the returned timeline state before finishing."
+        var messages: [[String: Any]] = [
+            ["role": "system", "content": system],
+            ["role": "user", "content": user]
+        ]
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: sourceProject)
+        var modelRequests = 0
+        var toolCalls = 0
+        var repeatedCallsRejected = 0
+        var modelNanoseconds: UInt64 = 0
+        var promptTokens = 0
+        var generatedTokens = 0
+        var eventLog: [String] = []
+        var seenCallFingerprints = Set<String>()
+        var finalMessage = ""
+
+        do {
+            while modelRequests < limits.maximumRequests {
+                try Task.checkCancellation()
+                modelRequests += 1
+                await progress?(.init(requestNumber: modelRequests, toolCallCount: toolCalls, message: "Thinking through the edit"))
+                let body: [String: Any] = [
+                    "model": model,
+                    "stream": false,
+                    "keep_alive": "2m",
+                    "think": false,
+                    "tools": ProjectEditorialAgentTools.definitions,
+                    "options": [
+                        "temperature": 0, "num_ctx": limits.contextTokens,
+                        "num_predict": limits.outputTokens
+                    ],
+                    "messages": messages
+                ]
+                var httpRequest = URLRequest(url: url, timeoutInterval: 240)
+                httpRequest.httpMethod = "POST"
+                httpRequest.setValue("application/json", forHTTPHeaderField: "Content-Type")
+                httpRequest.httpBody = try JSONSerialization.data(withJSONObject: body, options: [.sortedKeys])
+                let (responseData, response) = try await session.data(for: httpRequest)
+                try validate(response: response, data: responseData)
+                let responseObject = try JSONSerialization.jsonObject(with: responseData) as? [String: Any] ?? [:]
+                if let duration = responseObject["total_duration"] as? NSNumber, duration.int64Value > 0 {
+                    modelNanoseconds &+= UInt64(duration.int64Value)
+                }
+                promptTokens += (responseObject["prompt_eval_count"] as? NSNumber)?.intValue ?? 0
+                generatedTokens += (responseObject["eval_count"] as? NSNumber)?.intValue ?? 0
+                guard let message = responseObject["message"] as? [String: Any] else {
+                    throw OllamaProviderError.emptyResponse
+                }
+                messages.append(message)
+                let calls = message["tool_calls"] as? [[String: Any]] ?? []
+                if calls.isEmpty {
+                    finalMessage = (message["content"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard draft.hasDraft else {
+                        throw OllamaProviderError.invalidPlanResponse("The agent finished without creating a compiled rough cut.")
+                    }
+                    let (plan, compiled) = try draft.finalizedResult()
+                    if limits.unloadModelWhenFinished { try? await unloadModel(named: model) }
+                    let elapsed = ProcessInfo.processInfo.systemUptime - started
+                    return ProjectEditorialAgentResult(
+                        plan: plan,
+                        compiledDraft: compiled,
+                        metrics: ProjectEditorialAgentMetrics(
+                            modelRequests: modelRequests, toolCalls: toolCalls,
+                            repeatedCallsRejected: repeatedCallsRejected,
+                            modelElapsedSeconds: Double(modelNanoseconds) / 1_000_000_000,
+                            promptTokens: promptTokens, generatedTokens: generatedTokens,
+                            elapsedSeconds: elapsed
+                        ),
+                        events: eventLog, finalMessage: finalMessage
+                    )
+                }
+
+                for call in calls {
+                    try Task.checkCancellation()
+                    guard toolCalls < limits.maximumToolCalls else {
+                        throw OllamaProviderError.invalidPlanResponse("The agent reached its bounded editing-tool limit before finishing.")
+                    }
+                    toolCalls += 1
+                    let function = call["function"] as? [String: Any] ?? [:]
+                    let name = function["name"] as? String ?? ""
+                    let arguments = function["arguments"] as? [String: Any] ?? [:]
+                    let argumentData = try JSONSerialization.data(withJSONObject: arguments, options: [.sortedKeys])
+                    let fingerprint = name + ":" + String(decoding: argumentData, as: UTF8.self)
+                    let result: String
+                    if !seenCallFingerprints.insert(fingerprint).inserted {
+                        repeatedCallsRejected += 1
+                        result = #"{"ok":false,"error":"That exact tool request was already attempted. Use the feedback to make a different targeted decision.","draftChanged":false}"#
+                    } else {
+                        result = draft.execute(name: name, arguments: argumentData)
+                    }
+                    eventLog.append("\(name): \(result.prefix(180))")
+                    await progress?(.init(
+                        requestNumber: modelRequests, toolCallCount: toolCalls,
+                        message: Self.agentProgressLabel(for: name)
+                    ))
+                    messages.append(["role": "tool", "tool_name": name, "content": result])
+                }
+            }
+            throw OllamaProviderError.invalidPlanResponse("The agent reached its bounded model-request limit before returning a finished draft.")
+        } catch {
+            if limits.unloadModelWhenFinished { try? await unloadModel(named: model) }
+            throw error
+        }
+    }
+
+    private static func agentProgressLabel(for tool: String) -> String {
+        switch tool {
+        case "inspect_project": "Reviewing project footage and transcript"
+        case "search_passages", "get_passage": "Finding complete interview moments"
+        case "search_footage": "Checking available cutaways"
+        case "make_rough_cut": "Building a first cut"
+        case "revise_rough_cut": "Improving a specific moment"
+        case "add_cutaway": "Placing a supported cutaway"
+        case "inspect_draft": "Reviewing the draft timeline"
+        default: "Updating the draft"
+        }
+    }
+
+    /// Plans a project in bounded passes so language models select narrative beats
+    /// and prevalidated footage IDs. Exact source and timeline timing stay in the
+    /// deterministic engine. An invalid decision retries only its current stage.
     public func generateProjectPlan(
         for request: ProjectEditorialRequest,
         model: String,
