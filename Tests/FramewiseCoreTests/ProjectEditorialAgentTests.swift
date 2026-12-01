@@ -175,7 +175,7 @@ struct ProjectEditorialAgentTests {
     }
 
     @Test
-    func runtimeCandidateExpansionSatisfiesRuntimeWithoutSearchRetries() throws {
+    func runtimeCandidatePoolNeverAddsUnapprovedPassagesToTheDraft() throws {
         let fixture = makeFixture()
         var project = fixture.project
         let captionTrackID = try #require(project.captionTrack?.id)
@@ -198,15 +198,15 @@ struct ProjectEditorialAgentTests {
             "picture_asset_id": "A001"
         ])))
         #expect(made["ok"] as? Bool == true)
-        #expect(made["durationSeconds"] as? Double == 3)
-        #expect((made["warnings"] as? [String] ?? []).isEmpty)
+        #expect(made["durationSeconds"] as? Double == 1)
+        #expect((made["passages"] as? [[String: Any]])?.compactMap { $0["id"] as? String } == ["B001"])
+        #expect((made["warnings"] as? [String] ?? []).contains(where: { $0.contains("model-selected passages") && $0.contains("reviewable draft") }))
         _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
-        #expect(made["durationSeconds"] as? Double == 3)
         #expect(try EditEngine.validate(draft.finalizedResult().1) == ())
     }
 
     @Test
-    func runtimeExpansionKeepsAlternativesBesideChosenStoryBeatsAndSkipsFarewellFiller() throws {
+    func draftPreservesModelSelectedOrderAndDoesNotAddRuntimeFiller() throws {
         let fixture = makeFixture()
         var project = fixture.project
         let captionTrackID = try #require(project.captionTrack?.id)
@@ -224,12 +224,10 @@ struct ProjectEditorialAgentTests {
             "picture_asset_id": "A001"
         ])))
         #expect(made["ok"] as? Bool == true)
-        #expect(made["durationSeconds"] as? Double == 4)
+        #expect(made["durationSeconds"] as? Double == 2)
         let selected = (made["passages"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
-        #expect(selected.first == "B001")
-        #expect(selected.last == "B003")
-        #expect(!selected.contains("B005"))
-        #expect(selected.count == 4)
+        #expect(selected == ["B001", "B003"])
+        #expect((made["warnings"] as? [String] ?? []).contains(where: { $0.contains("reviewable draft") }))
     }
 
     @Test
@@ -298,11 +296,9 @@ struct ProjectEditorialAgentTests {
             "passage_ids": ["B001", "B002", "B003"], "intent": "Preserve complete non-overlapping thoughts.",
             "summary": "The runtime selector must not count overlapping source passages twice.", "picture_asset_id": "A001"
         ])))
-        #expect(made["ok"] as? Bool == true)
-        #expect(made["durationSeconds"] as? Double == 2)
-        #expect((made["warnings"] as? [String] ?? []).contains(where: { $0.contains("reviewable draft") }))
-        let selected = (made["passages"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String }
-        #expect(!selected.contains("B002"))
+        #expect(made["ok"] as? Bool == false)
+        #expect((made["error"] as? String)?.contains("overlap") == true)
+        #expect(draft.hasDraft == false)
     }
 
     @Test

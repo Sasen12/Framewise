@@ -504,63 +504,16 @@ public struct ProjectEditorialAgentDraft: Sendable {
             proposedPrimary = asset.assetID
         }
         let beats = tokens.compactMap { beatByToken[$0] }
-        let opening = beats[0]
-        let sentences = request.creativeBrief.split(whereSeparator: { ".!?".contains($0) }).map(String.init)
-        let directive = sentences.first { sentence in
-            let lower = sentence.lowercased()
-            return ["close on", "end with", "conclude with", "finish on"].contains(where: lower.contains)
-        }
-        let requestedClosingIntent = directive ?? ""
-        let embedding = NLEmbedding.sentenceEmbedding(for: .english)
-        let closingOptions = beats + runtimeCandidatePool(
-            excluding: Set(beats.map(\.id)), matching: directive ?? request.creativeBrief
-        )
-        let closing: ProjectEditorialBeatContext
-        if directive != nil || beats.count < 2 {
-            let closingIntent = directive ?? request.creativeBrief
-            closing = closingOptions.filter { $0.id != opening.id }.max { left, right in
-            let intentTerms = words(closingIntent)
-            let leftLexical = Double(intentTerms.intersection(words(left.transcript)).count)
-            let rightLexical = Double(intentTerms.intersection(words(right.transcript)).count)
-            let ls = leftLexical * 10 - (embedding?.distance(between: closingIntent, and: left.transcript) ?? 1)
-            let rs = rightLexical * 10 - (embedding?.distance(between: closingIntent, and: right.transcript) ?? 1)
-            if ls != rs { return ls < rs }
-            return left.id.uuidString > right.id.uuidString
-            } ?? beats.last!
-        } else { closing = beats.last! }
-        var preferred: [UUID] = []
-        for beat in beats where beat.id != opening.id && beat.id != closing.id {
-            let accepted = ([opening, closing] + preferred.compactMap { id in request.beats.first(where: { $0.id == id }) })
-            guard accepted.allSatisfy({ !Self.transcriptRangesOverlap($0, beat) }) else { continue }
-            preferred.append(beat.id)
-        }
-        guard opening.id == closing.id || !Self.transcriptRangesOverlap(opening, closing) else {
-            throw ProjectEditorialPlanError.invalidPlan("the preferred opening and conclusion overlap in source time")
-        }
-        let protected = Set([opening.id, closing.id])
-        let preferredOrder = [opening.id] + preferred + (closing.id == opening.id ? [] : [closing.id])
-        let preferredSelection = try ProjectEditorialRuntimeOptimizer.selectBestEffort(
-            orderedBeatIDs: preferredOrder, requiredBeatIDs: protected, request: request
-        )
-        let selection: ProjectEditorialRuntimeOptimizer.Selection
-        if preferredSelection.warning == nil { selection = preferredSelection }
-        else {
-            let occupied = [opening, closing] + preferred.compactMap { id in request.beats.first(where: { $0.id == id }) }
-            let expanded = runtimeCandidatePool(
-                excluding: Set(beats.map(\.id)), matching: proposedIntent + " " + proposedSummary
-            ).filter { candidate in
-                !candidate.isGreetingOrIntroduction && !candidate.isConclusionOrFarewell
-                    && occupied.allSatisfy { !Self.transcriptRangesOverlap($0, candidate) }
+        // The model's ordered IDs are the selected story. Never add transcript
+        // candidates behind its back to satisfy a runtime preference.
+        for index in beats.indices {
+            for later in beats.indices where later > index {
+                guard !Self.transcriptRangesOverlap(beats[index], beats[later]) else {
+                    throw ProjectEditorialPlanError.invalidPlan("selected passages overlap in source time; choose non-overlapping passage IDs")
+                }
             }
-            let spine = [opening] + preferred.compactMap { id in request.beats.first(where: { $0.id == id }) }
-                + (closing.id == opening.id ? [] : [closing])
-            let ordered = interleaveRuntimeAlternatives(
-                spine: spine, candidates: expanded, openingID: opening.id, closingID: closing.id
-            )
-            selection = try ProjectEditorialRuntimeOptimizer.selectBestEffort(
-                orderedBeatIDs: ordered, requiredBeatIDs: protected, request: request
-            )
         }
+        let selection = try reviewableSelection(preserving: beats.map(\.id))
         let optimized = selection.beatIDs
         let old = (selectedBeatIDs, intent, summary, primaryAssetID, compiledDraft, draftWarnings)
         selectedBeatIDs = optimized; intent = proposedIntent; summary = proposedSummary
@@ -609,10 +562,15 @@ public struct ProjectEditorialAgentDraft: Sendable {
         default: throw ProjectEditorialPlanError.invalidPlan("supported changes are add, remove, replace, or move")
         }
         guard !revised.isEmpty else { throw ProjectEditorialPlanError.invalidPlan("a documentary draft must contain at least one passage") }
-        let protected = Set([revised.first, revised.last].compactMap { $0 })
-        let selection = try ProjectEditorialRuntimeOptimizer.selectBestEffort(
-            orderedBeatIDs: revised, requiredBeatIDs: protected, request: request
-        )
+        let revisedBeats = revised.compactMap { id in request.beats.first(where: { $0.id == id }) }
+        for index in revisedBeats.indices {
+            for later in revisedBeats.indices where later > index {
+                guard !Self.transcriptRangesOverlap(revisedBeats[index], revisedBeats[later]) else {
+                    throw ProjectEditorialPlanError.invalidPlan("revised passages overlap in source time; choose non-overlapping passage IDs")
+                }
+            }
+        }
+        let selection = try reviewableSelection(preserving: revised)
         let oldIDs = selectedBeatIDs
         let oldInspection = draftInspected
         let oldWarnings = draftWarnings
@@ -648,6 +606,19 @@ public struct ProjectEditorialAgentDraft: Sendable {
         var response = draftSummary(note: "Cutaway added as \(relevance.rawValue) footage; the interview audio remains on its dialogue track.")
         response["relevanceCategory"] = relevance.rawValue
         return response
+    }
+
+    private func reviewableSelection(preserving beatIDs: [UUID]) throws -> ProjectEditorialRuntimeOptimizer.Selection {
+        guard !beatIDs.isEmpty,
+              beatIDs.allSatisfy({ id in request.beats.contains(where: { $0.id == id }) }) else {
+            throw ProjectEditorialPlanError.invalidPlan("the draft contains an unavailable passage")
+        }
+        let duration = beatIDs.compactMap { id in request.beats.first(where: { $0.id == id })?.availableDurationSeconds }.reduce(0, +)
+        let warning: String?
+        if let target = request.requestedDuration, !target.contains(duration) {
+            warning = "Requested runtime was not achievable from the model-selected passages. This reviewable draft is \(Int(duration.rounded())) seconds for a \(Int(target.minimumSeconds))–\(Int(target.maximumSeconds))-second request; inspect the duration before approval."
+        } else { warning = nil }
+        return .init(beatIDs: beatIDs, warning: warning)
     }
 
     private func compileCurrentDraft() throws -> ProjectDocument {
@@ -717,48 +688,6 @@ public struct ProjectEditorialAgentDraft: Sendable {
 
     private static func transcriptRangesOverlap(_ lhs: ProjectEditorialBeatContext, _ rhs: ProjectEditorialBeatContext) -> Bool {
         max(lhs.startSeconds, rhs.startSeconds) < min(lhs.endSeconds, rhs.endSeconds) - 0.05
-    }
-
-    /// Places deterministic duration alternatives beside the model's chosen
-    /// story beats, using local text similarity and source order within each
-    /// group. The model's order and both protected boundaries remain intact.
-    private func interleaveRuntimeAlternatives(
-        spine: [ProjectEditorialBeatContext], candidates: [ProjectEditorialBeatContext],
-        openingID: UUID, closingID: UUID
-    ) -> [UUID] {
-        guard !spine.isEmpty else { return [] }
-        let embedding = NLEmbedding.sentenceEmbedding(for: .english)
-        func similarity(_ lhs: ProjectEditorialBeatContext, _ rhs: ProjectEditorialBeatContext) -> Double {
-            let left = words(lhs.transcript)
-            let right = words(rhs.transcript)
-            let lexical = Double(left.intersection(right).count) / sqrt(Double(max(1, left.count * right.count)))
-            let distance = embedding?.distance(between: lhs.transcript, and: rhs.transcript)
-            let semantic = distance.flatMap { $0.isFinite ? 1 - $0 : nil } ?? 0
-            return lexical + semantic
-        }
-        var groups: [UUID: [ProjectEditorialBeatContext]] = [:]
-        for candidate in candidates where !spine.contains(where: { $0.id == candidate.id }) {
-            guard let anchor = spine.max(by: { similarity($0, candidate) < similarity($1, candidate) }) else { continue }
-            groups[anchor.id, default: []].append(candidate)
-        }
-        var ordered: [UUID] = []
-        for anchor in spine {
-            let additions = (groups[anchor.id] ?? []).sorted {
-                if $0.startSeconds != $1.startSeconds { return $0.startSeconds < $1.startSeconds }
-                return $0.id.uuidString < $1.id.uuidString
-            }
-            if anchor.id == closingID {
-                ordered.append(contentsOf: additions.map(\.id))
-                ordered.append(anchor.id)
-                continue
-            }
-            if anchor.id != openingID {
-                ordered.append(contentsOf: additions.filter { $0.startSeconds < anchor.startSeconds }.map(\.id))
-            }
-            ordered.append(anchor.id)
-            ordered.append(contentsOf: additions.filter { $0.startSeconds >= anchor.startSeconds }.map(\.id))
-        }
-        return ordered
     }
 
     private func rounded(_ value: Double) -> Double { (value * 100).rounded() / 100 }

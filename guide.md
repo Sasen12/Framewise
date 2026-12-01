@@ -1,6 +1,14 @@
 # Development Handoff
 
-Status: PAUSED
+Status: ACTIVE
+
+## Narrative intervention — 1 December 2026
+- Root cause: runtime expansion converted retrieval rank and text similarity into story decisions, inserting unchosen passages and even selecting a conclusion without model approval. Technical validity cannot establish a narrative relationship.
+- `ProjectEditorialAgent.swift` now preserves exactly the model-selected passage order for draft creation and revision. It rejects overlapping source passages and emits a reviewable runtime warning rather than silently adding, removing or reordering passages. The existing explicit add/replace tools allow the model to approve individual additions; no extra inference stage was added. Technical compiler validation and project isolation remain in place.
+- The full macOS suite passed 161 tests across six suites after this change; no new model benchmark or rendered quality claim. Prior matched Gemma result: 150 seconds, 8 requests, 7 tool calls, 146 seconds planning, 8,328.5 MiB peak sampled runner RSS, editorial failure due to fragmented story and misleading B-roll labels. See `Documentation/WORKROO_BENCHMARK.md`.
+- Remaining: assess structured narrative sections and compact passage approval without assuming similarity implies compatibility; verify transcript accuracy, visual evidence, and non-dialogue workflows. Existing selections can still be poorly ordered or incomplete; warnings do not guarantee coherent output. The static planner has separate runtime behavior and requires independent review.
+- Luna benchmark procedure after architectural review: reuse `build/FramewiseA10f568InputManifest.json`, cached evidence and the same Workroo brief, `gemma4:12b-it-qat`, context 12288, 14-request/20-tool ceilings; compile `Scripts/FramewiseWorkrooAgenticBenchmark.swift` against current FramewiseCore and run with `Scripts/measure_local_benchmark.py` using the existing environment settings documented below and a fresh output stem. Record calls, retries, time, memory, draft warnings and selected IDs; inspect the actual render and audio. Acceptance requires coherent complete thoughts, credible opening and ending, relevant visually verified B-roll, accurate captions, audio continuity and a useful edit; a shorter coherent draft is acceptable. Do not increase budgets or download models.
+
 
 ## Terra handoff — narrative construction review — 1 December 2026
 
@@ -633,4 +641,12 @@ Continue the native, local-first editor from the original master specification. 
 - Added `think: false` to bounded Ollama visual-description calls after reasoning mode consumed the short JSON output budget. The dedicated request regression asserts this for both request paths. Arm64 build-for-testing succeeded and direct XCTest passed all 144 tests across five suites (`build/FramewiseModelComparisonRegression.log`).
 - No user project/media changed; all matched projects, renders and diagnostics remain under ignored `build/`. No extra models were downloaded in this benchmark.
 - Next: complete the pending incremental Graphify refresh against the final handoff and benchmark docs. Then run one controlled input-quality experiment: keep the planner, transcript passages, IDs, brief and compiler fixed while replacing sparse labels only with richer locally sampled VLM descriptions. These descriptions remain unverified; inspect the chosen shots in the rendered timeline before claiming relevance. Independently measure a same-plan final-review rejection/repair for the missing required opening; do not add a permanent cloud dependency or claim editorial success from valid exports.
+- Status ACTIVE.
+
+## Runtime filler prevention — 1 December 2026
+- `ProjectEditorialAgent.makeRoughCut` now preserves the model-supplied passage IDs and order exactly; it no longer selects a closing passage from hidden candidates or expands the draft with runtime filler. Off-range selections compile as reviewable drafts with an explicit measured-duration warning.
+- Passage overlap is rejected instead of silently dropping a selected ID. Targeted revisions use the same preserve-and-warn behavior.
+- Updated `Tests/FramewiseCoreTests/ProjectEditorialAgentTests.swift` to cover unapproved runtime additions, supplied order, short reviewable output, and strict overlap rejection.
+- Verification: `xcodebuild build-for-testing -project Framewise.xcodeproj -scheme Framewise -destination 'platform=macOS' -derivedDataPath build/DerivedDataRuntimeFillerCorrection -quiet` succeeded; direct XCTest passed all 161 tests in six suites. Xcode emitted the known stale CoreSimulator notice.
+- Next: continue the Workroo benchmark with this model-selected draft behavior; review actual narrative and runtime before considering a candidate complete.
 - Status ACTIVE.
