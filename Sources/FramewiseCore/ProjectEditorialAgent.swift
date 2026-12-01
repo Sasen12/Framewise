@@ -428,6 +428,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
         var resultCount = 0
         for passageToken in passageIDs {
             guard let beat = beatByToken[passageToken] else { continue }
+            let passageTerms = footageSearchTerms(beat.transcript)
             let hits = request.segmentCatalog.compactMap { segment -> (ProjectEditorialFootageSegment, ProjectBrollRelevanceCategory, Double?, Int)? in
                 guard segment.context.availableDurationSeconds >= 0.4,
                       !primaryIDs.contains(segment.context.assetID),
@@ -435,12 +436,22 @@ public struct ProjectEditorialAgentDraft: Sendable {
                 let evidence = footageEvidence(segment)
                 let similarity: Double?
                 if let embedding {
-                    let distance = embedding.distance(between: normalizedQuery, and: evidence)
-                    similarity = distance.isFinite ? 1 - distance : nil
+                    let queryDistance = embedding.distance(between: normalizedQuery, and: evidence)
+                    let passageDistance = embedding.distance(between: beat.transcript, and: evidence)
+                    let querySimilarity = queryDistance.isFinite ? 1 - queryDistance : nil
+                    let passageSimilarity = passageDistance.isFinite ? 1 - passageDistance : nil
+                    switch (querySimilarity, passageSimilarity) {
+                    case let (query?, passage?): similarity = query * 0.4 + passage * 0.6
+                    case let (query?, nil): similarity = query
+                    case let (nil, passage?): similarity = passage
+                    case (nil, nil): similarity = nil
+                    }
                 } else {
                     similarity = nil
                 }
-                let lexicalMatches = queryTerms.intersection(footageSearchTerms(evidence)).count
+                let evidenceTerms = footageSearchTerms(evidence)
+                let lexicalMatches = queryTerms.intersection(evidenceTerms).count * 2
+                    + passageTerms.intersection(evidenceTerms).count * 3
                 return (segment, relevance, similarity, lexicalMatches)
             }.sorted { left, right in
                 if let leftSimilarity = left.2, let rightSimilarity = right.2,
@@ -667,11 +678,39 @@ public struct ProjectEditorialAgentDraft: Sendable {
     }
 
     private func passage(_ beat: ProjectEditorialBeatContext) -> [String: Any] {
-        ["id": tokenByBeatID[beat.id] ?? "", "text": String(beat.transcript.prefix(1_000)),
-         "seconds": rounded(beat.availableDurationSeconds), "important": beat.isImportant,
-         "incompleteOpening": beat.mayBeIncompleteOpening, "incompleteEnding": beat.mayEndMidThought,
-         "repeated": beat.isRepeatedStatement,
-         "confidence": beat.transcriptionConfidence.map { rounded($0) as Any } ?? NSNull()]
+        var result: [String: Any] = [
+            "id": tokenByBeatID[beat.id] ?? "", "text": String(beat.transcript.prefix(1_000)),
+            "seconds": rounded(beat.availableDurationSeconds), "important": beat.isImportant,
+            "incompleteOpening": beat.mayBeIncompleteOpening, "incompleteEnding": beat.mayEndMidThought,
+            "repeated": beat.isRepeatedStatement,
+            "confidence": beat.transcriptionConfidence.map { rounded($0) as Any } ?? NSNull()
+        ]
+        if let index = request.beats.firstIndex(where: { $0.id == beat.id }) {
+            if beat.mayBeIncompleteOpening, index > request.beats.startIndex {
+                let previous = request.beats[index - 1]
+                if let pause = beat.speechPauseBeforeSeconds, pause <= 2.25,
+                   let previousToken = tokenByBeatID[previous.id] {
+                    result["adjacentContext"] = [
+                        "relation": "immediately follows",
+                        "passageID": previousToken,
+                        "text": String(previous.transcript.prefix(300)),
+                        "pauseSeconds": rounded(pause)
+                    ] as [String: Any]
+                }
+            } else if beat.mayEndMidThought, request.beats.index(after: index) < request.beats.endIndex {
+                let next = request.beats[index + 1]
+                if let pause = next.speechPauseBeforeSeconds, pause <= 2.25,
+                   let nextToken = tokenByBeatID[next.id] {
+                    result["adjacentContext"] = [
+                        "relation": "immediately continues into",
+                        "passageID": nextToken,
+                        "text": String(next.transcript.prefix(300)),
+                        "pauseSeconds": rounded(pause)
+                    ] as [String: Any]
+                }
+            }
+        }
+        return result
     }
 
     private func words(_ value: String) -> Set<String> {

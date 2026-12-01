@@ -1292,9 +1292,10 @@ public enum ProjectEditorialContextBuilder {
         return firstWord.map(continuationOpeners.contains) ?? false
     }
 
-    /// Flags only a narrow set of openings that begin with a connective followed
-    /// by a dependent relation (for example, “So for that…” or “And then…”).
-    /// It intentionally leaves ordinary “So I…” and direct question hooks eligible.
+    /// Flags openings that begin with a connective and a dependent relation
+    /// (for example, “So for that…” or “And then…”). A connective followed by a
+    /// gerund is also a likely continuation (“So replacing…”). It intentionally
+    /// leaves ordinary “So I…” and direct question hooks eligible.
     public static func hasContextDependentOpening(_ text: String) -> Bool {
         let words = text.lowercased()
             .components(separatedBy: CharacterSet.alphanumerics.inverted)
@@ -1309,7 +1310,8 @@ public enum ProjectEditorialContextBuilder {
         let dependentFollowups: Set<String> = [
             "for", "of", "to", "with", "if", "when", "while", "because", "then", "which", "that"
         ]
-        return connectives.contains(words[0]) && dependentFollowups.contains(words[1])
+        return connectives.contains(words[0])
+            && (dependentFollowups.contains(words[1]) || words[1].hasSuffix("ing"))
     }
 
     /// An explicit quoted transcript prefix is the only brief-level override for

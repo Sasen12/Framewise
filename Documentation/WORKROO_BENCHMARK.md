@@ -22,6 +22,45 @@ The first matched invocation correctly generated and inspected a 65.68-second re
 
 **Next evidence-led priorities:** improve ASR or allow human correction before planning; preserve sentence-aware complete-thought boundaries and avoid launching on incomplete transcript cuts; improve visual evidence and ensure the agent considers B-roll when appropriate. Do not force cutaways or lengthen the timeline. The bounded agent already uses a coherent outline with a single rough-cut decision here; no extra review stage is justified by this run. Test other genres and silent footage separately before generalizing this result.
 
+## Controlled production-pipeline media evidence diagnostic — 1 December 2026
+
+This was a short component diagnostic, not a full documentary benchmark. It held the Gemma4 12B QAT model (`gemma4:12b-it-qat`), context (12,288), temperature (0), generation cap (384), four selected passage IDs (B035, B036, B008, B056), footage catalog, creative brief, and Framewise draft/validator/compiler/export path constant. All three evidence conditions used the same broad footage query. Cached transcripts and visual analysis were reused; no new model or transcription was used. The harness invoked the production `search_footage` tool deterministically so the evidence sets were identical, then supplied the real tool response to Gemma for a bounded `add_cutaway` decision. This isolates evidence and execution, but does not measure whether the autonomous full agent chooses to call search.
+
+| Evidence condition | B008 returned footage candidates | Gemma's B008 choice | Outcome |
+| --- | --- | --- | --- |
+| Existing machine labels | S026 (active workshop, C0043), S002 (wide workshop, C0035), S028 (C0043 sample) | S026; also S002 for B056; attempted S028 over B036 and was rejected | 2 overlays accepted, 1 rejected; compiled and rendered |
+| Manually verified descriptions of three sampled stills | S002 (static workshop), S026, S028 | S002 | 1 overlay accepted; compiled and rendered |
+| Same verified descriptions plus production adjacent transcript context | Same order as above | S002 | 1 overlay accepted; compiled and rendered |
+
+The manual descriptions improved factual specificity but did not improve the model's shot choice in this broad-query experiment: it selected a static workshop view rather than the available C0037 workstation shot. The richer transcript context did not change that choice. These descriptions were verified from one sampled frame per clip; they establish only what is visible in the still, not the full shot's movement or complete contents.
+
+The trace identified two distinct causes of missing B-roll. In the matched full Gemma benchmark above, the model never called `search_footage`, so zero overlays were caused by tool omission before relevance validation or compilation. In this diagnostic, a broad query shared across four different passages and query-only ranking omitted the computer workstation from its three-item B008 shortlist. A focused `computer live platform` search did return the relevant C0037 candidates. Once a cutaway was added, the production validator, compiler and renderer retained it; the C0043 and C0035 shots appear in the exported control renders. A proposed C0043 cutaway over the exact brake-pad reaction was rejected by the specific-concept factual gate. That gate is a deliberate safeguard and was not relaxed.
+
+### Narrow correction and matched confirmation
+
+`ProjectEditorialAgentDraft.searchFootage` now ranks already-eligible shots using both the model's query and the selected passage text (40% query similarity, 60% passage similarity); lexical ranking also weights passage matches. Search remains one bounded call with the existing relevance gate and three-result cap. This makes retrieval specific to each passage without letting the deterministic engine decide subjective relevance.
+
+With the correction, the same broad B008 query returned S008 (C0037 screen/browser sample) in the top three using the existing machine labels. With the manually reviewed descriptions, it returned S006 (mechanic at keyboard and two monitors) first, followed by S002 and S008. A single matched Gemma placement request then selected S008 over B008 with a contextual rationale. The production validator accepted it; the deterministic compiler produced one V2 overlay above the 51.32-second interview cut; `VideoExporter` rendered the result in 20.03 seconds (149,622,135 bytes). The B008 output frame was inspected at `build/FramewiseEvidencePostRerank_B008.png`; it shows a monitor/browser view under the current burned-in dialogue caption. This proves one suitable candidate survives retrieval, model selection, validation, compilation and export. It does not prove the complete AI workflow will autonomously search or that this short cut is editorially successful.
+
+### Opening passage trace
+
+The production `search_passages` response included both B036 and its immediately preceding setup B035; B035 is 0.04 seconds before B036 and was available to the agent. The full benchmark chose B036, so this was not a retrieval omission. The prior opening heuristic failed to flag the connective-gerund start “So replacing...”. It now marks that pattern as a possible incomplete thought, without making it invalid or rewriting speech. When such a passage has an adjacent source passage with at most a 2.25-second pause, the production search result now carries that passage ID and up to 300 characters of its transcript as bounded `adjacentContext`. The controlled continuation condition included that production context, but did not change the B008 cutaway decision; it exists to inform narrative planning, not footage matching.
+
+### Measurements and limits
+
+| Measure | Original three-condition diagnostic | Post-correction confirmation |
+| --- | ---: | ---: |
+| Gemma placement calls | 5 (3 machine, 1 verified, 1 verified + context) | 1 |
+| Placement inference time | 27.33 s summed | 8.11 s |
+| Accepted / rejected cutaway tool requests | 4 / 1 | 1 / 0 |
+| Rendered review cut | 51.32 s in each condition | 51.32 s |
+| Export render time / file size | 24.24 / 18.85 / 18.94 s; about 149.4–149.6 MB | 20.03 s; 149,622,135 bytes |
+| Framewise draft validation / export decode | Passed / rendered frames visually inspected | Passed / relevant B008 frame visually inspected |
+
+The full agent's earlier zero-B-roll result is therefore an agent tool-use omission. The controlled comparison also found a retrieval/ranking limitation when the tool is used; the passage-aware correction improves candidate discovery, and manual visual descriptions improve the available ranking further. Transcript segmentation also hid context from planners, but the transcript itself remains visibly garbled. There is no human-verified audio transcript or matched ground truth, so ASR accuracy cannot yet be scored and no primary-cause claim about transcription is made. The strongest confirmed remaining weakness is the autonomous agent's inconsistent tool use and narrative choice, alongside weak transcript wording. No full documentary benchmark was run as part of this diagnostic.
+
+Artifacts: `build/FramewiseWorkrooMediaEvidenceProbe.log`, `build/FramewiseWorkrooMediaEvidencePostRerankProbe.log`, `build/FramewiseWorkrooMediaEvidencePostRerankModelProbe.log`, `build/FramewiseEvidencePostRerank_B008.png`, and the three before plus one after `.mov`/`.frameproj` review renders. Focused tests passed 94 cases in the agent and planning suites (`build/FramewiseMediaIntelligenceFocusedTests.log`).
+
 ## Deterministic candidate-sufficiency intervention — 1 December 2026
 
 Before spending another Gemma request, the agent was exercised against each of the three exact failed selections from the A10f568 run. The new `inspect_project` candidate pool contained 17 complete, non-overlapping passages totaling 146.60 seconds before any creative cut decision, above the 120-second minimum. All three previous selections (72.16, 90.84, and 113.00 seconds) compiled through the same runtime optimizer to 150-second drafts, with the requested opening B036 first and conclusion B056 last. No warning, model request, retry, retranscription, project write, or render was needed for this isolated check.

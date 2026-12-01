@@ -85,6 +85,89 @@ struct ProjectEditorialAgentTests {
     }
 
     @Test
+    func passageSearchMarksConnectiveGerundAndSuppliesItsAdjacentSetup() throws {
+        let fixture = makeFixture()
+        var project = fixture.project
+        project.captions[0].text = "A customer brought a vehicle in for a brake test."
+        project.captions[1].text = "So replacing the brake pad made her angry about it."
+        project.captions[2].text = "Trust matters to this customer."
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell the supplied automotive story.", in: project)
+        #expect(request.beats.count == 3)
+        #expect(request.beats[1].mayBeIncompleteOpening)
+
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: project)
+        let search = try object(draft.execute(name: "search_passages", arguments: json([
+            "query": "brake pad angry", "limit": 8
+        ])))
+        let results = try #require(search["results"] as? [[String: Any]])
+        let continuation = try #require(results.first(where: { $0["id"] as? String == "B002" }))
+        #expect(continuation["incompleteOpening"] as? Bool == true)
+        let context = try #require(continuation["adjacentContext"] as? [String: Any])
+        #expect(context["relation"] as? String == "immediately follows")
+        #expect(context["passageID"] as? String == "B001")
+        #expect((context["text"] as? String)?.contains("customer brought a vehicle") == true)
+        #expect(context["pauseSeconds"] as? Double != nil)
+    }
+
+    @Test
+    func footageSearchRanksVisualEvidenceAgainstItsSelectedPassage() throws {
+        var fixture = makeFixture()
+        fixture.project.captions[0].text = "The customer can follow service progress and job status on a live platform."
+        let garageAsset = MediaAsset(
+            name: "Garage establishing shot", path: "/private/garage.mov",
+            duration: .init(value: 10, timescale: 1), width: 1_920, height: 1_080, nominalFrameRate: 25
+        )
+        fixture.project.mediaAssets.append(garageAsset)
+        let garageSegment = ProjectEditorialFootageSegment(
+            context: .init(
+                id: "garage-establishing-1", assetID: garageAsset.id, sourceName: "garage.mov",
+                semanticDescription: "A wide vehicle-service workshop with parked cars, tools, and a lift.",
+                availableDurationSeconds: 8,
+                visualLabels: [.init(name: "garage", confidence: 0.9), .init(name: "vehicle", confidence: 0.8), .init(name: "machine", confidence: 0.7)]
+            ),
+            sourceStartFrame: 0, durationFrames: 200
+        )
+        var computerSegment = fixture.computerSegment
+        computerSegment.context.semanticDescription = "Frame sample: a mechanic at a workstation using a keyboard in front of two monitors displaying a browser and service software."
+        var request = try ProjectEditorialContextBuilder.request(
+            for: "A local automotive workshop explains customer progress updates.",
+            in: fixture.project,
+            footageSegments: [garageSegment, computerSegment]
+        )
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 1, maximumSeconds: 30)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        let made = try object(draft.execute(name: "make_rough_cut", arguments: json([
+            "passage_ids": ["B001"],
+            "intent": "Show how the customer follows the service job.",
+            "summary": "A customer can see progress through a live platform.",
+            "picture_asset_id": "A001"
+        ])))
+        #expect(made["ok"] as? Bool == true)
+
+        let search = try object(draft.execute(name: "search_footage", arguments: json([
+            "query": "workshop computer live platform vehicle repair trust",
+            "passage_ids": ["B001"], "limit": 3
+        ])))
+        let groups = try #require(search["groups"] as? [[String: Any]])
+        let candidates = try #require(groups.first?["candidates"] as? [[String: Any]])
+        let computer = try #require(candidates.first(where: { $0["source"] as? String == "Computer shot" }))
+        let computerID = try #require(computer["id"] as? String)
+        let added = try object(draft.execute(name: "add_cutaway", arguments: json([
+            "segment_id": computerID, "passage_id": "B001",
+            "rationale": "A mechanic uses service software while the dialogue describes customer progress on a live platform."
+        ])))
+        #expect(added["ok"] as? Bool == true)
+        _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        let (plan, compiled) = try draft.finalizedResult()
+        #expect(plan.brollPlacements.count == 1)
+        #expect(try EditEngine.validate(compiled) == ())
+        #expect(compiled.clips.contains { clip in
+            compiled.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
+                && compiled.tracks.first(where: { $0.id == clip.trackID })?.name == "V2"
+        })
+    }
+
+    @Test
     func footageSearchMatchesNaturalLanguageWorkshopAndMachineryTerms() throws {
         var fixture = makeFixture()
         fixture.project.captions[0].text = "The workshop platform sends every customer a progress update about the service job."
