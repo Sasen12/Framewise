@@ -3138,18 +3138,26 @@ private struct ClipBlock: View {
             }
             if width >= 88 {
                 VStack(alignment: .leading, spacing: 1) {
-                    HStack(spacing: 4) {
-                    Text(asset?.name ?? "Missing media")
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        Spacer(minLength: 2)
-                        if width >= 160 {
+                    VStack(alignment: .leading, spacing: 0) {
+                        HStack(spacing: 4) {
+                            Text(asset?.name ?? "Missing media")
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 2)
+                            if !showsFilmstrip && width >= 160 {
+                                Text(formatTime(Double(clip.durationFrames) / frameRate))
+                                    .font(.system(size: 8, design: .monospaced))
+                                    .foregroundStyle(.white.opacity(0.76))
+                            }
+                        }
+                        .font(.system(size: 9, weight: .semibold))
+                        if showsFilmstrip && width >= 160 {
                             Text(formatTime(Double(clip.durationFrames) / frameRate))
                                 .font(.system(size: 8, design: .monospaced))
                                 .foregroundStyle(.white.opacity(0.76))
+                                .lineLimit(1)
                         }
                     }
-                    .font(.system(size: 9, weight: .semibold))
                     .padding(.horizontal, 4)
                     .padding(.vertical, 1)
                     .background(.black.opacity(showsFilmstrip ? 0.46 : 0.12))
