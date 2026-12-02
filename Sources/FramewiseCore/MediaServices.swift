@@ -444,10 +444,10 @@ public enum VideoExporter {
                     }
                     let adjustment = layer.clip.videoAdjustment ?? VideoAdjustment()
                     layerInstruction.setCropRectangle(CGRect(
-                        x: renderSize.width * adjustment.cropLeft,
-                        y: renderSize.height * adjustment.cropBottom,
-                        width: renderSize.width * (1 - adjustment.cropLeft - adjustment.cropRight),
-                        height: renderSize.height * (1 - adjustment.cropTop - adjustment.cropBottom)
+                        x: layer.naturalSize.width * adjustment.cropLeft,
+                        y: layer.naturalSize.height * adjustment.cropTop,
+                        width: layer.naturalSize.width * (1 - adjustment.cropLeft - adjustment.cropRight),
+                        height: layer.naturalSize.height * (1 - adjustment.cropTop - adjustment.cropBottom)
                     ), at: intervalStart)
                     return layerInstruction
                 }

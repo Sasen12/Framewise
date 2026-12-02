@@ -13,6 +13,9 @@ public enum ProjectRepository {
         switch project.schemaVersion {
         case 1:
             migrateVersionOne(&project)
+            fallthrough
+        case 2:
+            migrateVersionTwo(&project)
         case ProjectDocument.currentSchemaVersion:
             break
         default:
@@ -35,11 +38,15 @@ public enum ProjectRepository {
     }
 
     private static func migrateVersionOne(_ project: inout ProjectDocument) {
+        project.schemaVersion = 2
+    }
+
+    private static func migrateVersionTwo(_ project: inout ProjectDocument) {
         if var style = project.captionStyle,
            style.background.red == 0,
            style.background.green == 0,
            style.background.blue == 0,
-           // Version 1 used this full-frame black plate as its default caption style.
+           // Versions 1 and 2 used this full-frame black plate as the default caption style.
            abs(style.background.alpha - 0.72) < 0.001 {
             style.background = CaptionStyle().background
             project.captionStyle = style

@@ -43,6 +43,8 @@ final class TimelineThumbnailRepository {
     @ObservationIgnored private let imageCache = NSCache<NSString, NSImage>()
     @ObservationIgnored private var pendingKeys = Set<String>()
     @ObservationIgnored private var failedThumbnailKeys = Set<String>()
+    @ObservationIgnored private var generationsByPath: [String: UInt64] = [:]
+    @ObservationIgnored private var trackedKeysByPath: [String: Set<String>] = [:]
 
     private init() {
         imageCache.totalCostLimit = 64 * 1_024 * 1_024
@@ -62,25 +64,44 @@ final class TimelineThumbnailRepository {
     }
 
     func retry(path: String, at seconds: Double) async {
-        failedThumbnailKeys.remove(cacheKey(path: path, seconds: seconds))
+        let key = cacheKey(path: path, seconds: seconds)
+        failedThumbnailKeys.remove(key)
+        trackedKeysByPath[path]?.remove(key)
+        if trackedKeysByPath[path]?.isEmpty == true {
+            trackedKeysByPath.removeValue(forKey: path)
+        }
         revision &+= 1
         await load(path: path, at: [seconds])
     }
 
+    func invalidate(path: String) {
+        generationsByPath[path, default: 0] &+= 1
+        for key in trackedKeysByPath.removeValue(forKey: path) ?? [] {
+            imageCache.removeObject(forKey: key as NSString)
+            pendingKeys.remove(key)
+            failedThumbnailKeys.remove(key)
+        }
+        revision &+= 1
+    }
+
     func load(path: String, at times: [Double]) async {
         guard FileManager.default.fileExists(atPath: path), !times.isEmpty else { return }
+        let generation = generationsByPath[path, default: 0]
         let requests = times.compactMap { seconds -> TimelineThumbnailRequest? in
             let key = cacheKey(path: path, seconds: seconds)
             guard imageCache.object(forKey: key as NSString) == nil,
                   !failedThumbnailKeys.contains(key),
                   pendingKeys.insert(key).inserted else { return nil }
+            trackedKeysByPath[path, default: []].insert(key)
             return TimelineThumbnailRequest(key: key, seconds: seconds)
         }
         guard !requests.isEmpty else { return }
         revision &+= 1
         defer {
-            requests.forEach { pendingKeys.remove($0.key) }
-            revision &+= 1
+            if generationsByPath[path, default: 0] == generation {
+                requests.forEach { pendingKeys.remove($0.key) }
+                revision &+= 1
+            }
         }
 
         let worker = Task.detached(priority: .utility) {
@@ -110,16 +131,26 @@ final class TimelineThumbnailRepository {
         // leave every consumer with a cached failure.
         let result = await worker.value
 
+        // A relink can make an unchanged path readable. Ignore decodes that began
+        // before invalidation so stale failures cannot poison the newly loaded source.
+        guard generationsByPath[path, default: 0] == generation else { return }
+
         for frame in result.frames {
             let image = NSImage(cgImage: frame.image, size: NSSize(width: frame.image.width, height: frame.image.height))
             let cost = frame.image.width * frame.image.height * 4
             imageCache.setObject(image, forKey: frame.key as NSString, cost: cost)
+            // Successful frames are generation-keyed in NSCache. Only failed
+            // keys need explicit tracking so relink can clear retry suppression.
+            trackedKeysByPath[path]?.remove(frame.key)
         }
         result.failedKeys.forEach { failedThumbnailKeys.insert($0) }
+        if trackedKeysByPath[path]?.isEmpty == true {
+            trackedKeysByPath.removeValue(forKey: path)
+        }
     }
 
     private func cacheKey(path: String, seconds: Double) -> String {
-        "\(path)|\(Int64((seconds * 600).rounded()))"
+        "\(path)|\(generationsByPath[path, default: 0])|\(Int64((seconds * 600).rounded()))"
     }
 }
 

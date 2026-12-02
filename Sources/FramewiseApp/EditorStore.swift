@@ -498,6 +498,10 @@ final class EditorStore {
                 }
             try EditEngine.validate(updated)
             commit { $0 = updated }
+            TimelineThumbnailRepository.shared.invalidate(path: media.path)
+            if replacement.path != media.path {
+                TimelineThumbnailRepository.shared.invalidate(path: replacement.path)
+            }
             waveformPeaks.removeValue(forKey: media.id)
             requestWaveform(for: replacement)
             if selectedAssetID == media.id { loadSource(replacement) }

@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import CoreImage
 import CoreMedia
 import CoreVideo
 import FramewiseCore
@@ -99,6 +100,49 @@ struct TimelineTests {
         await #expect(throws: (any Error).self) {
             _ = try await VideoExporter.makePreviewComposition(project)
         }
+    }
+
+    @Test
+    func downscaledPreviewKeepsTheEntireSourceFrameVisible() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewisePreviewDownscale-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceURL = directory.appending(path: "source.mov")
+        try await makeTinyVideoFile(at: sourceURL)
+        var project = ProjectDocument(name: "Downscaled preview")
+        let track = try #require(project.videoTrack)
+        let asset = MediaAsset(
+            name: sourceURL.lastPathComponent,
+            path: sourceURL.path,
+            duration: RationalTime(value: 1, timescale: 1),
+            width: 64,
+            height: 36,
+            nominalFrameRate: 25
+        )
+        project.mediaAssets = [asset]
+        project.clips = [TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 0, durationFrames: 25)]
+
+        let preview = try await VideoExporter.makePreviewComposition(project, maximumPreviewDimension: 32)
+        let generator = AVAssetImageGenerator(asset: preview.asset)
+        generator.videoComposition = preview.videoComposition
+        let frame = try generator.copyCGImage(at: CMTime(value: 5, timescale: 25), actualTime: nil)
+        #expect(frame.width == 32)
+        #expect(frame.height == 18)
+
+        let corner = CGRect(x: frame.width - 1, y: frame.height - 1, width: 1, height: 1)
+        let pixelImage = CIImage(cgImage: frame).cropped(to: corner)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        CIContext().render(
+            pixelImage,
+            toBitmap: &pixel,
+            rowBytes: 4,
+            bounds: corner,
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        #expect(pixel[0] > 40 || pixel[1] > 40 || pixel[2] > 40)
     }
 
     @Test(arguments: [
@@ -255,6 +299,47 @@ struct TimelineTests {
 
         #expect(loaded.schemaVersion == ProjectDocument.currentSchemaVersion)
         #expect(loaded.captionStyle?.background == CaptionStyle().background)
+    }
+
+    @Test
+    func versionTwoProjectMigratesLegacyBlackCaptionBackplateToPlainText() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: "LegacyV2.frameproj")
+        var project = ProjectDocument(name: "Legacy captions")
+        project.schemaVersion = 2
+        project.captionStyle = CaptionStyle(
+            background: RGBAColor(red: 0, green: 0, blue: 0, alpha: 0.72)
+        )
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(project).write(to: file)
+
+        let loaded = try ProjectRepository.load(from: file)
+
+        #expect(loaded.schemaVersion == ProjectDocument.currentSchemaVersion)
+        #expect(loaded.captionStyle?.background == CaptionStyle().background)
+    }
+
+    @Test
+    func versionTwoProjectKeepsIntentionalCaptionBackplate() throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let file = directory.appending(path: "StyledV2.frameproj")
+        var project = ProjectDocument(name: "Styled captions")
+        project.schemaVersion = 2
+        let customBackplate = RGBAColor(red: 0, green: 0, blue: 0, alpha: 0.55)
+        project.captionStyle = CaptionStyle(background: customBackplate)
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        try encoder.encode(project).write(to: file)
+
+        let loaded = try ProjectRepository.load(from: file)
+
+        #expect(loaded.schemaVersion == ProjectDocument.currentSchemaVersion)
+        #expect(loaded.captionStyle?.background == customBackplate)
     }
 
     @Test
