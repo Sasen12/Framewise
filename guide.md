@@ -894,3 +894,11 @@ Continue the native, local-first editor from the original master specification. 
 - Visually opened the rebuilt app as an isolated `Framewise Setup Review` build, so no production preferences or projects were changed. Inspected Project home and Local AI, navigated between steps, expanded alternate-model and hardware/storage details, and opened then canceled the explicit model-download confirmation. The 16 GB machine recommendation and 4 GB model size were shown; no model was downloaded. The preview app was closed without completing setup.
 - Next: visually verify thumbnail recovery in the rebuilt editor, then continue the inside-app overhaul through Deliver/export and remaining real editor interactions. Keep the Dock icon and launch banner deferred until the interactive interior is complete. Do not use Graphify.
 - Status ACTIVE.
+
+## 2 December 2026 — Correct timeline tool keyboard shortcuts
+- Live inspection of the Cut workspace showed that Selection, Trim and Blade advertise `A`, `T` and `B`. Their SwiftUI shortcuts used the default Command modifier, so the advertised keys did not match the intended editing keys.
+- `TimelinePanel` now owns the focus-scoped `A`/`T`/`B` handling. A pointer interaction in the timeline activates those editing keys; typing in Media Search continues to enter text and does not change the selected tool.
+- Verified live in the rebuilt app: `A`, `B` and `T` each select the corresponding tool after timeline interaction; typing `b` in Media Search appends `b` to the query while Blade remains selected. The temporary search was cleared, and no project content was edited, saved or exported.
+- The arm64 Debug build passed and `git diff --check` passed. The pre-existing Workroo preview warning and missing media pool entries remain separate issues; do not guess at relink paths.
+- Cut, Color, Audio and Deliver were inspected in the running app. They present distinct task-specific layouts. Deliver accurately lists the supported MOV, burned-in caption and SRT outputs, and disables export while eight cutaway sources remain unreadable. Do not relink these items to guessed files.
+- Next: continue the interior overhaul through Mentor and Preferences, then return to the observed preview and media-thumbnail defects with a focused media-path diagnosis. Keep the Dock logo and launch banner deferred. Status ACTIVE.

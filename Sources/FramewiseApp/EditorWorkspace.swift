@@ -2269,6 +2269,14 @@ private enum TimelineEditTool: String {
     case trim
     case blade
 
+    var shortcut: Character {
+        switch self {
+        case .select: "a"
+        case .trim: "t"
+        case .blade: "b"
+        }
+    }
+
     var title: String {
         switch self {
         case .select: "Selection"
@@ -2386,9 +2394,9 @@ private struct TimelineToolbar: View {
 
     private var toolControls: some View {
         HStack(spacing: 2) {
-            toolButton(.select, symbol: "arrow.up.left", shortcut: "a")
-            toolButton(.trim, symbol: "arrow.left.and.right", shortcut: "t")
-            toolButton(.blade, symbol: "scissors", shortcut: "b")
+            toolButton(.select, symbol: "arrow.up.left", shortcut: TimelineEditTool.select.shortcut)
+            toolButton(.trim, symbol: "arrow.left.and.right", shortcut: TimelineEditTool.trim.shortcut)
+            toolButton(.blade, symbol: "scissors", shortcut: TimelineEditTool.blade.shortcut)
         }
         .padding(2)
         .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
@@ -2406,7 +2414,6 @@ private struct TimelineToolbar: View {
                 .contentShape(RoundedRectangle(cornerRadius: 4))
         }
         .buttonStyle(.plain)
-        .keyboardShortcut(KeyEquivalent(shortcut))
         .help("\(tool.title) tool · \(String(shortcut).uppercased())")
         .accessibilityLabel("\(tool.title) tool")
         .accessibilityValue(editingTool == tool ? "Selected" : "")
@@ -2444,6 +2451,7 @@ private struct TimelinePanel: View {
     @State private var timelineViewportWidth = 0.0
     @State private var fitRequestID = 0
     @State private var editingTool = TimelineEditTool.select
+    @FocusState private var timelineHasKeyboardFocus: Bool
 
     private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
     private var durationSeconds: Double { Double(max(store.project.durationFrames, 1)) / framesPerSecond }
@@ -2598,6 +2606,12 @@ private struct TimelinePanel: View {
                 .onChange(of: geometry.size.width) { _, width in timelineViewportWidth = Double(width) }
             }
         }
+        .focusable()
+        .focused($timelineHasKeyboardFocus)
+        .simultaneousGesture(TapGesture().onEnded { timelineHasKeyboardFocus = true })
+        .onKeyPress(.init("a")) { editingTool = .select; return .handled }
+        .onKeyPress(.init("t")) { editingTool = .trim; return .handled }
+        .onKeyPress(.init("b")) { editingTool = .blade; return .handled }
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.38))
         .onPreferenceChange(TimelineTrackFramePreferenceKey.self) { frames in
             guard trackFrames != frames else { return }
