@@ -40,14 +40,8 @@ struct EditorWorkspace: View {
                 case .media: mediaWorkspace
                 case .cut: cutWorkspace
                 case .edit: editWorkspace
-                case .color:
-                    focusedWorkspace(title: "Color", subtitle: "Primary picture correction", focus: .picture, timelineFraction: 0.36, sidePanelWidth: 340) {
-                        colorCorrectionPanel
-                    }
-                case .audio:
-                    focusedWorkspace(title: "Audio", subtitle: "Track balance and clip level", focus: .audio, timelineFraction: 0.46, sidePanelWidth: 330) {
-                        audioMixerPanel
-                    }
+                case .color: colorWorkspace
+                case .audio: audioWorkspace
                 case .deliver: deliverWorkspace
                 }
             }
@@ -535,40 +529,43 @@ struct EditorWorkspace: View {
         .onDisappear { store.endSelectedColorAdjustmentEditing() }
     }
 
-    private func focusedWorkspace<SidePanel: View>(
-        title: String,
-        subtitle: String,
-        focus: TimelineDisplayFocus,
-        timelineFraction: CGFloat,
-        sidePanelWidth: CGFloat,
-        @ViewBuilder sidePanel: @escaping () -> SidePanel
-    ) -> some View {
+    /// A colorist-oriented page: choose shots from a compact sequence strip,
+    /// judge them in the large program monitor, and keep the supported grade
+    /// controls beside the picture timeline.
+    private var colorWorkspace: some View {
         GeometryReader { geometry in
             let divider: CGFloat = 8
-            let timelineHeight = min(max(235, geometry.size.height * timelineFraction), max(235, geometry.size.height * 0.62))
-            let panelWidth = min(max(sidePanelWidth, CGFloat(inspectorPanelWidth)), max(270, geometry.size.width * 0.38))
+            let shotWidth = min(max(210, CGFloat(mediaPanelWidth) * 0.72), max(220, geometry.size.width * 0.22))
+            let gradeWidth = min(max(270, CGFloat(inspectorPanelWidth)), max(285, geometry.size.width * 0.30))
+            let timelineHeight = min(max(230, CGFloat(timelinePanelHeight)), max(230, geometry.size.height * 0.43))
 
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
+                    ColorShotBrowser(store: store)
+                        .frame(width: shotWidth)
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: shotWidth) { proposedWidth in
+                        mediaPanelWidth = Double(min(360, max(205, proposedWidth)))
+                    }
+
                     VStack(spacing: 0) {
-                        workspaceHeading(title, subtitle: subtitle, symbol: workspacePage.symbol)
+                        workspaceHeading("Color", subtitle: "Review each shot and make a balanced primary correction", symbol: "slider.horizontal.3")
                         viewerWorkspace(dividerWidth: divider)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: panelWidth) { proposedWidth in
-                        inspectorPanelWidth = Double(min(440, max(250, proposedWidth)))
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: gradeWidth) { proposedWidth in
+                        inspectorPanelWidth = Double(min(420, max(260, proposedWidth)))
                     }
-                    sidePanel()
-                        .frame(width: panelWidth)
+                    colorCorrectionPanel
+                        .frame(width: gradeWidth)
                         .frame(maxHeight: .infinity)
                 }
                 .frame(maxHeight: .infinity)
 
                 WorkspaceResizeHandle(axis: .vertical, initialValue: timelineHeight) { proposedHeight in
-                    timelinePanelHeight = Double(min(max(220, proposedHeight), geometry.size.height * 0.68))
+                    timelinePanelHeight = Double(min(max(220, proposedHeight), geometry.size.height * 0.55))
                 }
-                TimelinePanel(store: store, focus: focus)
+                TimelinePanel(store: store, focus: .picture)
                     .frame(height: timelineHeight)
 
                 Divider()
@@ -578,68 +575,140 @@ struct EditorWorkspace: View {
         .background(FramewiseStudioPalette.canvas)
     }
 
-    private var audioMixerPanel: some View {
-        VStack(spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Mixer")
-                        .font(.system(size: 13, weight: .semibold))
-                    Text("Audio tracks")
-                        .font(.system(size: 10))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                AudioMeterView(reading: store.audioMeterReading)
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
+    /// An audio-first desk with a persistent track console, the program monitor,
+    /// the existing contextual audio Inspector, and a waveform-focused timeline.
+    private var audioWorkspace: some View {
+        GeometryReader { geometry in
+            let trackWidth = min(max(210, CGFloat(mediaPanelWidth) * 0.70), max(220, geometry.size.width * 0.22))
+            let inspectorWidth = min(max(275, CGFloat(inspectorPanelWidth)), max(290, geometry.size.width * 0.30))
+            let timelineHeight = min(max(250, CGFloat(timelinePanelHeight)), max(250, geometry.size.height * 0.48))
 
-            Divider()
-
-            ScrollView {
-                VStack(spacing: 4) {
-                    ForEach(store.project.tracks.filter { $0.kind == .audio }) { track in
-                        HStack(spacing: 8) {
-                            Image(systemName: "waveform")
-                                .foregroundStyle(track.isMuted ? .secondary : Color.accentColor)
-                                .frame(width: 18)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(track.name)
-                                    .font(.system(size: 11, weight: .medium))
-                                Text("\(store.project.clips.filter { $0.trackID == track.id }.count) clips")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 4)
-                            Button {
-                                store.toggleTrackMuted(track.id)
-                            } label: {
-                                Image(systemName: track.isMuted ? "speaker.slash.fill" : "speaker.wave.2")
-                                    .frame(width: 25, height: 24)
-                            }
-                            .buttonStyle(.borderless)
-                            .help(track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)")
-                            .accessibilityLabel(track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)")
-                        }
-                        .padding(.horizontal, 9)
-                        .padding(.vertical, 5)
-                        .background(FramewiseStudioPalette.raisedPanel, in: RoundedRectangle(cornerRadius: 5))
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
+                    audioTrackConsole
+                        .frame(width: trackWidth)
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: trackWidth) { proposedWidth in
+                        mediaPanelWidth = Double(min(340, max(200, proposedWidth)))
                     }
 
-                    if store.project.tracks.allSatisfy({ $0.kind != .audio }) {
-                        ContentUnavailableView("No Audio Tracks", systemImage: "waveform", description: Text("Add a source with audio to create an audio track."))
-                            .frame(minHeight: 150)
+                    VStack(spacing: 0) {
+                        workspaceHeading("Audio", subtitle: "Balance the mix while keeping picture and dialogue in view", symbol: "waveform")
+                        viewerWorkspace(dividerWidth: 8)
                     }
-                }
-                .padding(9)
-            }
-            .frame(maxHeight: 210)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider()
-            InspectorPanel(store: store)
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: inspectorWidth) { proposedWidth in
+                        inspectorPanelWidth = Double(min(420, max(260, proposedWidth)))
+                    }
+                    InspectorPanel(store: store)
+                        .frame(width: inspectorWidth)
+                        .frame(maxHeight: .infinity)
+                }
                 .frame(maxHeight: .infinity)
+
+                WorkspaceResizeHandle(axis: .vertical, initialValue: timelineHeight) { proposedHeight in
+                    timelinePanelHeight = Double(min(max(230, proposedHeight), geometry.size.height * 0.60))
+                }
+                TimelinePanel(store: store, focus: .audio)
+                    .frame(height: timelineHeight)
+
+                Divider()
+                statusBar.frame(height: 25)
+            }
+        }
+        .background(FramewiseStudioPalette.canvas)
+    }
+
+    private var audioTrackConsole: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "waveform.path")
+                    .foregroundStyle(FramewiseStudioPalette.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Track Mixer").font(.system(size: 12, weight: .semibold))
+                    Text("Program output").font(.system(size: 9, weight: .medium)).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            AudioMeterView(reading: store.audioMeterReading)
+                .padding(.horizontal, 11)
+                .padding(.bottom, 8)
+            Divider()
+
+            if store.project.tracks.allSatisfy({ $0.kind != .audio }) {
+                ContentUnavailableView("No Audio Tracks", systemImage: "waveform", description: Text("Add media with sound to create a track."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 5) {
+                        ForEach(store.project.tracks.filter { $0.kind == .audio }) { track in
+                            let trackClips = store.project.clips
+                                .filter { $0.trackID == track.id }
+                                .sorted { $0.timelineStartFrame < $1.timelineStartFrame }
+                            HStack(spacing: 5) {
+                                Button {
+                                    if let clip = trackClips.first { store.selectClip(clip) }
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        Image(systemName: track.isMuted ? "speaker.slash.fill" : "waveform")
+                                            .foregroundStyle(track.isMuted ? .secondary : FramewiseStudioPalette.accent)
+                                            .frame(width: 18)
+                                        VStack(alignment: .leading, spacing: 2) {
+                                            Text(track.name).font(.system(size: 10, weight: .semibold)).lineLimit(1)
+                                            Text("\(trackClips.count) clips · \(track.isMuted ? "muted" : "active")")
+                                                .font(.system(size: 8, weight: .medium))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        Spacer(minLength: 2)
+                                        if let clip = trackClips.first, store.selectedClipID == clip.id {
+                                            Circle().fill(FramewiseStudioPalette.accent).frame(width: 6, height: 6)
+                                        }
+                                    }
+                                    .padding(.vertical, 7)
+                                    .padding(.leading, 7)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .disabled(trackClips.isEmpty)
+                                .accessibilityLabel("Select \(track.name), \(trackClips.count) clips")
+                                .help("Select the first clip on \(track.name)")
+
+                                Button { store.toggleTrackMuted(track.id) } label: {
+                                    Image(systemName: track.isMuted ? "speaker.slash.fill" : "speaker.wave.2")
+                                        .frame(width: 27, height: 28)
+                                }
+                                .buttonStyle(.borderless)
+                                .help(track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)")
+                                .accessibilityLabel(track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)")
+                            }
+                            .padding(.trailing, 4)
+                            .background(
+                                store.selectedClip?.trackID == track.id ? FramewiseStudioPalette.accent.opacity(0.12) : FramewiseStudioPalette.raisedPanel.opacity(0.72),
+                                in: RoundedRectangle(cornerRadius: 5)
+                            )
+                            .overlay {
+                                RoundedRectangle(cornerRadius: 5)
+                                    .stroke(store.selectedClip?.trackID == track.id ? FramewiseStudioPalette.accent.opacity(0.55) : .clear, lineWidth: 1)
+                            }
+                        }
+                    }
+                    .padding(7)
+                }
+            }
+            Divider()
+            HStack {
+                Label("Select a timeline clip for gain and normalization", systemImage: "slider.horizontal.3")
+                    .font(.system(size: 8, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(9)
         }
         .background(FramewiseStudioPalette.panel)
+        .overlay(alignment: .trailing) { Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1) }
     }
 
     private var mediaMetadataPanel: some View {
@@ -2860,6 +2929,161 @@ private struct WaveformBars: View {
             }
         }
         .accessibilityLabel("Audio waveform")
+    }
+}
+
+@MainActor
+private struct ColorShotBrowser: View {
+    @Bindable var store: EditorStore
+
+    private var shots: [(clip: TimelineClip, asset: MediaAsset, track: TimelineTrack)] {
+        store.project.clips
+            .compactMap { clip in
+                guard let track = store.project.tracks.first(where: { $0.id == clip.trackID }),
+                      track.kind == .video,
+                      let asset = store.project.mediaAssets.first(where: { $0.id == clip.assetID }) else { return nil }
+                return (clip, asset, track)
+            }
+            .sorted {
+                if $0.clip.timelineStartFrame != $1.clip.timelineStartFrame {
+                    return $0.clip.timelineStartFrame < $1.clip.timelineStartFrame
+                }
+                return $0.track.name.localizedStandardCompare($1.track.name) == .orderedAscending
+            }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 7) {
+                Image(systemName: "rectangle.stack")
+                    .foregroundStyle(FramewiseStudioPalette.accent)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Shots").font(.system(size: 12, weight: .semibold))
+                    Text("\(shots.count) timeline clips")
+                        .font(.system(size: 9, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                Text("V1–V\(max(1, store.project.tracks.filter { $0.kind == .video }.count))")
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(FramewiseStudioPalette.chrome)
+
+            Divider()
+
+            if shots.isEmpty {
+                ContentUnavailableView(
+                    "No Picture Clips",
+                    systemImage: "film.stack",
+                    description: Text("Add video clips to the timeline to review and correct individual shots.")
+                )
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 5) {
+                        ForEach(Array(shots.enumerated()), id: \.element.clip.id) { index, item in
+                            ColorShotRow(
+                                number: index + 1,
+                                clip: item.clip,
+                                asset: item.asset,
+                                track: item.track,
+                                selected: store.selectedClipID == item.clip.id,
+                                frameRate: store.project.frameRate
+                            ) {
+                                store.selectClip(item.clip)
+                            }
+                        }
+                    }
+                    .padding(7)
+                }
+                .accessibilityLabel("Timeline shot browser")
+            }
+        }
+        .background(FramewiseStudioPalette.panel)
+        .overlay(alignment: .trailing) { Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1) }
+    }
+}
+
+private struct ColorShotRow: View {
+    let number: Int
+    let clip: TimelineClip
+    let asset: MediaAsset
+    let track: TimelineTrack
+    let selected: Bool
+    let frameRate: FrameRate
+    let onSelect: () -> Void
+
+    private var sourceIn: Double { max(0, clip.sourceIn.seconds) }
+    private var sourceDuration: Double {
+        min(Double(clip.durationFrames) / frameRate.framesPerSecond, max(0, asset.duration.seconds - sourceIn))
+    }
+    private var timelineStart: Double { Double(clip.timelineStartFrame) / frameRate.framesPerSecond }
+
+    var body: some View {
+        Button(action: onSelect) {
+            VStack(alignment: .leading, spacing: 5) {
+                ZStack(alignment: .topLeading) {
+                    if asset.width > 0, sourceDuration > 0, FileManager.default.fileExists(atPath: asset.path) {
+                        TimelineFilmstrip(asset: asset, sourceIn: sourceIn, duration: sourceDuration, width: 210)
+                    } else {
+                        Rectangle()
+                            .fill(Color.black.opacity(0.4))
+                            .overlay {
+                                Image(systemName: asset.width > 0 ? "exclamationmark.triangle" : "waveform")
+                                    .foregroundStyle(asset.width > 0 ? .orange : .secondary)
+                            }
+                    }
+                    Text(String(format: "%02d", number))
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 3))
+                        .padding(4)
+                }
+                .frame(height: 46)
+                .clipShape(RoundedRectangle(cornerRadius: 4))
+
+                HStack(spacing: 5) {
+                    Text(asset.name)
+                        .font(.system(size: 9, weight: selected ? .semibold : .medium))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 2)
+                    Text(track.name)
+                        .font(.system(size: 8, weight: .medium, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                }
+                HStack(spacing: 5) {
+                    Text(formatTime(timelineStart))
+                    Text("·")
+                    Text(formatTime(Double(clip.durationFrames) / frameRate.framesPerSecond))
+                    Spacer(minLength: 2)
+                    if !clip.enabled || track.isHidden {
+                        Image(systemName: clip.enabled ? "eye.slash" : "slash.circle")
+                            .foregroundStyle(.secondary)
+                    }
+                    if !FileManager.default.fileExists(atPath: asset.path) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    }
+                }
+                .font(.system(size: 8, weight: .regular, design: .monospaced))
+                .foregroundStyle(.tertiary)
+            }
+            .padding(5)
+            .background(selected ? FramewiseStudioPalette.accent.opacity(0.15) : FramewiseStudioPalette.raisedPanel.opacity(0.66), in: RoundedRectangle(cornerRadius: 5))
+            .overlay {
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(selected ? FramewiseStudioPalette.accent : FramewiseStudioPalette.separator, lineWidth: selected ? 1.5 : 0.7)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Select shot \(number) on \(track.name) at \(formatTime(timelineStart))")
+        .accessibilityLabel("Shot \(number), \(asset.name), track \(track.name), starts at \(formatTime(timelineStart)), duration \(formatTime(Double(clip.durationFrames) / frameRate.framesPerSecond))")
+        .accessibilityValue(selected ? "Selected" : "")
+        .accessibilityHint("Selects the clip, seeks the program viewer and opens its color adjustments.")
     }
 }
 
