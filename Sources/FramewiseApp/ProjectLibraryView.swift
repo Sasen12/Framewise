@@ -90,41 +90,12 @@ struct ProjectLibraryView: View {
             Label("Local", systemImage: "internaldrive")
                 .font(.system(size: 12, weight: .semibold))
                 .foregroundStyle(FramewiseStudioPalette.accent)
-                .padding(.horizontal, 11)
-                .frame(height: 30)
-                .background(FramewiseStudioPalette.raisedPanel, in: RoundedRectangle(cornerRadius: 5))
+                .padding(.horizontal, 13)
+                .frame(height: 58, alignment: .center)
+                .overlay(alignment: .bottom) { FramewiseStudioPalette.accent.frame(height: 2) }
                 .accessibilityLabel("Local projects")
 
             Spacer(minLength: 12)
-
-            HStack(spacing: 8) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
-                TextField("Search projects", text: $searchText)
-                    .textFieldStyle(.plain)
-                    .frame(width: 210)
-                    .accessibilityLabel("Search projects")
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(.quaternary.opacity(0.42), in: RoundedRectangle(cornerRadius: 7))
-
-            Menu {
-                Button("Most Recent") { sortOrder = .recent }
-                Button("Name") { sortOrder = .name }
-            } label: {
-                Label(sortOrder == .recent ? "Recent" : "Name", systemImage: "arrow.up.arrow.down")
-            }
-            .menuStyle(.borderlessButton)
-            .help("Sort projects")
-
-            Picker("Project view", selection: $layout) {
-                Image(systemName: "square.grid.2x2").tag(Layout.grid)
-                Image(systemName: "list.bullet").tag(Layout.list)
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(width: 72)
-            .accessibilityLabel("Project view")
         }
         .overlay {
             Text("Framewise")
@@ -151,29 +122,45 @@ struct ProjectLibraryView: View {
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
             Slider(value: $thumbnailSize, in: 210...390, step: 15)
-                .frame(width: 105)
+                .frame(width: 90)
                 .help("Project thumbnail size")
                 .accessibilityLabel("Project thumbnail size")
             Image(systemName: "plus.magnifyingglass")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            Divider().frame(height: 18).padding(.horizontal, 4)
-            if let folder = library.defaultProjectFolderURL {
-                Button(action: chooseDefaultFolder) {
-                    Label(folder.abbreviatedPath, systemImage: "folder")
-                        .font(.system(size: 10, design: .monospaced))
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-                .buttonStyle(.plain)
-                .help("Change the default project folder")
-                .accessibilityLabel("Default project folder, \(folder.abbreviatedPath)")
+            Divider().frame(height: 18).padding(.horizontal, 3)
+            Menu {
+                Button("Most Recent") { sortOrder = .recent }
+                Button("Name") { sortOrder = .name }
+            } label: {
+                Label(sortOrder == .recent ? "Recent" : "Name", systemImage: "arrow.up.arrow.down")
             }
+            .menuStyle(.borderlessButton)
+            .help("Sort projects")
+
+            Picker("Project view", selection: $layout) {
+                Image(systemName: "square.grid.2x2").tag(Layout.grid)
+                Image(systemName: "list.bullet").tag(Layout.list)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(width: 72)
+            .accessibilityLabel("Project view")
+
+            HStack(spacing: 7) {
+                Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+                TextField("Search projects", text: $searchText)
+                    .textFieldStyle(.plain)
+                    .accessibilityLabel("Search projects")
+            }
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .frame(minWidth: 140, maxWidth: 205)
+            .background(.quaternary.opacity(0.42), in: RoundedRectangle(cornerRadius: 6))
         }
         .padding(.horizontal, 24)
-        .frame(height: 38)
+        .frame(height: 46)
         .background(FramewiseStudioPalette.chrome)
         .overlay(alignment: .top) { FramewiseStudioPalette.separator.frame(height: 1) }
         .overlay(alignment: .bottom) { FramewiseStudioPalette.separator.frame(height: 1) }
@@ -343,9 +330,22 @@ struct ProjectLibraryView: View {
             Text("Projects and source media stay on this Mac.")
                 .font(.system(size: 10))
                 .foregroundStyle(.secondary)
-            Button("Choose Project Folder…", action: chooseDefaultFolder)
+            if let folder = library.defaultProjectFolderURL {
+                Button(action: chooseDefaultFolder) {
+                    Label(folder.abbreviatedPath, systemImage: "folder")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 .buttonStyle(.borderless)
-                .font(.system(size: 10, weight: .medium))
+                .help("Change the default project folder")
+                .accessibilityLabel("Default project folder, \(folder.abbreviatedPath)")
+            } else {
+                Button("Choose Project Folder…", action: chooseDefaultFolder)
+                    .buttonStyle(.borderless)
+                    .font(.system(size: 10, weight: .medium))
+            }
             Spacer()
             Button("New Project…") { showsNewProject = true }
                 .buttonStyle(.bordered)
