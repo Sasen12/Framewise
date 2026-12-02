@@ -1153,6 +1153,7 @@ struct CreativeAssistantPanel: View {
     @AppStorage("Framewise.AI.inferenceTokenBudget") private var inferenceTokenBudgetPreference = 0
     @AppStorage("Framewise.AI.selectedModel") private var savedModel = ""
     @AppStorage("Framewise.AI.selectedVisionModel") private var savedVisionModel = ""
+    @AppStorage("Framewise.AI.mentorResponseStyle") private var mentorResponseStyleRawValue = EditingMentorResponseStyle.guided.rawValue
     @AppStorage("Framewise.AI.deepEditorialReasoning") private var deepEditorialReasoningEnabled = false
     @AppStorage("Framewise.Workspace.assistantSettingsExpanded") private var showsAssistantSettings = false
     @State private var modelSupportsThinking = false
@@ -1423,6 +1424,20 @@ struct CreativeAssistantPanel: View {
                                     .fixedSize(horizontal: false, vertical: true)
                             }
                             icon: { Image(systemName: "info.circle") }
+                        }
+
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text("EXPLANATION STYLE")
+                                .font(.system(size: 8, weight: .semibold))
+                                .foregroundStyle(.tertiary)
+                            Picker("Explanation style", selection: $mentorResponseStyleRawValue) {
+                                ForEach(EditingMentorResponseStyle.allCases) { style in
+                                    Text(style.title).tag(style.rawValue)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            .disabled(session.isGenerating)
+                            .help("Choose plain-language coaching or concise editor shorthand for Mentor answers")
                         }
 
                         if session.mode == .edit {
@@ -2027,6 +2042,7 @@ struct CreativeAssistantPanel: View {
             )
         }
         let model = session.selectedModel
+        let responseStyle = EditingMentorResponseStyle(rawValue: mentorResponseStyleRawValue) ?? .guided
         let options = LocalAIPlanningOptions(
             qualityPreset: qualityPreset,
             contextWindowOverride: contextWindowPreference > 0 ? contextWindowPreference : nil,
@@ -2070,6 +2086,7 @@ struct CreativeAssistantPanel: View {
                     conversation: history,
                     model: model,
                     contextTokens: contextTokens,
+                    responseStyle: responseStyle,
                     onPartialResponse: { chunk in
                         await MainActor.run {
                             guard session.mentorGenerationID == requestID else { return }

@@ -199,6 +199,7 @@ struct CreativePlanningTests {
             projectContext: "A path-free project snapshot.",
             model: "mock-small",
             contextTokens: 4_096,
+            responseStyle: .professional,
             onPartialResponse: { chunk in await recorder.append(chunk) }
         )
 
@@ -421,6 +422,8 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
         if body["stream"] as? Bool == true {
             guard body["keep_alive"] as? String == "2m",
                   let messages = body["messages"] as? [[String: Any]], messages.count == 2,
+                  let systemMessage = messages[0]["content"] as? String,
+                  systemMessage.contains("Use standard post-production vocabulary"),
                   let userMessage = messages[1]["content"] as? String,
                   userMessage.contains("A path-free project snapshot.") else {
                 throw MockOllamaError.invalidRequest("malformed local mentor request")
