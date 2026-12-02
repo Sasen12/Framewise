@@ -1640,11 +1640,21 @@ private struct ResolveAudioChannelStrip: View {
             } label: {
                 VStack(spacing: 2) {
                     Text(track.name.uppercased()).font(.system(size: 10, weight: .bold, design: .monospaced))
-                    Text("\(clips.count) CLIP\(clips.count == 1 ? "" : "S")").font(.system(size: 7, design: .monospaced)).foregroundStyle(.secondary)
+                    HStack(spacing: 4) {
+                        Text("\(clips.count) CLIP\(clips.count == 1 ? "" : "S")")
+                            .font(.system(size: 7, design: .monospaced)).foregroundStyle(.secondary)
+                        if reading.isClipping {
+                            Text("OVER")
+                                .font(.system(size: 7, weight: .heavy, design: .monospaced))
+                                .foregroundStyle(.red)
+                                .accessibilityLabel("Digital clipping")
+                        }
+                    }
                 }
                 .frame(maxWidth: .infinity).contentShape(Rectangle())
             }
             .buttonStyle(.plain).disabled(clips.isEmpty)
+            .accessibilityLabel(reading.isClipping ? "\(track.name), \(clips.count) clips, digital clipping" : "\(track.name), \(clips.count) clips")
             HStack(alignment: .center, spacing: 2) {
                 ResolveAudioVerticalMeter(reading: reading, channel: 0)
                 ResolveAudioVerticalMeter(reading: reading, channel: 1)
@@ -1770,7 +1780,12 @@ private struct ResolveAudioMasterStrip: View {
             }.frame(height: 188)
             Text(store.masterAudioGainDB <= -60 ? "−∞ dB" : String(format: "%+.1f dB", store.masterAudioGainDB))
                 .font(.system(size: 8, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
-            Text("TRACK PEAK MAX").font(.system(size: 7, weight: .bold, design: .monospaced)).foregroundStyle(.tertiary)
+            HStack(spacing: 3) {
+                Text("TRACK PEAK MAX").font(.system(size: 7, weight: .bold, design: .monospaced)).foregroundStyle(.tertiary)
+                if store.audioMeterReading.isClipping {
+                    Text("OVER").font(.system(size: 7, weight: .heavy, design: .monospaced)).foregroundStyle(.red)
+                }
+            }
             Spacer(minLength: 0)
         }
         .padding(5)

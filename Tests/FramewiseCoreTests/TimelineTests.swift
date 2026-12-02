@@ -4,7 +4,7 @@ import AVFAudio
 import CoreImage
 import CoreMedia
 import CoreVideo
-import FramewiseCore
+@testable import FramewiseCore
 import Testing
 
 @Suite("Timeline timing and project data")
@@ -758,6 +758,26 @@ struct TimelineTests {
         #expect(peaks.count == 256)
         #expect(peaks[10] > 0.4)
         #expect(peaks[200] < 0.01)
+    }
+
+    @Test
+    func audioMeterFlagsPeaksAtDigitalFullScale() {
+        let belowFullScale = AudioMeterReading(
+            leftPeakDBFS: -0.1, rightPeakDBFS: -3,
+            leftRMSDBFS: -18, rightRMSDBFS: -18, channelCount: 2
+        )
+        let atFullScale = AudioMeterReading(
+            leftPeakDBFS: 0, rightPeakDBFS: -6,
+            leftRMSDBFS: -18, rightRMSDBFS: -18, channelCount: 2
+        )
+        let aboveFullScale = AudioMeterReading(
+            leftPeakDBFS: -6, rightPeakDBFS: 0.2,
+            leftRMSDBFS: -18, rightRMSDBFS: -18, channelCount: 2
+        )
+
+        #expect(!belowFullScale.isClipping)
+        #expect(atFullScale.isClipping)
+        #expect(aboveFullScale.isClipping)
     }
 
     @Test

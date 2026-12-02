@@ -7,6 +7,9 @@ public struct AudioMeterReading: Sendable, Equatable {
     public let rightRMSDBFS: Double
     public let channelCount: Int
 
+    /// True while the current peak window reaches or exceeds digital full scale.
+    public var isClipping: Bool { leftPeakDBFS >= 0 || rightPeakDBFS >= 0 }
+
     public static let silence = AudioMeterReading(
         leftPeakDBFS: -60, rightPeakDBFS: -60,
         leftRMSDBFS: -60, rightRMSDBFS: -60,
