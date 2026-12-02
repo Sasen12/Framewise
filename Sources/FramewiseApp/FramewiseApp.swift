@@ -19,6 +19,10 @@ struct FramewiseApp: App {
     @AppStorage("Framewise.Workspace.viewerLayout") private var viewerLayout = "program"
     @AppStorage("Framewise.Workspace.page") private var workspacePage = EditorWorkspacePage.edit.rawValue
 
+    private var activeWorkspacePage: EditorWorkspacePage {
+        EditorWorkspacePage(rawValue: workspacePage) ?? .edit
+    }
+
     var body: some Scene {
         WindowGroup {
             Group {
@@ -116,17 +120,35 @@ struct FramewiseApp: App {
                 Button("Deliver Workspace") { workspacePage = EditorWorkspacePage.deliver.rawValue }
                     .keyboardShortcut("6", modifiers: [.command, .shift])
                 Divider()
-                Toggle("Media Browser", isOn: $showMediaBrowser)
-                    .keyboardShortcut("1", modifiers: [.command, .option])
-                Toggle("Inspector", isOn: $showInspector)
-                    .keyboardShortcut("2", modifiers: [.command, .option])
-                Toggle("AI Assistant", isOn: $showAssistant)
-                    .keyboardShortcut("3", modifiers: [.command, .option])
-                Divider()
-                Picker("Viewer", selection: $viewerLayout) {
-                    Text("Source").tag("source")
-                    Text("Program").tag("program")
-                    Text("Compare").tag("compare")
+                if store.isInWorkspace {
+                    Divider()
+                    if activeWorkspacePage != .deliver {
+                        Toggle(
+                            activeWorkspacePage == .color ? "Shot Browser" :
+                                (activeWorkspacePage == .audio ? "Track Mixer" : "Media Browser"),
+                            isOn: $showMediaBrowser
+                        )
+                        .keyboardShortcut("1", modifiers: [.command, .option])
+                    }
+                    if activeWorkspacePage != .cut {
+                        Toggle(
+                            activeWorkspacePage == .media ? "Metadata" :
+                                (activeWorkspacePage == .color ? "Grade" :
+                                    (activeWorkspacePage == .deliver ? "Export Summary" : "Inspector")),
+                            isOn: $showInspector
+                        )
+                        .keyboardShortcut("2", modifiers: [.command, .option])
+                    }
+                    if activeWorkspacePage == .edit {
+                        Toggle("AI Mentor", isOn: $showAssistant)
+                            .keyboardShortcut("3", modifiers: [.command, .option])
+                    }
+                    Divider()
+                    Picker("Viewer", selection: $viewerLayout) {
+                        Text("Source").tag("source")
+                        Text("Program").tag("program")
+                        Text("Compare").tag("compare")
+                    }
                 }
             }
             CommandMenu("Timeline") {

@@ -33,6 +33,33 @@ struct EditorWorkspace: View {
         EditorWorkspacePage(rawValue: workspacePageRawValue) ?? .edit
     }
 
+    private var primaryPanelTitle: String {
+        switch workspacePage {
+        case .media, .cut, .edit: "Media"
+        case .color: "Shots"
+        case .audio: "Tracks"
+        case .deliver: "Media"
+        }
+    }
+
+    private var primaryPanelSymbol: String {
+        switch workspacePage {
+        case .media, .cut, .edit: "square.grid.2x2"
+        case .color: "film"
+        case .audio: "waveform.path"
+        case .deliver: "square.grid.2x2"
+        }
+    }
+
+    private var secondaryPanelTitle: String {
+        switch workspacePage {
+        case .media: "Metadata"
+        case .cut, .edit, .audio: "Inspector"
+        case .color: "Grade"
+        case .deliver: "Export Summary"
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             Group {
@@ -111,7 +138,7 @@ struct EditorWorkspace: View {
             Text("Discarding removes these unsaved changes and their recovery checkpoint.")
         }
         .sheet(isPresented: $showsExportSettings) {
-            ExportSettingsSheet(store: store)
+            ExportSettingsSheet(store: store, onOpenMedia: openMediaWorkspaceForRelink)
         }
         .toolbar {
             ToolbarItemGroup(placement: .navigation) {
@@ -121,15 +148,19 @@ struct EditorWorkspace: View {
                 .help("Return to the project library · ⇧⌘W")
                 .accessibilityLabel("Project Library")
 
-                Toggle(isOn: $showMediaBrowser) {
-                    Label("Media", systemImage: "square.grid.2x2")
+                if workspacePage != .deliver {
+                    Toggle(isOn: $showMediaBrowser) {
+                        Label(primaryPanelTitle, systemImage: primaryPanelSymbol)
+                    }
+                    .help("Show or hide the \(primaryPanelTitle.lowercased()) panel · ⌘⌥1")
                 }
-                .help("Show or hide the media browser · ⌘⌥1")
 
-                Toggle(isOn: $showInspector) {
-                    Label("Inspector", systemImage: "slider.horizontal.3")
+                if workspacePage != .cut {
+                    Toggle(isOn: $showInspector) {
+                        Label(secondaryPanelTitle, systemImage: "slider.horizontal.3")
+                    }
+                    .help("Show or hide the \(secondaryPanelTitle.lowercased()) panel · ⌘⌥2")
                 }
-                .help("Show or hide the contextual Inspector · ⌘⌥2")
             }
 
             ToolbarItem(placement: .principal) {
@@ -158,14 +189,18 @@ struct EditorWorkspace: View {
                 Button { showsExportSettings = true } label: {
                     Label("Export", systemImage: "square.and.arrow.up")
                 }
-                .disabled(store.isBusy || store.project.clips.isEmpty)
+                .disabled(store.isBusy || store.project.clips.isEmpty || hasUnavailableProgramMedia)
                 .keyboardShortcut("e", modifiers: [.command, .shift])
-                .help("Export finished video")
+                .help(hasUnavailableProgramMedia
+                    ? "Relink unavailable media before exporting"
+                    : "Export finished video")
 
-                Toggle(isOn: $showAssistant) {
-                    Label("AI Assistant", systemImage: "sparkles")
+                if workspacePage == .edit {
+                    Toggle(isOn: $showAssistant) {
+                        Label("AI Mentor", systemImage: "sparkles")
+                    }
+                    .help("Show or hide the contextual AI Mentor · ⌘⌥3")
                 }
-                .help("Show or hide the local AI conversation · ⌘⌥3")
             }
         }
         .toolbarBackground(FramewiseStudioPalette.chrome, for: .windowToolbar)
@@ -238,7 +273,7 @@ struct EditorWorkspace: View {
 
             Spacer(minLength: 12)
 
-            HStack(spacing: 2) {
+            HStack(spacing: 3) {
                 ForEach(EditorWorkspacePage.allCases) { page in
                     let isSelected = page == workspacePage
                     WorkspacePageNavigationButton(page: page, isSelected: isSelected) {
@@ -252,12 +287,12 @@ struct EditorWorkspace: View {
 
             HStack(spacing: 8) {
                 Circle()
-                    .fill(store.isBusy ? Color.orange : FramewiseStudioPalette.accent)
+                    .fill(store.isBusy || hasUnavailableProgramMedia ? Color.orange : FramewiseStudioPalette.accent)
                     .frame(width: 7, height: 7)
-                Text(statusBarMessage)
+                Text(workspaceNavigationStatusMessage)
                     .lineLimit(1)
                     .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(hasUnavailableProgramMedia && !store.isBusy ? Color.orange : Color.secondary)
                 Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1, height: 24)
                 VStack(alignment: .trailing, spacing: 2) {
                     Text("\(Int(store.project.frameRate.framesPerSecond.rounded())) fps")
@@ -305,10 +340,12 @@ struct EditorWorkspace: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    MediaBrowser(store: store)
-                        .frame(width: browserWidth)
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: browserWidth) { proposedWidth in
-                        mediaPanelWidth = Double(min(500, max(260, proposedWidth)))
+                    if showMediaBrowser {
+                        MediaBrowser(store: store)
+                            .frame(width: browserWidth)
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: browserWidth) { proposedWidth in
+                            mediaPanelWidth = Double(min(500, max(260, proposedWidth)))
+                        }
                     }
 
                     VStack(spacing: 0) {
@@ -317,11 +354,13 @@ struct EditorWorkspace: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: metadataWidth) { proposedWidth in
-                        inspectorPanelWidth = Double(min(420, max(230, proposedWidth)))
+                    if showInspector {
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: metadataWidth) { proposedWidth in
+                            inspectorPanelWidth = Double(min(420, max(230, proposedWidth)))
+                        }
+                        mediaMetadataPanel
+                            .frame(width: metadataWidth)
                     }
-                    mediaMetadataPanel
-                        .frame(width: metadataWidth)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
@@ -340,10 +379,12 @@ struct EditorWorkspace: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    MediaBrowser(store: store)
-                        .frame(width: browserWidth)
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: browserWidth) { proposedWidth in
-                        mediaPanelWidth = Double(min(440, max(240, proposedWidth)))
+                    if showMediaBrowser {
+                        MediaBrowser(store: store)
+                            .frame(width: browserWidth)
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: browserWidth) { proposedWidth in
+                            mediaPanelWidth = Double(min(440, max(240, proposedWidth)))
+                        }
                     }
                     VStack(spacing: 0) {
                         workspaceHeading("Cut", subtitle: "Source and program views for fast assembly", symbol: "scissors")
@@ -541,10 +582,12 @@ struct EditorWorkspace: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    ColorShotBrowser(store: store)
-                        .frame(width: shotWidth)
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: shotWidth) { proposedWidth in
-                        mediaPanelWidth = Double(min(360, max(205, proposedWidth)))
+                    if showMediaBrowser {
+                        ColorShotBrowser(store: store)
+                            .frame(width: shotWidth)
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: shotWidth) { proposedWidth in
+                            mediaPanelWidth = Double(min(360, max(205, proposedWidth)))
+                        }
                     }
 
                     VStack(spacing: 0) {
@@ -553,12 +596,14 @@ struct EditorWorkspace: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: gradeWidth) { proposedWidth in
-                        inspectorPanelWidth = Double(min(420, max(260, proposedWidth)))
+                    if showInspector {
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: gradeWidth) { proposedWidth in
+                            inspectorPanelWidth = Double(min(420, max(260, proposedWidth)))
+                        }
+                        colorCorrectionPanel
+                            .frame(width: gradeWidth)
+                            .frame(maxHeight: .infinity)
                     }
-                    colorCorrectionPanel
-                        .frame(width: gradeWidth)
-                        .frame(maxHeight: .infinity)
                 }
                 .frame(maxHeight: .infinity)
 
@@ -585,10 +630,12 @@ struct EditorWorkspace: View {
 
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
-                    audioTrackConsole
-                        .frame(width: trackWidth)
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: trackWidth) { proposedWidth in
-                        mediaPanelWidth = Double(min(340, max(200, proposedWidth)))
+                    if showMediaBrowser {
+                        audioTrackConsole
+                            .frame(width: trackWidth)
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: trackWidth) { proposedWidth in
+                            mediaPanelWidth = Double(min(340, max(200, proposedWidth)))
+                        }
                     }
 
                     VStack(spacing: 0) {
@@ -597,12 +644,14 @@ struct EditorWorkspace: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: inspectorWidth) { proposedWidth in
-                        inspectorPanelWidth = Double(min(420, max(260, proposedWidth)))
+                    if showInspector {
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: inspectorWidth) { proposedWidth in
+                            inspectorPanelWidth = Double(min(420, max(260, proposedWidth)))
+                        }
+                        InspectorPanel(store: store)
+                            .frame(width: inspectorWidth)
+                            .frame(maxHeight: .infinity)
                     }
-                    InspectorPanel(store: store)
-                        .frame(width: inspectorWidth)
-                        .frame(maxHeight: .infinity)
                 }
                 .frame(maxHeight: .infinity)
 
@@ -813,11 +862,13 @@ struct EditorWorkspace: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-                    WorkspaceResizeHandle(axis: .horizontal, initialValue: detailsWidth) { proposedWidth in
-                        inspectorPanelWidth = Double(min(440, max(280, proposedWidth)))
+                    if showInspector {
+                        WorkspaceResizeHandle(axis: .horizontal, initialValue: detailsWidth) { proposedWidth in
+                            inspectorPanelWidth = Double(min(440, max(280, proposedWidth)))
+                        }
+                        deliverySummaryPanel
+                            .frame(width: detailsWidth)
                     }
-                    deliverySummaryPanel
-                        .frame(width: detailsWidth)
                 }
                 .frame(maxHeight: .infinity)
                 Divider()
@@ -881,6 +932,28 @@ struct EditorWorkspace: View {
                     }
                     .font(.system(size: 10))
 
+                    if hasUnavailableProgramMedia {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Label {
+                                Text("\(unavailableProgramMediaCount) source media items need relinking before export.")
+                                    .fixedSize(horizontal: false, vertical: true)
+                            } icon: {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .foregroundStyle(.orange)
+                            }
+                            .font(.system(size: 10, weight: .medium))
+
+                            Button("Open Media to Relink") {
+                                openMediaWorkspaceForRelink()
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Open the Media Pool and restore unavailable sources")
+                        }
+                        .padding(9)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(Color.orange.opacity(0.08), in: RoundedRectangle(cornerRadius: 4))
+                    }
+
                     if store.isBusy {
                         Label("\(store.status)", systemImage: "hourglass")
                             .font(.system(size: 10, weight: .medium))
@@ -901,7 +974,10 @@ struct EditorWorkspace: View {
             .buttonStyle(.borderedProminent)
             .controlSize(.regular)
             .keyboardShortcut("e", modifiers: [.command, .shift])
-            .disabled(store.isBusy || store.project.clips.isEmpty)
+            .disabled(store.isBusy || store.project.clips.isEmpty || hasUnavailableProgramMedia)
+            .help(hasUnavailableProgramMedia
+                ? "Relink unavailable media before exporting"
+                : "Export the current timeline")
             .padding(12)
         }
         .background(FramewiseStudioPalette.panel)
@@ -1150,10 +1226,21 @@ struct EditorWorkspace: View {
 
     private var programPreviewStatusSummary: String {
         let status = concisePreviewStatus(store.programPreviewStatus)
-        guard !store.programPreviewWarnings.isEmpty else { return status }
-        let unavailableMedia = Set(store.programPreviewWarnings.compactMap { $0.components(separatedBy: ": ").last }).count
-        let summary = unavailableMedia == 1 ? "1 unavailable media item" : "\(unavailableMedia) unavailable media items"
+        guard hasUnavailableProgramMedia else { return status }
+        let summary = unavailableProgramMediaCount == 1 ? "1 unavailable media item" : "\(unavailableProgramMediaCount) unavailable media items"
         return "\(status) · \(summary)"
+    }
+
+    private var hasUnavailableProgramMedia: Bool {
+        !store.programPreviewWarnings.isEmpty
+    }
+
+    private var unavailableProgramMediaCount: Int {
+        let names = Set(store.programPreviewWarnings.compactMap { warning -> String? in
+            guard let separator = warning.range(of: ": ") else { return nil }
+            return String(warning[separator.upperBound...])
+        })
+        return max(names.count, names.isEmpty ? store.programPreviewWarnings.count : 0)
     }
 
     private var activeViewerStatusDetail: String {
@@ -1295,10 +1382,27 @@ struct EditorWorkspace: View {
     }
 
     private var statusBar: some View {
-        HStack(spacing: 8) {
-            Circle().fill(store.isBusy ? .orange : .green).frame(width: 7, height: 7)
-            Text(statusBarMessage).lineLimit(1)
-            Spacer()
+        Group {
+            if hasUnavailableProgramMedia && !store.isBusy {
+                Button(action: openMediaWorkspaceForRelink) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill")
+                            .foregroundStyle(.orange)
+                        Text(statusBarMessage).lineLimit(1)
+                        Spacer()
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Open the Media workspace to relink unavailable sources")
+                .accessibilityLabel("\(statusBarMessage). Open Media to relink sources.")
+            } else {
+                HStack(spacing: 8) {
+                    Circle().fill(store.isBusy ? .orange : .green).frame(width: 7, height: 7)
+                    Text(statusBarMessage).lineLimit(1)
+                    Spacer()
+                }
+            }
         }
         .font(.system(size: 11))
         .foregroundStyle(.secondary)
@@ -1308,10 +1412,28 @@ struct EditorWorkspace: View {
     }
 
     private var statusBarMessage: String {
+        if store.isBusy { return store.status }
+        if hasUnavailableProgramMedia {
+            return "\(unavailableProgramMediaCount) source media items unavailable · Open Media to relink"
+        }
         if store.status.hasPrefix("Opened ") { return "Ready" }
         if store.status.hasPrefix("Saved ") { return "Saved" }
         if store.status.hasPrefix("Recovered ") { return "Recovered" }
         return store.status
+    }
+
+    private var workspaceNavigationStatusMessage: String {
+        if store.isBusy { return "Working…" }
+        if hasUnavailableProgramMedia { return "Media unavailable" }
+        if store.status.hasPrefix("Opened ") { return "Ready" }
+        if store.status.hasPrefix("Saved ") { return "Saved" }
+        if store.status.hasPrefix("Recovered ") { return "Recovered" }
+        return store.status
+    }
+
+    private func openMediaWorkspaceForRelink() {
+        workspacePageRawValue = EditorWorkspacePage.media.rawValue
+        showMediaBrowser = true
     }
 
     private func importMedia() {
@@ -1369,6 +1491,8 @@ struct EditorWorkspace: View {
             player: store.sourcePlayer,
             hasMedia: store.selectedAsset != nil,
             placeholder: "Choose a media file to preview",
+            previewStatus: store.sourcePreviewStatus,
+            onRetry: store.retrySourcePreview,
             videoAspectRatio: store.selectedMediaAspectRatio,
             showsNativeControls: false
         )
@@ -1383,6 +1507,9 @@ struct EditorWorkspace: View {
             onSelectCaption: store.selectTranscriptCaption,
             titleOverlay: store.visibleTitle,
             captionStyle: store.project.captionStyle ?? CaptionStyle(),
+            previewStatus: store.programPreviewStatus,
+            previewWarnings: store.programPreviewWarnings,
+            onRetry: store.retryProgramPreview,
             videoAspectRatio: store.programAspectRatio,
             showsNativeControls: false
         )
@@ -1412,22 +1539,18 @@ private struct WorkspacePageNavigationButton: View {
 
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 8) {
+            VStack(spacing: 4) {
                 Image(systemName: page.symbol)
                     .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
-                    .frame(width: 19)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(page.title)
-                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
-                    Text(page.shortcutLabel)
-                        .font(.system(size: 8, weight: .medium, design: .monospaced))
-                        .foregroundStyle(isSelected ? FramewiseStudioPalette.accent.opacity(0.82) : Color.secondary.opacity(0.72))
-                }
-                Spacer(minLength: 0)
+                    .frame(height: 17)
+                Text(page.title)
+                    .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.82)
             }
             .foregroundStyle(isSelected ? FramewiseStudioPalette.accent : Color.secondary)
-            .padding(.horizontal, 11)
-            .frame(width: 86, height: 54, alignment: .leading)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(width: 92, height: 54)
             .background(isSelected ? FramewiseStudioPalette.raisedPanel : .clear)
             .contentShape(Rectangle())
             .overlay(alignment: .bottom) {
@@ -1951,8 +2074,48 @@ private struct MonitorPanel: View {
     var onSelectCaption: ((UUID) -> Void)? = nil
     var titleOverlay: TitleOverlay? = nil
     var captionStyle = CaptionStyle()
+    var previewStatus = "Ready"
+    var previewWarnings: [String] = []
+    var onRetry: (() -> Void)? = nil
     var videoAspectRatio: Double = 16.0 / 9.0
     var showsNativeControls = true
+
+    private var previewNeedsAttention: Bool {
+        !previewWarnings.isEmpty
+            || (previewStatus != "Ready" && previewStatus != "No media selected" && previewStatus != "No timeline clip")
+    }
+
+    private var previewTitle: String {
+        if !previewWarnings.isEmpty { return "Some media is unavailable" }
+        return switch previewStatus {
+        case "Taking longer than expected": "Still preparing preview"
+        case "Media is missing": "Media is missing"
+        case "Building preview", "Preparing", "Preparing player": "Preparing preview"
+        default:
+            previewStatus.hasPrefix("Unavailable:") ? "Preview unavailable" : previewStatus
+        }
+    }
+
+    private var previewDetail: String {
+        if !previewWarnings.isEmpty {
+            let count = previewWarnings.count
+            return "\(count) media \(count == 1 ? "item could not" : "items could not") be loaded. Use Relink in the Media Pool to restore the missing picture."
+        }
+        if previewStatus == "Taking longer than expected" {
+            return "Framewise is still preparing this preview. You can keep editing while it loads."
+        }
+        if previewStatus == "Media is missing" {
+            return "Relink the source in the Media Pool to preview it."
+        }
+        if previewStatus.hasPrefix("Unavailable:") {
+            return String(previewStatus.dropFirst("Unavailable: ".count))
+        }
+        return "The picture will appear here when the preview is ready."
+    }
+
+    private var previewIsLoading: Bool {
+        ["Building preview", "Preparing", "Preparing player", "Taking longer than expected"].contains(previewStatus)
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -1964,6 +2127,7 @@ private struct MonitorPanel: View {
                 ZStack {
                     Color.black
                     NativePlayerView(player: player, showsControls: showsNativeControls)
+                        .frame(width: videoWidth, height: videoHeight)
                     if hasMedia, let caption {
                         let fontSize = max(10, videoHeight * captionStyle.fontScale)
                         let captionHeight = fontSize * 3.1
@@ -2015,6 +2179,44 @@ private struct MonitorPanel: View {
                                     + videoHeight * (1 - titleOverlay.verticalPositionFraction)
                             )
                             .allowsHitTesting(false)
+                    }
+                    if hasMedia, previewNeedsAttention {
+                        VStack(spacing: 8) {
+                            if previewIsLoading {
+                                ProgressView()
+                                    .controlSize(.small)
+                                    .tint(.white.opacity(0.92))
+                            } else {
+                                Image(systemName: "exclamationmark.triangle.fill")
+                                    .font(.system(size: 17, weight: .medium))
+                                    .foregroundStyle(.orange)
+                            }
+                            Text(previewTitle)
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(.white)
+                                .multilineTextAlignment(.center)
+                            Text(previewDetail)
+                                .font(.system(size: 10))
+                                .foregroundStyle(.white.opacity(0.78))
+                                .multilineTextAlignment(.center)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if !previewIsLoading, previewWarnings.isEmpty, let onRetry {
+                                Button("Retry Preview", action: onRetry)
+                                    .buttonStyle(.bordered)
+                                    .controlSize(.small)
+                                    .tint(.white)
+                            }
+                        }
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 14)
+                        .frame(maxWidth: 320)
+                        .background(.black.opacity(0.78), in: RoundedRectangle(cornerRadius: 9))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 9)
+                                .stroke(.white.opacity(0.12), lineWidth: 1)
+                        }
+                        .padding(18)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                     if !hasMedia {
                         VStack(spacing: 8) {

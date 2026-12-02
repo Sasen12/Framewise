@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 @MainActor
 struct ExportSettingsSheet: View {
     @Bindable var store: EditorStore
+    let onOpenMedia: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     @State private var isRendering = false
@@ -98,6 +99,22 @@ struct ExportSettingsSheet: View {
                         .padding(.vertical, 3)
                     }
 
+                    if !store.programPreviewWarnings.isEmpty {
+                        ExportInfoSection(title: "Media Needs Attention", symbol: "exclamationmark.triangle.fill") {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Some video layers could not be loaded. Relink the affected sources in Media before exporting.")
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Button("Open Media to Relink", action: openMediaForRelinking)
+                                    .buttonStyle(.borderless)
+                                    .help("Return to the Media Pool and restore unavailable sources")
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 3)
+                        }
+                    }
+
                     if isRendering {
                         ExportInfoSection(title: "Rendering", symbol: "gearshape.2") {
                             HStack(spacing: 10) {
@@ -188,13 +205,20 @@ struct ExportSettingsSheet: View {
                     Button("Choose New Destination…", action: chooseDestinationAndExport)
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
+                        .disabled(store.isBusy || !store.programPreviewWarnings.isEmpty)
+                        .help(store.programPreviewWarnings.isEmpty
+                            ? "Choose a new destination and try exporting again"
+                            : "Relink unavailable media before exporting")
                 } else {
                     Button("Cancel") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                     Button("Choose Destination & Export…", action: chooseDestinationAndExport)
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        .disabled(store.isBusy)
+                        .disabled(store.isBusy || !store.programPreviewWarnings.isEmpty)
+                        .help(store.programPreviewWarnings.isEmpty
+                            ? "Choose a destination and export the current timeline"
+                            : "Relink unavailable media before exporting")
                 }
             }
             .padding(.horizontal, 20)
@@ -221,7 +245,7 @@ struct ExportSettingsSheet: View {
     }
 
     private func chooseDestinationAndExport() {
-        guard !store.isBusy else { return }
+        guard !store.isBusy, store.programPreviewWarnings.isEmpty else { return }
         let panel = NSSavePanel()
         panel.title = "Choose Export Destination"
         panel.nameFieldStringValue = "\(store.project.name).mov"
@@ -240,6 +264,11 @@ struct ExportSettingsSheet: View {
             isRendering = false
             didFinish = store.status == "Exported \(url.lastPathComponent)"
         }
+    }
+
+    private func openMediaForRelinking() {
+        dismiss()
+        onOpenMedia()
     }
 }
 
