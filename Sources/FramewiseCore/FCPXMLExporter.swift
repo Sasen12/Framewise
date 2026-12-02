@@ -259,6 +259,7 @@ public enum FCPXMLExporter {
 
         let allLanes = videoLaneByTrack.merging(audioLaneByTrack) { _, rhs in rhs }
         let trackByID = Dictionary(uniqueKeysWithValues: project.tracks.map { ($0.id, $0) })
+        let hasSoloedAudioTrack = project.tracks.contains { $0.kind == .audio && $0.isSoloed }
         let orderedClips = project.clips.sorted { lhs, rhs in
             if lhs.timelineStartFrame != rhs.timelineStartFrame { return lhs.timelineStartFrame < rhs.timelineStartFrame }
             return (allLanes[lhs.trackID] ?? 0) > (allLanes[rhs.trackID] ?? 0)
@@ -271,11 +272,13 @@ public enum FCPXMLExporter {
             let start = project.frameRate.time(forFrame: clip.timelineStartFrame)
             let clipDuration = project.frameRate.time(forFrame: clip.durationFrames)
             let sourceStart = clip.sourceIn
-            let laneEnabled = track.kind == .video ? !track.isHidden : !track.isMuted
+            let laneEnabled = track.kind == .video
+                ? !track.isHidden
+                : !track.isMuted && (!hasSoloedAudioTrack || track.isSoloed)
             let enabled = clip.enabled && laneEnabled
             let sourceEnable: String
             if track.kind == .audio { sourceEnable = "audio" }
-            else if clip.linkedGroupID == nil { sourceEnable = "all" }
+            else if clip.linkedGroupID == nil && !hasSoloedAudioTrack { sourceEnable = "all" }
             else { sourceEnable = "video" }
             let clipName = project.mediaAssets.first(where: { $0.id == clip.assetID })?.name ?? track.name
             lines.append("            <asset-clip name=\"\(xmlEscape(clipName)) (\(xmlEscape(track.name)))\" ref=\"\(assetID)\" lane=\"\(lane)\" offset=\"\(time(start))\" start=\"\(time(sourceStart))\" duration=\"\(time(clipDuration))\" srcEnable=\"\(sourceEnable)\" enabled=\"\(enabled ? 1 : 0)\">")
@@ -311,7 +314,10 @@ public enum FCPXMLExporter {
                 )
             }
             if track.kind == .audio || sourceEnable == "all" {
-                let linearGain = (clip.audioGain ?? 1) * pow(10, (clip.audioNormalizationGainDB ?? 0) / 20)
+                let trackGain = track.kind == .audio ? pow(10, track.audioGainDB / 20) : 1
+                let linearGain = (clip.audioGain ?? 1)
+                    * pow(10, (clip.audioNormalizationGainDB ?? 0) / 20)
+                    * trackGain
                 let gainDB = linearGain > 0 ? 20 * log10(linearGain) : -96.0
                 if abs(gainDB) > 0.000_1 || clip.audioFadeInFrames != nil || clip.audioFadeOutFrames != nil {
                     lines.append("              <adjust-volume>")

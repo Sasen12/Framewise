@@ -68,6 +68,10 @@ struct FCPXMLExportTests {
 
         let interviewAudio = try #require(clipByName["Interview & Picture (A1)"])
         #expect(interviewAudio.attribute(forName: "lane")?.stringValue == "-1")
+        #expect(interviewAudio.attribute(forName: "enabled")?.stringValue == "1")
+        let interviewGain = try #require(interviewAudio.elements(forName: "adjust-volume").first?.elements(forName: "param").first)
+        let interviewGainDB = try #require(interviewGain.attribute(forName: "value")?.stringValue)
+        #expect(abs((Double(interviewGainDB.replacingOccurrences(of: "dB", with: "")) ?? 0) + 10.0206) < 0.001)
 
         let broll = try #require(clipByName["B-roll <Shot> (V2)"])
         #expect(broll.attribute(forName: "lane")?.stringValue == "2")
@@ -149,7 +153,10 @@ struct FCPXMLExportTests {
         let a1 = project.tracks.first(where: { $0.kind == .audio })!
         let t1 = project.tracks.first(where: { $0.kind == .titles })!
         let v2 = TimelineTrack(name: "V2", kind: .video)
-        let a2 = TimelineTrack(name: "A2", kind: .audio, isMuted: true)
+        let a1Index = project.tracks.firstIndex(where: { $0.id == a1.id })!
+        project.tracks[a1Index].audioGainDB = -6
+        project.tracks[a1Index].isSoloed = true
+        let a2 = TimelineTrack(name: "A2", kind: .audio)
         project.tracks.append(contentsOf: [v2, a2])
 
         let interviewLink = UUID()

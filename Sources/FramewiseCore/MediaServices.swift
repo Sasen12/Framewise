@@ -189,9 +189,12 @@ public enum VideoExporter {
             ))
         }
 
+        let soloedAudioTrackIDs = Set(project.tracks.filter { $0.kind == .audio && $0.isSoloed }.map(\.id))
+        let hasSoloedAudioTrack = !soloedAudioTrackIDs.isEmpty
         let audioClips = project.clips.filter { clip in
             guard clip.enabled, let track = trackByID[clip.trackID] else { return false }
             return track.kind == .audio && !track.isMuted
+                && (!hasSoloedAudioTrack || soloedAudioTrackIDs.contains(track.id))
         }
         for clip in audioClips {
             do {
@@ -207,7 +210,7 @@ public enum VideoExporter {
 
         // Schema-1 projects placed source audio inside each video clip. Keep that behavior
         // for older/unlinked clips; newly-created clips use linked audio-lane clips instead.
-        for clip in videoLayers.map(\.clip) where clip.linkedGroupID == nil {
+        for clip in videoLayers.map(\.clip) where clip.linkedGroupID == nil && !hasSoloedAudioTrack {
             do {
                 if let audioLayer = try await insertAudio(clip, from: project, into: composition, optional: true) {
                     audioLayers.append(audioLayer)
@@ -248,7 +251,9 @@ public enum VideoExporter {
                 let start = project.frameRate.time(forFrame: layer.clip.timelineStartFrame).cmTime
                 let manualGain = layer.clip.audioGain ?? 1
                 let normalizationGain = pow(10, (layer.clip.audioNormalizationGainDB ?? 0) / 20)
-                let gain = Float(manualGain * normalizationGain)
+                let trackGainDB = trackByID[layer.clip.trackID]?.audioGainDB ?? 0
+                let trackGain = trackGainDB <= -60 ? 0 : pow(10, trackGainDB / 20)
+                let gain = Float(manualGain * normalizationGain * trackGain)
                 parameters.setVolume(gain, at: start)
                 if let fadeIn = layer.clip.audioFadeInFrames, fadeIn > 0 {
                     parameters.setVolumeRamp(fromStartVolume: 0, toEndVolume: gain, timeRange: CMTimeRange(
@@ -261,7 +266,13 @@ public enum VideoExporter {
                         duration: project.frameRate.time(forFrame: fadeOut).cmTime
                     ))
                 }
-                if let meterState, let tap = makeAudioMeterTap(state: meterState, clip: layer.clip, frameRate: project.frameRate) {
+                if let meterState,
+                   let tap = makeAudioMeterTap(
+                       state: meterState,
+                       clip: layer.clip,
+                       frameRate: project.frameRate,
+                       trackGainDB: trackGainDB
+                   ) {
                     parameters.audioTapProcessor = tap
                     meterAttached = true
                 }
@@ -722,12 +733,14 @@ private final class AudioMeterTapContext {
     let state: AudioMeterState
     let clip: TimelineClip
     let framesPerSecond: Double
+    let trackGainDB: Double
     var format = AudioStreamBasicDescription()
 
-    init(state: AudioMeterState, clip: TimelineClip, frameRate: FrameRate) {
+    init(state: AudioMeterState, clip: TimelineClip, frameRate: FrameRate, trackGainDB: Double) {
         self.state = state
         self.clip = clip
         self.framesPerSecond = frameRate.framesPerSecond
+        self.trackGainDB = trackGainDB
     }
 }
 
@@ -780,7 +793,10 @@ private func audioMeterTapProcess(
     var leftSquares = 0.0
     var rightSquares = 0.0
     let frameCount = Int(actualFrames.pointee)
-    let baseGain = (context.clip.audioGain ?? 1) * pow(10, (context.clip.audioNormalizationGainDB ?? 0) / 20)
+    let trackGain = context.trackGainDB <= -60 ? 0 : pow(10, context.trackGainDB / 20)
+    let baseGain = (context.clip.audioGain ?? 1)
+        * pow(10, (context.clip.audioNormalizationGainDB ?? 0) / 20)
+        * trackGain
 
     for frame in 0..<frameCount {
         let timelineFrame: Int64? = audioRange.isValid && format.mSampleRate > 0
@@ -835,8 +851,15 @@ private func audioMeterTapProcess(
     )
 }
 
-private func makeAudioMeterTap(state: AudioMeterState, clip: TimelineClip, frameRate: FrameRate) -> MTAudioProcessingTap? {
-    let contextPointer = Unmanaged.passRetained(AudioMeterTapContext(state: state, clip: clip, frameRate: frameRate)).toOpaque()
+private func makeAudioMeterTap(
+    state: AudioMeterState,
+    clip: TimelineClip,
+    frameRate: FrameRate,
+    trackGainDB: Double
+) -> MTAudioProcessingTap? {
+    let contextPointer = Unmanaged.passRetained(
+        AudioMeterTapContext(state: state, clip: clip, frameRate: frameRate, trackGainDB: trackGainDB)
+    ).toOpaque()
     var callbacks = MTAudioProcessingTapCallbacks(
         version: kMTAudioProcessingTapCallbacksVersion_0,
         clientInfo: contextPointer,

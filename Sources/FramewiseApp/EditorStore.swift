@@ -129,6 +129,10 @@ final class EditorStore {
     @ObservationIgnored private var audioGainUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var audioGainClipIDs: [UUID] = []
     @ObservationIgnored private var audioGainWasDirty = false
+    @ObservationIgnored private var audioTrackGainPreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var audioTrackGainUndoSnapshot: ProjectDocument?
+    @ObservationIgnored private var audioTrackGainTrackID: UUID?
+    @ObservationIgnored private var audioTrackGainWasDirty = false
     @ObservationIgnored private var titleStylePreviewTask: Task<Void, Never>?
     @ObservationIgnored private var titleStyleUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var titleStyleID: UUID?
@@ -374,6 +378,7 @@ final class EditorStore {
     }
 
     func openProject(at url: URL) {
+        endAudioTrackGainEditing()
         guard !hasUnsavedChanges else {
             pendingProjectAction = .openProject(url)
             hasPendingProjectAction = true
@@ -424,6 +429,7 @@ final class EditorStore {
 
     @discardableResult
     func saveProject(to url: URL? = nil) -> Bool {
+        endAudioTrackGainEditing()
         let destination = url ?? projectURL
         guard let destination else {
             status = "Choose a project location to save"
@@ -853,6 +859,76 @@ final class EditorStore {
             document.tracks[index].isMuted.toggle()
         }
         rebuildProgramPreview()
+    }
+
+    func toggleTrackSolo(_ trackID: UUID) {
+        guard project.tracks.first(where: { $0.id == trackID })?.kind == .audio else { return }
+        commit { document in
+            guard let index = document.tracks.firstIndex(where: { $0.id == trackID }) else { return }
+            document.tracks[index].isSoloed.toggle()
+        }
+        rebuildProgramPreview()
+        status = project.tracks.first(where: { $0.id == trackID })?.isSoloed == true
+            ? "Soloed audio track"
+            : "Track solo off"
+    }
+
+    func beginAudioTrackGainEditing(_ trackID: UUID) {
+        guard project.tracks.first(where: { $0.id == trackID })?.kind == .audio,
+              audioTrackGainUndoSnapshot == nil else { return }
+        audioTrackGainUndoSnapshot = project
+        audioTrackGainTrackID = trackID
+        audioTrackGainWasDirty = hasUnsavedChanges
+    }
+
+    func setAudioTrackGainDB(_ decibels: Double, for trackID: UUID) {
+        guard decibels.isFinite,
+              project.tracks.first(where: { $0.id == trackID })?.kind == .audio else { return }
+        if audioTrackGainUndoSnapshot == nil || audioTrackGainTrackID != trackID {
+            endAudioTrackGainEditing()
+            beginAudioTrackGainEditing(trackID)
+        }
+        guard audioTrackGainUndoSnapshot != nil,
+              let index = project.tracks.firstIndex(where: { $0.id == trackID }) else { return }
+        let boundedDB = min(12, max(-60, decibels))
+        guard abs(project.tracks[index].audioGainDB - boundedDB) > 0.000_1 else { return }
+        var updated = project
+        updated.tracks[index].audioGainDB = boundedDB
+        project = updated
+        hasUnsavedChanges = true
+        audioTrackGainPreviewTask?.cancel()
+        audioTrackGainPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
+    }
+
+    func endAudioTrackGainEditing() {
+        guard let snapshot = audioTrackGainUndoSnapshot,
+              let trackID = audioTrackGainTrackID else { return }
+        let wasDirty = audioTrackGainWasDirty
+        audioTrackGainUndoSnapshot = nil
+        audioTrackGainTrackID = nil
+        audioTrackGainWasDirty = false
+        audioTrackGainPreviewTask?.cancel()
+        audioTrackGainPreviewTask = nil
+        let previous = snapshot.tracks.first(where: { $0.id == trackID })?.audioGainDB ?? 0
+        let current = project.tracks.first(where: { $0.id == trackID })?.audioGainDB ?? 0
+        guard abs(previous - current) > 0.000_1 else {
+            project = snapshot
+            hasUnsavedChanges = wasDirty
+            rebuildProgramPreview()
+            return
+        }
+        undoHistory.append(snapshot)
+        if undoHistory.count > 100 { undoHistory.removeFirst() }
+        redoHistory.removeAll()
+        project.modifiedAt = Date()
+        hasUnsavedChanges = true
+        scheduleRecoveryCheckpoint()
+        rebuildProgramPreview()
+        status = "Adjusted track level"
     }
 
     func toggleTrackHidden(_ trackID: UUID) {
@@ -2462,6 +2538,7 @@ final class EditorStore {
         endCaptionStyleEditing()
         endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
+        endAudioTrackGainEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         guard let previous = undoHistory.popLast() else { return }
@@ -2480,6 +2557,7 @@ final class EditorStore {
         endCaptionStyleEditing()
         endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
+        endAudioTrackGainEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         guard let next = redoHistory.popLast() else { return }
@@ -2676,6 +2754,7 @@ final class EditorStore {
         endCaptionStyleEditing()
         endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
+        endAudioTrackGainEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         cancelSilenceDetection(clearSuggestions: true)

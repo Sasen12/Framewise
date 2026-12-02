@@ -104,13 +104,36 @@ public struct TimelineTrack: Codable, Identifiable, Hashable, Sendable {
     public var kind: Kind
     public var isMuted: Bool
     public var isHidden: Bool
+    public var isSoloed: Bool
+    public var audioGainDB: Double
 
-    public init(id: UUID = UUID(), name: String, kind: Kind, isMuted: Bool = false, isHidden: Bool = false) {
+    public init(
+        id: UUID = UUID(), name: String, kind: Kind,
+        isMuted: Bool = false, isHidden: Bool = false,
+        isSoloed: Bool = false, audioGainDB: Double = 0
+    ) {
         self.id = id
         self.name = name
         self.kind = kind
         self.isMuted = isMuted
         self.isHidden = isHidden
+        self.isSoloed = isSoloed
+        self.audioGainDB = audioGainDB
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, name, kind, isMuted, isHidden, isSoloed, audioGainDB
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(UUID.self, forKey: .id)
+        name = try container.decode(String.self, forKey: .name)
+        kind = try container.decode(Kind.self, forKey: .kind)
+        isMuted = try container.decodeIfPresent(Bool.self, forKey: .isMuted) ?? false
+        isHidden = try container.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
+        isSoloed = try container.decodeIfPresent(Bool.self, forKey: .isSoloed) ?? false
+        audioGainDB = try container.decodeIfPresent(Double.self, forKey: .audioGainDB) ?? 0
     }
 }
 
@@ -480,6 +503,7 @@ public enum TimelineError: Error, Equatable, LocalizedError {
     case invalidTitleOverlay(UUID)
     case invalidTimelineMarker(UUID)
     case invalidTranscriptSelection
+    case invalidTrackAudioGain(UUID)
 
     public var errorDescription: String? {
         switch self {
@@ -505,6 +529,7 @@ public enum TimelineError: Error, Equatable, LocalizedError {
         case .invalidTitleOverlay: "A title overlay has an invalid track, time range, or style."
         case .invalidTimelineMarker: "A timeline marker has an invalid frame or name."
         case .invalidTranscriptSelection: "Select transcript cues that overlap continuous visible video on the timeline."
+        case .invalidTrackAudioGain: "An audio track level must be between −60 and +12 dB."
         }
     }
 }
@@ -521,6 +546,9 @@ public enum EditEngine {
     }
 
     public static func validate(_ project: ProjectDocument) throws {
+        for track in project.tracks where !track.audioGainDB.isFinite || !(-60...12).contains(track.audioGainDB) {
+            throw TimelineError.invalidTrackAudioGain(track.id)
+        }
         for caption in project.captions {
             let confidenceValues = [caption.transcriptionConfidence, caption.minimumTranscriptionConfidence].compactMap { $0 }
             if !confidenceValues.allSatisfy({ $0.isFinite && (0...1).contains($0) }) {

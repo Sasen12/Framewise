@@ -1256,12 +1256,21 @@ private struct ResolveAudioMixer: View {
                 )
             } else {
                 ScrollView {
-                    VStack(spacing: 4) {
+                    VStack(spacing: 6) {
+                        if tracks.contains(where: \.isSoloed) {
+                            Label("SOLO ACTIVE · OTHER TRACKS MUTED", systemImage: "headphones")
+                                .font(.system(size: 8, weight: .bold))
+                                .tracking(0.35)
+                                .foregroundStyle(FramewiseStudioPalette.accent)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 4)
+                        }
                         ForEach(tracks) { track in
                             let clips = store.project.clips
                                 .filter { $0.trackID == track.id }
                                 .sorted { $0.timelineStartFrame < $1.timelineStartFrame }
-                            HStack(spacing: 5) {
+                            VStack(spacing: 5) {
+                                HStack(spacing: 5) {
                                 Button {
                                     if let clip = clips.first { store.selectClip(clip) }
                                 } label: {
@@ -1284,6 +1293,17 @@ private struct ResolveAudioMixer: View {
                                 .buttonStyle(.plain)
                                 .disabled(clips.isEmpty)
 
+                                Button { store.toggleTrackSolo(track.id) } label: {
+                                    Text("S")
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .foregroundStyle(track.isSoloed ? FramewiseStudioPalette.canvas : .secondary)
+                                        .frame(width: 22, height: 22)
+                                        .background(track.isSoloed ? FramewiseStudioPalette.accent : Color.clear, in: RoundedRectangle(cornerRadius: 3))
+                                }
+                                .buttonStyle(.borderless)
+                                .help(track.isSoloed ? "Unsolo \(track.name)" : "Solo \(track.name)")
+                                .accessibilityLabel(track.isSoloed ? "Unsolo \(track.name)" : "Solo \(track.name)")
+
                                 Button { store.toggleTrackMuted(track.id) } label: {
                                     Image(systemName: track.isMuted ? "speaker.slash.fill" : "speaker.wave.2")
                                         .foregroundStyle(track.isMuted ? .orange : .secondary)
@@ -1291,10 +1311,41 @@ private struct ResolveAudioMixer: View {
                                 }
                                 .buttonStyle(.borderless)
                                 .help(track.isMuted ? "Unmute \(track.name)" : "Mute \(track.name)")
+                                }
+                                HStack(spacing: 6) {
+                                    Text(track.audioGainDB <= -60 ? "−∞" : String(format: "%+.1f", track.audioGainDB))
+                                        .font(.system(size: 9, weight: .medium, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 36, alignment: .trailing)
+                                    Slider(
+                                        value: Binding(
+                                            get: { track.audioGainDB },
+                                            set: { store.setAudioTrackGainDB($0, for: track.id) }
+                                        ),
+                                        in: -60...12,
+                                        onEditingChanged: { editing in
+                                            if editing { store.beginAudioTrackGainEditing(track.id) }
+                                            else { store.endAudioTrackGainEditing() }
+                                        }
+                                    )
+                                    .controlSize(.small)
+                                    .tint(FramewiseStudioPalette.accent)
+                                    .help("Set the level for all clips on \(track.name)")
+                                    .accessibilityLabel("\(track.name) level")
+                                    .accessibilityValue(track.audioGainDB <= -60 ? "minus infinity decibels" : String(format: "%+.1f dB", track.audioGainDB))
+                                    Text("dB")
+                                        .font(.system(size: 8, design: .monospaced))
+                                        .foregroundStyle(.tertiary)
+                                }
                             }
                             .padding(.horizontal, 8)
-                            .padding(.vertical, 5)
-                            .background(Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 3))
+                            .padding(.vertical, 6)
+                            .background(track.isSoloed ? FramewiseStudioPalette.accent.opacity(0.09) : Color.white.opacity(0.035), in: RoundedRectangle(cornerRadius: 3))
+                            .overlay(alignment: .leading) {
+                                RoundedRectangle(cornerRadius: 1)
+                                    .fill(track.isMuted ? .orange : FramewiseStudioPalette.accent)
+                                    .frame(width: 2)
+                            }
                         }
                     }
                     .padding(7)
@@ -1303,6 +1354,7 @@ private struct ResolveAudioMixer: View {
         }
         .background(FramewiseStudioPalette.panel)
         .overlay(alignment: .trailing) { Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1) }
+        .onDisappear { store.endAudioTrackGainEditing() }
     }
 }
 

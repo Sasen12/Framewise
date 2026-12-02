@@ -1,5 +1,6 @@
 import Foundation
 import AVFoundation
+import AVFAudio
 import CoreImage
 import CoreMedia
 import CoreVideo
@@ -484,6 +485,116 @@ struct TimelineTests {
         let previewDifference = zip(ungradedPixel, previewPixel).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
         #expect(previewDifference > 8)
         #expect(zip(previewPixel, exportedPixel).allSatisfy { pair in abs(Int(pair.0) - Int(pair.1)) <= 40 })
+    }
+
+    @Test
+    func audioTrackMixerStateDecodesLegacyAndRoundTrips() throws {
+        let legacy = Data(#"{"id":"00000000-0000-0000-0000-000000000001","name":"A1","kind":"audio","isMuted":false,"isHidden":false}"#.utf8)
+        var track = try JSONDecoder().decode(TimelineTrack.self, from: legacy)
+        #expect(track.audioGainDB == 0)
+        #expect(!track.isSoloed)
+
+        track.audioGainDB = -7.5
+        track.isSoloed = true
+        let encoded = try JSONEncoder().encode(track)
+        #expect(try JSONDecoder().decode(TimelineTrack.self, from: encoded) == track)
+    }
+
+    @Test
+    func audioTrackLevelValidationRejectsOutOfRangeValues() throws {
+        var project = ProjectDocument()
+        let audioIndex = try #require(project.tracks.firstIndex(where: { $0.kind == .audio }))
+        project.tracks[audioIndex].audioGainDB = -60.01
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+
+        project.tracks[audioIndex].audioGainDB = .infinity
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+    }
+
+    @Test
+    func audioMixerSoloRoutesOnlyUnmutedSoloTracks() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseAudioSolo-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let videoURL = directory.appending(path: "picture.mov")
+        let audioURL = directory.appending(path: "tone.caf")
+        try await makeTinyVideoFile(at: videoURL)
+        try makeTinyAudioFile(at: audioURL)
+
+        var project = ProjectDocument(name: "Audio solo routing")
+        let videoTrack = try #require(project.videoTrack)
+        let firstAudioTrack = try #require(project.audioTrack)
+        let secondAudioTrack = TimelineTrack(name: "A2", kind: .audio)
+        project.tracks.append(secondAudioTrack)
+
+        let picture = MediaAsset(
+            name: videoURL.lastPathComponent, path: videoURL.path,
+            duration: RationalTime(value: 1, timescale: 1), width: 64, height: 36, nominalFrameRate: 25
+        )
+        let tone = MediaAsset(
+            name: audioURL.lastPathComponent, path: audioURL.path,
+            duration: RationalTime(value: 1, timescale: 1)
+        )
+        project.mediaAssets = [picture, tone]
+        project.clips = [
+            TimelineClip(assetID: picture.id, trackID: videoTrack.id, timelineStartFrame: 0, durationFrames: 25),
+            TimelineClip(assetID: tone.id, trackID: firstAudioTrack.id, timelineStartFrame: 0, durationFrames: 25),
+            TimelineClip(assetID: tone.id, trackID: secondAudioTrack.id, timelineStartFrame: 0, durationFrames: 25)
+        ]
+
+        let fullMix = try await VideoExporter.makePreviewComposition(project)
+        #expect(fullMix.audioMix?.inputParameters.count == 2)
+
+        let secondIndex = try #require(project.tracks.firstIndex(where: { $0.id == secondAudioTrack.id }))
+        project.tracks[secondIndex].isSoloed = true
+        project.tracks[secondIndex].audioGainDB = -6
+        let soloMix = try await VideoExporter.makePreviewComposition(project)
+        #expect(soloMix.audioMix?.inputParameters.count == 1)
+        let soloParameters = try #require(soloMix.audioMix?.inputParameters.first)
+        var startVolume: Float = 0
+        var endVolume: Float = 0
+        var volumeRange = CMTimeRange.invalid
+        #expect(soloParameters.getVolumeRamp(
+            for: .zero,
+            startVolume: &startVolume,
+            endVolume: &endVolume,
+            timeRange: &volumeRange
+        ))
+        #expect(abs(Double(startVolume) - pow(10, -6.0 / 20)) < 0.000_1)
+
+        project.tracks[secondIndex].isMuted = true
+        let mutedSoloMix = try await VideoExporter.makePreviewComposition(project)
+        #expect(mutedSoloMix.audioMix == nil)
+    }
+
+    private func makeTinyAudioFile(at url: URL) throws {
+        let sampleRate = 48_000.0
+        let channelCount: AVAudioChannelCount = 1
+        let format = try #require(AVAudioFormat(
+            commonFormat: .pcmFormatFloat32,
+            sampleRate: sampleRate,
+            channels: channelCount,
+            interleaved: false
+        ))
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: sampleRate,
+            AVNumberOfChannelsKey: channelCount,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: true
+        ]
+        let file = try AVAudioFile(forWriting: url, settings: settings)
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(sampleRate)))
+        buffer.frameLength = AVAudioFrameCount(sampleRate)
+        let samples = try #require(buffer.floatChannelData).pointee
+        for frame in 0..<Int(sampleRate) {
+            samples[frame] = Float(sin(2 * .pi * 440 * Double(frame) / sampleRate)) * 0.25
+        }
+        try file.write(from: buffer)
     }
 
     private func sampleCenterPixel(in asset: AVAsset, videoComposition: AVVideoComposition? = nil) throws -> [UInt8] {
