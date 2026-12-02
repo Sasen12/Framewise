@@ -2704,6 +2704,7 @@ struct TimelinePanel: View {
                 .onAppear {
                     let width = Double(geometry.size.width)
                     timelineViewportWidth = width
+                    store.prepareTimelineAudioWaveforms()
                     fitTimelineOnFirstOpenIfNeeded(availableWidth: width)
                 }
                 .onChange(of: geometry.size.width) { _, width in
@@ -3191,7 +3192,8 @@ private struct ClipBlock: View {
                     asset: asset,
                     sourceIn: clip.sourceIn.seconds,
                     duration: Double(clip.durationFrames) / frameRate,
-                    width: width
+                    width: width,
+                    tileWidth: 128
                 )
                 .opacity(0.96)
                 RoundedRectangle(cornerRadius: 2).fill(.black.opacity(0.08))

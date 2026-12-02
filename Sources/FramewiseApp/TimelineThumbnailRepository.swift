@@ -175,12 +175,13 @@ struct TimelineFilmstrip: View {
     let sourceIn: Double
     let duration: Double
     let width: Double
+    var tileWidth: Double = 48
 
     @State private var thumbnails = TimelineThumbnailRepository.shared
 
     // A denser filmstrip makes long timeline clips readable at a glance. The
     // shared thumbnail cache and decoder limiter bound the additional work.
-    private var tileCount: Int { max(1, min(32, Int(width / 48))) }
+    private var tileCount: Int { max(1, min(32, Int(width / max(1, tileWidth)))) }
 
     private var sampleTimes: [Double] {
         guard asset.duration.seconds > 0 else { return [] }
@@ -213,7 +214,13 @@ struct TimelineFilmstrip: View {
         .clipped()
         .accessibilityHidden(true)
         .task(id: requestID) {
-            await thumbnails.load(path: asset.path, at: sampleTimes)
+            let firstSamples = Array(sampleTimes.prefix(2))
+            await thumbnails.load(path: asset.path, at: firstSamples)
+            guard !Task.isCancelled else { return }
+            let remainingSamples = Array(sampleTimes.dropFirst(firstSamples.count))
+            if !remainingSamples.isEmpty {
+                await thumbnails.load(path: asset.path, at: remainingSamples)
+            }
         }
     }
 }

@@ -49,10 +49,17 @@ struct FramewiseStudioShell: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            studioDock
+            if !(page == .edit && timelineExpanded) {
+                studioDock
+            }
         }
         .background(FramewiseStudioPalette.canvas)
         .accessibilityIdentifier("framewise-studio-shell")
+        .onChange(of: pageRawValue) { _, value in
+            if value != EditorWorkspacePage.edit.rawValue {
+                timelineExpanded = false
+            }
+        }
     }
 
     // MARK: Media — ingest, source viewing, bins and metadata

@@ -3041,6 +3041,10 @@ final class EditorStore {
         }
     }
 
+    func prepareTimelineAudioWaveforms() {
+        requestAudioWaveforms()
+    }
+
     private func requestWaveform(for asset: MediaAsset) {
         guard FileManager.default.fileExists(atPath: asset.path),
               waveformPeaks[asset.id] == nil,
