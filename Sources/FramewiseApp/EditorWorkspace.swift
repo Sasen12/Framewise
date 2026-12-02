@@ -329,10 +329,30 @@ struct EditorWorkspace: View {
         case .color:
             viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
             inspectorSectionRawValue = "color"
+            selectVisibleVideoClipAtPlayheadForColor()
         case .audio:
             viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
             inspectorSectionRawValue = "audio"
         }
+    }
+
+    private func selectVisibleVideoClipAtPlayheadForColor() {
+        let frame = store.playheadFrame
+        let visibleVideoTracks = store.project.tracks.filter { $0.kind == .video && !$0.isHidden }
+        let order = Dictionary(uniqueKeysWithValues: visibleVideoTracks.enumerated().map { ($0.element.id, $0.offset) })
+        guard let clip = store.project.clips
+            .filter({ $0.enabled && $0.timelineStartFrame <= frame && frame < $0.timelineEndFrame })
+            .filter({ order[$0.trackID] != nil })
+            .max(by: { lhs, rhs in
+                let lhsTrackOrder = order[lhs.trackID] ?? -1
+                let rhsTrackOrder = order[rhs.trackID] ?? -1
+                if lhsTrackOrder == rhsTrackOrder {
+                    return lhs.timelineStartFrame < rhs.timelineStartFrame
+                }
+                return lhsTrackOrder < rhsTrackOrder
+            }) else { return }
+        guard store.selectedClip?.id != clip.id else { return }
+        store.selectClip(clip, seekingTimelineToStart: false)
     }
 
     private var mediaWorkspace: some View {
@@ -2612,7 +2632,7 @@ struct TimelinePanel: View {
                                             snappingEnabled: snappingEnabled,
                                             editingTool: editingTool,
                                             trackFrames: trackFrames,
-                                            onSelect: store.selectClip,
+                                            onSelect: { store.selectClip($0) },
                                             onBladeSplit: { clip, frame in
                                                 store.selectClip(clip)
                                                 store.setPlayhead(seconds: Double(frame) / framesPerSecond)

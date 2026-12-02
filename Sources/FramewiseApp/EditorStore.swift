@@ -593,7 +593,7 @@ final class EditorStore {
         rebuildProgramPreview()
     }
 
-    func selectClip(_ clip: TimelineClip) {
+    func selectClip(_ clip: TimelineClip, seekingTimelineToStart: Bool = true) {
         endSelectedTitleStyleEditing()
         endCaptionStyleEditing()
         if isTranscribing && selectedClipID != clip.id { cancelTranscription() }
@@ -607,8 +607,10 @@ final class EditorStore {
             selectedAssetID = asset.id
             loadSource(asset, at: clip.sourceIn)
         }
-        playheadFrame = clip.timelineStartFrame
-        seekProgram(to: playheadFrame)
+        if seekingTimelineToStart {
+            playheadFrame = clip.timelineStartFrame
+            seekProgram(to: playheadFrame)
+        }
     }
 
     func addSelectedMediaToTimeline() {

@@ -18,6 +18,12 @@ Framewise's current Edit timeline is structurally close to the supplied target: 
 
 On 2 December, I captured the running arm64 Framewise build in all six workspaces using the populated disposable `build/FramewiseWorkrooLayoutReview.frameproj`: Media, Cut, Edit, Color, Audio and Deliver. Each page changes the actual panel composition rather than only changing the selected tab. The workspace descriptions and behavior are in the handoff above. The review changed only workspace selection and panel selection; no project edits, save, render, or media operations occurred.
 
+## Color and Audio live review — 3 December 2026
+
+I reopened the current arm64 build in the isolated `com.framewise.libraryreview20261203d` app bundle with the populated Workroo review fixture. The Color page showed the interview frame in its central viewer, a compact nine-shot filmstrip, current-frame waveform scope and the four primary wheels beneath the viewer. On entry, the topmost enabled video clip at the playhead (`clip_000.mp4`) was selected without seeking away from 00:00.080; this removes the earlier empty “Select a Video Clip” grade deck on project reopen. The shot's EV and reset interaction had already been visually checked in the prior review. No grade was saved.
+
+The Audio page gives most of the window to the two-lane audio timeline, with visible A1 continuous waveform and separated A2 cutaway waveforms; a smaller picture reference sits above it and three vertical strips for A1, A2 and master occupy the right rail. The rendered-output tests `audioEqualizerAndCompressorChangeRenderedAudio` and the Color preview/export parity test passed in the current 186-test run. The remaining limitation is the disclosed master meter: it reports the maximum individual track peak, not a true post-fader summed output bus. The isolated review app was quit without saving or exporting the fixture.
+
 The six Framewise destinations correspond to implemented capabilities only. It omits Resolve's Fusion page, uses Audio for the supported Fairlight-style work, and does not pretend to provide unsupported scopes, nodes, render queues or audio processors. Preserve Framewise's own identity and keep the timeline/editor engine unchanged while making future visual refinements.
 
 ## Findings by product
