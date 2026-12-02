@@ -449,7 +449,7 @@ struct FramewiseStudioShell: View {
             Button(action: onCloseProject) {
                 Image(systemName: "square.grid.2x2")
                     .font(.system(size: 17))
-                    .frame(width: 40, height: 46)
+                    .frame(width: 40, height: 58)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -466,10 +466,17 @@ struct FramewiseStudioShell: View {
             HStack(spacing: 0) {
                 ForEach(EditorWorkspacePage.allCases) { item in
                     Button { pageRawValue = item.rawValue } label: {
-                        Image(systemName: dockSymbol(for: item))
-                            .font(.system(size: 18, weight: page == item ? .semibold : .regular))
-                            .foregroundStyle(page == item ? Color.white : Color.white.opacity(0.56))
-                            .frame(width: 74, height: 46)
+                        VStack(spacing: 2) {
+                            Image(systemName: dockSymbol(for: item))
+                                .font(.system(size: 16, weight: page == item ? .semibold : .regular))
+                            Text(item.title.uppercased())
+                                .font(.system(size: 9, weight: page == item ? .semibold : .medium))
+                                .tracking(0.35)
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.8)
+                        }
+                        .foregroundStyle(page == item ? Color.white : Color.white.opacity(0.56))
+                        .frame(width: 74, height: 58)
                             .contentShape(Rectangle())
                             .overlay(alignment: .bottom) {
                                 Rectangle().fill(page == item ? FramewiseStudioPalette.accent : .clear).frame(height: 2)
@@ -500,7 +507,7 @@ struct FramewiseStudioShell: View {
             .frame(minWidth: 265, alignment: .trailing)
             .padding(.trailing, 16)
         }
-        .frame(height: 46)
+        .frame(height: 58)
         .background(Color(red: 0.045, green: 0.047, blue: 0.050))
         .overlay(alignment: .top) { Rectangle().fill(Color.black.opacity(0.9)).frame(height: 1) }
     }

@@ -2499,6 +2499,17 @@ struct TimelinePanel: View {
             )
             Divider()
             GeometryReader { geometry in
+                // Use the available timeline viewport for the track stack in
+                // every workspace. Fixed row heights left a dead band below
+                // short Color and Audio timelines as well as maximized Edit.
+                let fittedTrackHeight = min(
+                    156,
+                    max(
+                        trackHeight,
+                        (geometry.size.height - 78) / CGFloat(max(1, orderedTracks.count))
+                    )
+                )
+                let visibleTrackHeight = fittedTrackHeight
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(spacing: 0) {
@@ -2514,10 +2525,10 @@ struct TimelinePanel: View {
                                     track: track,
                                     onToggleMute: store.toggleTrackMuted,
                                     onToggleHidden: store.toggleTrackHidden,
-                                    trackHeight: trackHeight,
+                                    trackHeight: visibleTrackHeight,
                                     isExpanded: isExpanded
                                 )
-                                .frame(height: trackHeight)
+                                .frame(height: visibleTrackHeight)
                             }
                         }
                         // Resolve's timeline keeps a compact, but still generous,
@@ -2553,7 +2564,7 @@ struct TimelinePanel: View {
                                             selectedCaptionID: store.selectedCaptionID,
                                             frameRate: framesPerSecond,
                                             pixelsPerSecond: pixelsPerSecond,
-                                            trackHeight: trackHeight,
+                                            trackHeight: visibleTrackHeight,
                                             isExpanded: isExpanded,
                                             contentWidth: timelineWidth,
                                             playheadFrame: store.playheadFrame,
@@ -2618,6 +2629,7 @@ struct TimelinePanel: View {
                                 .padding(.trailing, 12)
                             }
                             .frame(width: max(180, geometry.size.width - 158), alignment: .leading)
+                            .scrollIndicators(.hidden)
                             .onChange(of: fitRequestID) { _, _ in
                                 scrollProxy.scrollTo("timeline-start", anchor: .leading)
                             }
@@ -2626,6 +2638,7 @@ struct TimelinePanel: View {
                     .frame(minWidth: geometry.size.width, alignment: .leading)
                     .padding(.vertical, 4)
                 }
+                .scrollIndicators(.hidden)
                 .background(Color(nsColor: .textBackgroundColor).opacity(0.055))
                 .onAppear { timelineViewportWidth = Double(geometry.size.width) }
                 .onChange(of: geometry.size.width) { _, width in timelineViewportWidth = Double(width) }
