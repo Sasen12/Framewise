@@ -392,6 +392,7 @@ private struct NewProjectSheet: View {
     @State private var folderURL: URL
     @State private var startingMedia: [URL] = []
     @State private var errorMessage: String?
+    @State private var isMediaDropTargeted = false
 
     init(library: RecentProjectsLibrary, onOpen: @escaping (URL, [URL]) -> Void) {
         self.library = library
@@ -470,11 +471,28 @@ private struct NewProjectSheet: View {
                         .fixedSize(horizontal: false, vertical: true)
 
                     if startingMedia.isEmpty {
-                        Label("No footage selected", systemImage: "tray")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.tertiary)
-                            .frame(maxWidth: .infinity, minHeight: 72, alignment: .center)
-                            .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
+                        VStack(spacing: 5) {
+                            Image(systemName: isMediaDropTargeted ? "arrow.down.circle.fill" : "tray.and.arrow.down")
+                                .font(.system(size: 19, weight: .regular))
+                                .foregroundStyle(isMediaDropTargeted ? Color.accentColor : Color.secondary)
+                            Text(isMediaDropTargeted ? "Release to add footage" : "Drop video or audio here")
+                                .font(.system(size: 11, weight: .medium))
+                                .foregroundStyle(isMediaDropTargeted ? Color.accentColor : Color.primary)
+                            Text("or choose Add Footage above")
+                                .font(.system(size: 9))
+                                .foregroundStyle(.secondary)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 96, alignment: .center)
+                        .background(isMediaDropTargeted ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: 6)
+                                .strokeBorder(
+                                    isMediaDropTargeted ? Color.accentColor.opacity(0.85) : Color.primary.opacity(0.14),
+                                    style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                                )
+                        }
+                        .accessibilityElement(children: .combine)
+                        .accessibilityLabel("Drop video or audio files here, or choose Add Footage")
                     } else {
                         ScrollView {
                             VStack(spacing: 0) {
@@ -510,6 +528,7 @@ private struct NewProjectSheet: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
+                .onDrop(of: [UTType.fileURL], isTargeted: $isMediaDropTargeted, perform: acceptDroppedMedia)
             }
             .padding(16)
             .background(Color(nsColor: .controlBackgroundColor).opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
@@ -572,10 +591,44 @@ private struct NewProjectSheet: View {
         panel.directoryURL = folderURL
         panel.message = "Select video or audio to add to the new project's Media Pool"
         if panel.runModal() == .OK {
-            var seen = Set(startingMedia.map { $0.standardizedFileURL.path })
-            for url in panel.urls where seen.insert(url.standardizedFileURL.path).inserted {
-                startingMedia.append(url)
+            addStartingMedia(panel.urls)
+        }
+    }
+
+    private func acceptDroppedMedia(_ providers: [NSItemProvider]) -> Bool {
+        let fileURLType = UTType.fileURL.identifier
+        let fileProviders = providers.filter { $0.hasItemConformingToTypeIdentifier(fileURLType) }
+        guard !fileProviders.isEmpty else { return false }
+
+        for provider in fileProviders {
+            provider.loadItem(forTypeIdentifier: fileURLType, options: nil) { item, _ in
+                let url: URL? = {
+                    if let url = item as? URL { return url }
+                    if let data = item as? Data { return URL(dataRepresentation: data, relativeTo: nil) }
+                    if let value = item as? String { return URL(string: value) }
+                    return nil
+                }()
+                guard let url else { return }
+                Task { @MainActor in addStartingMedia([url]) }
             }
+        }
+        return true
+    }
+
+    private func addStartingMedia(_ urls: [URL]) {
+        var seen = Set(startingMedia.map { $0.standardizedFileURL.path })
+        var acceptedAny = false
+        for url in urls {
+            guard let type = UTType(filenameExtension: url.pathExtension),
+                  type.conforms(to: .movie) || type.conforms(to: .audio) else { continue }
+            guard seen.insert(url.standardizedFileURL.path).inserted else { continue }
+            startingMedia.append(url)
+            acceptedAny = true
+        }
+        if acceptedAny {
+            errorMessage = nil
+        } else if !urls.isEmpty {
+            errorMessage = "Choose video or audio files."
         }
     }
 
