@@ -1291,9 +1291,11 @@ struct CreativeAssistantPanel: View {
                     }
                 }
                 .pickerStyle(.segmented)
+                .labelsHidden()
                 .controlSize(.small)
                 .frame(width: 126)
                 .disabled(session.isGenerating)
+                .accessibilityLabel("Mentor mode")
                 .help("Ask for read-only guidance or switch to Edit to prepare a reviewable change")
 
                 Menu {
@@ -1673,19 +1675,42 @@ struct CreativeAssistantPanel: View {
             let videoCount = project.mediaAssets.filter { $0.width > 0 && $0.height > 0 }.count
             let duration = Double(project.durationFrames) / project.frameRate.framesPerSecond
             HStack(spacing: 8) {
-                Image(systemName: "film.stack")
-                    .font(.system(size: 15))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 34, height: 34)
-                    .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                if let asset = projectContextVideoAsset {
+                    ZStack {
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(Color.black.opacity(0.36))
+                        Image(systemName: "film")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(.white.opacity(0.62))
+                        TimelineFilmstrip(
+                            asset: asset,
+                            sourceIn: 0,
+                            duration: asset.duration.seconds,
+                            width: 78
+                        )
+                    }
+                    .frame(width: 78, height: 44)
+                    .clipShape(RoundedRectangle(cornerRadius: 5))
+                    .help("Project footage preview: \(asset.name)")
+                } else {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 15))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 34, height: 34)
+                        .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 5))
+                        .accessibilityHidden(true)
+                }
                 VStack(alignment: .leading, spacing: 3) {
                     Text(project.name)
                         .font(.system(size: 10, weight: .semibold))
                         .lineLimit(1)
-                    Text("\(project.mediaAssets.count) sources · \(videoCount) video · \(project.captions.count) transcript cues · \(formatTime(duration))")
+                    Text("\(project.mediaAssets.count) sources · \(videoCount) video")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.secondary)
-                        .lineLimit(2)
+                    Text("\(project.captions.count) transcript cues · \(formatTime(duration))")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
                 }
                 Spacer(minLength: 2)
             }
@@ -1700,6 +1725,14 @@ struct CreativeAssistantPanel: View {
             return !store.project.mediaAssets.isEmpty
         }
         return store.selectedClip != nil
+    }
+
+    private var projectContextVideoAsset: MediaAsset? {
+        if let selectedAsset = store.selectedAsset,
+           selectedAsset.width > 0, selectedAsset.height > 0 {
+            return selectedAsset
+        }
+        return store.project.mediaAssets.first { $0.width > 0 && $0.height > 0 }
     }
 
     private var emptyStateMessage: String {
