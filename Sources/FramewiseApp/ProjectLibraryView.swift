@@ -428,148 +428,228 @@ private struct NewProjectSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 12) {
+        VStack(spacing: 0) {
+            HStack(spacing: 11) {
                 Image(systemName: "film.stack")
-                    .font(.system(size: 22, weight: .medium))
-                    .foregroundStyle(Color.accentColor)
-                    .frame(width: 42, height: 42)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 9))
-                VStack(alignment: .leading, spacing: 3) {
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(FramewiseStudioPalette.accent)
+                    .frame(width: 28)
+                VStack(alignment: .leading, spacing: 2) {
                     Text("New Project")
-                        .font(.system(size: 19, weight: .semibold))
-                    Text("Set up a sequence and add source footage.")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-            }
-            .padding(.bottom, 20)
-
-            HStack(alignment: .top, spacing: 18) {
-                VStack(alignment: .leading, spacing: 14) {
-                    projectSetupSection("PROJECT", systemImage: "doc.text") {
-                        TextField("Project name", text: $projectName)
-                            .textFieldStyle(.roundedBorder)
-                            .accessibilityLabel("Project name")
-                        Picker("Sequence frame rate", selection: $frameRate) {
-                            Text("24 fps · Film").tag(FrameRate.fps24)
-                            Text("25 fps · PAL").tag(FrameRate.fps25)
-                            Text("29.97 fps · NTSC").tag(FrameRate.fps2997)
-                            Text("30 fps").tag(FrameRate.fps30)
-                        }
-                        .accessibilityLabel("Sequence frame rate")
-                    }
-
-                    projectSetupSection("SAVE LOCATION", systemImage: "folder") {
-                        Text(folderURL.abbreviatedPath)
-                            .font(.system(size: 10, design: .monospaced))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                        Button("Choose Folder…", action: chooseFolder)
-                    }
-                }
-
-                Rectangle()
-                    .fill(Color.primary.opacity(0.1))
-                    .frame(width: 1)
-
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack {
-                        Label("Starting Media", systemImage: "film")
-                            .font(.system(size: 12, weight: .semibold))
-                        Spacer()
-                        Button("Add Footage…", action: chooseStartingMedia)
-                    }
-                    Text("Video and audio will be added to the Media Pool after the project opens. Original files stay where they are.")
+                        .font(.system(size: 15, weight: .semibold))
+                    Text("Set the sequence, choose a save location, and bring in footage.")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if startingMedia.isEmpty {
-                        VStack(spacing: 5) {
-                            Image(systemName: isMediaDropTargeted ? "arrow.down.circle.fill" : "tray.and.arrow.down")
-                                .font(.system(size: 19, weight: .regular))
-                                .foregroundStyle(isMediaDropTargeted ? Color.accentColor : Color.secondary)
-                            Text(isMediaDropTargeted ? "Release to add footage" : "Drop video or audio here")
-                                .font(.system(size: 11, weight: .medium))
-                                .foregroundStyle(isMediaDropTargeted ? Color.accentColor : Color.primary)
-                            Text("or choose Add Footage above")
-                                .font(.system(size: 9))
-                                .foregroundStyle(.secondary)
-                        }
-                        .frame(maxWidth: .infinity, minHeight: 96, alignment: .center)
-                        .background(isMediaDropTargeted ? Color.accentColor.opacity(0.09) : Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
-                        .overlay {
-                            RoundedRectangle(cornerRadius: 6)
-                                .strokeBorder(
-                                    isMediaDropTargeted ? Color.accentColor.opacity(0.85) : Color.primary.opacity(0.14),
-                                    style: StrokeStyle(lineWidth: 1, dash: [5, 4])
-                                )
-                        }
-                        .accessibilityElement(children: .combine)
-                        .accessibilityLabel("Drop video or audio files here, or choose Add Footage")
-                    } else {
-                        ScrollView {
-                            VStack(spacing: 0) {
-                                ForEach(startingMedia, id: \.standardizedFileURL.path) { url in
-                                    HStack(spacing: 8) {
-                                        Image(systemName: "film")
-                                            .foregroundStyle(.secondary)
-                                        Text(url.lastPathComponent)
-                                            .lineLimit(1)
-                                            .frame(maxWidth: .infinity, alignment: .leading)
-                                        Button {
-                                            startingMedia.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
-                                        } label: {
-                                            Image(systemName: "minus.circle")
-                                        }
-                                        .buttonStyle(.borderless)
-                                        .help("Remove \(url.lastPathComponent)")
-                                        .accessibilityLabel("Remove \(url.lastPathComponent)")
-                                    }
-                                    .font(.system(size: 10))
-                                    .padding(.vertical, 6)
-                                    Divider()
-                                }
-                            }
-                        }
-                        .frame(maxHeight: 132)
-                    }
-
-                    if !startingMedia.isEmpty {
-                        Text("\(startingMedia.count) source item\(startingMedia.count == 1 ? "" : "s") selected")
-                            .font(.system(size: 10, weight: .medium))
-                            .foregroundStyle(.secondary)
-                    }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .onDrop(of: [UTType.fileURL], isTargeted: $isMediaDropTargeted, perform: acceptDroppedMedia)
-            }
-            .padding(16)
-            .background(Color(nsColor: .controlBackgroundColor).opacity(0.35), in: RoundedRectangle(cornerRadius: 9))
-
-            if let errorMessage {
-                Label(errorMessage, systemImage: "exclamationmark.triangle")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
-            HStack {
-                Text("\(Int(frameRate.framesPerSecond.rounded())) fps · Original media stays in place")
-                    .font(.system(size: 10))
+                Spacer(minLength: 12)
+                Label(startingMedia.isEmpty ? "No media selected" : "\(startingMedia.count) source item\(startingMedia.count == 1 ? "" : "s")", systemImage: "film")
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
-                Spacer()
+            }
+            .padding(.horizontal, 22)
+            .frame(height: 64)
+            .background(FramewiseStudioPalette.chrome)
+
+            Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1)
+
+            HStack(spacing: 0) {
+                projectSettingsPane
+                    .frame(width: 310)
+                    .frame(maxHeight: .infinity, alignment: .topLeading)
+                    .background(FramewiseStudioPalette.panel)
+
+                Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1)
+
+                startingMediaPane
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(20)
+                    .onDrop(of: [UTType.fileURL], isTargeted: $isMediaDropTargeted, perform: acceptDroppedMedia)
+            }
+
+            Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1)
+
+            HStack(spacing: 10) {
+                if let errorMessage {
+                    Label(errorMessage, systemImage: "exclamationmark.triangle")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.orange)
+                        .lineLimit(2)
+                        .frame(maxWidth: 460, alignment: .leading)
+                } else {
+                    Label("Original files stay in place", systemImage: "lock.shield")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 12)
+                Text("\(Int(frameRate.framesPerSecond.rounded())) fps")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1, height: 20)
                 Button("Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
                 Button("Create Project", action: createProject)
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
             }
+            .padding(.horizontal, 20)
+            .frame(height: 58)
+            .background(FramewiseStudioPalette.chrome)
         }
-        .padding(22)
-        .frame(width: 720, height: 500)
+        .frame(width: 900, height: 590)
+        .preferredColorScheme(.dark)
+        .background(FramewiseStudioPalette.canvas)
+    }
+
+    private var projectSettingsPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 9) {
+                projectSetupSection("PROJECT", systemImage: "doc.text") {
+                    TextField("Project name", text: $projectName)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 13, weight: .medium))
+                        .padding(.horizontal, 9)
+                        .frame(height: 32)
+                        .background(FramewiseStudioPalette.raisedPanel, in: RoundedRectangle(cornerRadius: 4))
+                        .accessibilityLabel("Project name")
+                }
+
+                Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1).padding(.vertical, 5)
+
+                projectSetupSection("SEQUENCE", systemImage: "timeline.selection") {
+                    Picker("Sequence frame rate", selection: $frameRate) {
+                        Text("24 fps · Film").tag(FrameRate.fps24)
+                        Text("25 fps · PAL").tag(FrameRate.fps25)
+                        Text("29.97 fps · NTSC").tag(FrameRate.fps2997)
+                        Text("30 fps").tag(FrameRate.fps30)
+                    }
+                    .controlSize(.small)
+                    .accessibilityLabel("Sequence frame rate")
+                }
+
+                Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1).padding(.vertical, 5)
+
+                projectSetupSection("SAVE LOCATION", systemImage: "folder") {
+                    Text(folderURL.abbreviatedPath)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .truncationMode(.middle)
+                        .accessibilityLabel("Project save location, \(folderURL.abbreviatedPath)")
+                    Button("Choose Folder…", action: chooseFolder)
+                        .controlSize(.small)
+                }
+            }
+            .padding(18)
+
+            Spacer(minLength: 16)
+
+            VStack(alignment: .leading, spacing: 5) {
+                Label("Local project", systemImage: "internaldrive")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(FramewiseStudioPalette.accent)
+                Text("The project file is saved here. Source footage is referenced in place.")
+                    .font(.system(size: 9))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(FramewiseStudioPalette.raisedPanel)
+            .overlay(alignment: .top) { FramewiseStudioPalette.separator.frame(height: 1) }
+        }
+    }
+
+    private var startingMediaPane: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text("MEDIA POOL")
+                    .font(.system(size: 10, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Button("Add Footage…", action: chooseStartingMedia)
+                    .controlSize(.small)
+            }
+
+            Text("Starting media")
+                .font(.system(size: 16, weight: .semibold))
+                .padding(.top, 7)
+            Text("Video and audio appear in the Media Pool after the project opens.")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+                .padding(.top, 3)
+
+            if startingMedia.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: isMediaDropTargeted ? "arrow.down.circle.fill" : "tray.and.arrow.down")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(isMediaDropTargeted ? FramewiseStudioPalette.accent : Color.secondary)
+                    Text(isMediaDropTargeted ? "Release to add footage" : "Drop video or audio here")
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(isMediaDropTargeted ? FramewiseStudioPalette.accent : Color.primary)
+                    Text("or choose Add Footage above · original files stay in place")
+                        .font(.system(size: 9))
+                        .foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, minHeight: 230, maxHeight: .infinity)
+                .background(isMediaDropTargeted ? FramewiseStudioPalette.accent.opacity(0.08) : FramewiseStudioPalette.raisedPanel)
+                .overlay {
+                    Rectangle()
+                        .strokeBorder(
+                            isMediaDropTargeted ? FramewiseStudioPalette.accent.opacity(0.85) : Color.primary.opacity(0.16),
+                            style: StrokeStyle(lineWidth: 1, dash: [5, 4])
+                        )
+                }
+                .padding(.top, 18)
+                .accessibilityElement(children: .combine)
+                .accessibilityLabel("Drop video or audio files here, or choose Add Footage")
+            } else {
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(startingMedia, id: \.standardizedFileURL.path) { url in
+                            HStack(spacing: 9) {
+                                Image(systemName: mediaSymbol(for: url))
+                                    .font(.system(size: 14))
+                                    .foregroundStyle(FramewiseStudioPalette.accent)
+                                    .frame(width: 26, height: 26)
+                                    .background(FramewiseStudioPalette.raisedPanel, in: RoundedRectangle(cornerRadius: 4))
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(url.lastPathComponent)
+                                        .font(.system(size: 11, weight: .medium))
+                                        .lineLimit(1)
+                                    Text(url.deletingLastPathComponent().lastPathComponent)
+                                        .font(.system(size: 9, design: .monospaced))
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                }
+                                Spacer(minLength: 8)
+                                Button {
+                                    startingMedia.removeAll { $0.standardizedFileURL == url.standardizedFileURL }
+                                } label: {
+                                    Image(systemName: "minus.circle")
+                                }
+                                .buttonStyle(.borderless)
+                                .help("Remove \(url.lastPathComponent)")
+                                .accessibilityLabel("Remove \(url.lastPathComponent)")
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 7)
+                            Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1)
+                        }
+                    }
+                }
+                .padding(5)
+                .background(FramewiseStudioPalette.raisedPanel)
+                .overlay { Rectangle().strokeBorder(FramewiseStudioPalette.separator, lineWidth: 1) }
+                .padding(.top, 16)
+                .frame(maxHeight: .infinity)
+            }
+        }
+    }
+
+    private func mediaSymbol(for url: URL) -> String {
+        let type = UTType(filenameExtension: url.pathExtension)
+        return type?.conforms(to: .audio) == true ? "waveform" : "film"
     }
 
     private func projectSetupSection<Content: View>(
