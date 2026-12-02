@@ -706,8 +706,10 @@ struct InspectorPanel: View {
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        if panel.runModal() == .OK, let url = panel.url {
-            Task { await store.relinkMedia(asset, to: url) }
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url {
+                Task { await store.relinkMedia(asset, to: url) }
+            }
         }
     }
 }
@@ -1117,8 +1119,10 @@ private struct SpeechTranscriptionPanel: View {
         panel.nameFieldStringValue = "Transcript.srt"
         panel.allowedContentTypes = [UTType(filenameExtension: "srt") ?? .plainText]
         panel.canCreateDirectories = true
-        if panel.runModal() == .OK, let url = panel.url {
-            store.saveTranscriptDraft(to: url)
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url {
+                store.saveTranscriptDraft(to: url)
+            }
         }
     }
 }

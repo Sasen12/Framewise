@@ -203,7 +203,9 @@ struct FramewiseApp: App {
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.message = "Open a Framewise project file"
-        if panel.runModal() == .OK, let url = panel.url { store.openProject(at: url) }
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url { store.openProject(at: url) }
+        }
     }
 
     private func saveProject() {
@@ -216,9 +218,11 @@ struct FramewiseApp: App {
         panel.nameFieldStringValue = store.project.name
         panel.allowedContentTypes = [.framewiseProject]
         panel.directoryURL = library.defaultProjectFolderURL
-        if panel.runModal() == .OK, let url = panel.url {
-            store.saveProject(to: url)
-            library.record(url)
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url {
+                store.saveProject(to: url)
+                library.record(url)
+            }
         }
     }
 
@@ -229,7 +233,9 @@ struct FramewiseApp: App {
         panel.allowedContentTypes = [UTType(filenameExtension: "fcpxml") ?? .xml]
         panel.message = "Create an editable timeline XML and a separate SRT when captions are present. Source media stays in place."
         panel.directoryURL = library.defaultProjectFolderURL
-        if panel.runModal() == .OK, let url = panel.url { store.exportFCPXML(to: url) }
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url { store.exportFCPXML(to: url) }
+        }
     }
 }
 
@@ -511,8 +517,10 @@ private struct FramewisePreferencesView: View {
         panel.directoryURL = library.defaultProjectFolderURL
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Movies", isDirectory: true)
         panel.message = "Choose where Framewise should save new projects"
-        if panel.runModal() == .OK, let url = panel.url {
-            library.setDefaultProjectFolder(url)
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url {
+                library.setDefaultProjectFolder(url)
+            }
         }
     }
 }

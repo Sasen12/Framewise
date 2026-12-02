@@ -1,14 +1,14 @@
 import SwiftUI
 
 enum FramewiseStudioPalette {
-    /// Graphite surfaces and Resolve-like red focus states create a familiar,
-    /// dense editing room while Framewise keeps its own name.
+    /// Graphite surfaces with a restrained cool-blue active state keep the
+    /// editing chrome quiet; red remains reserved for warnings and clipping.
     static let canvas = Color(red: 0.075, green: 0.078, blue: 0.082)
     static let chrome = Color(red: 0.105, green: 0.110, blue: 0.116)
     static let panel = Color(red: 0.090, green: 0.094, blue: 0.099)
     static let raisedPanel = Color(red: 0.145, green: 0.151, blue: 0.158)
     static let control = Color(red: 0.185, green: 0.192, blue: 0.200)
-    static let accent = Color(red: 0.91, green: 0.20, blue: 0.18)
+    static let accent = Color(red: 0.23, green: 0.55, blue: 0.88)
     static let separator = Color.white.opacity(0.085)
 }
 

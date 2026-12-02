@@ -258,15 +258,16 @@ struct ExportSettingsSheet: View {
         if let projectURL = store.projectURL {
             panel.directoryURL = projectURL.deletingLastPathComponent()
         }
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-
-        outputURL = url
-        isRendering = true
-        store.errorMessage = nil
-        Task {
-            await store.export(to: url)
-            isRendering = false
-            didFinish = store.status == "Exported \(url.lastPathComponent)"
+        panel.beginFramewiseSheet { response in
+            guard response == .OK, let url = panel.url else { return }
+            outputURL = url
+            isRendering = true
+            store.errorMessage = nil
+            Task {
+                await store.export(to: url)
+                isRendering = false
+                didFinish = store.status == "Exported \(url.lastPathComponent)"
+            }
         }
     }
 

@@ -3,6 +3,17 @@ import FramewiseCore
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension NSSavePanel {
+    @MainActor
+    func beginFramewiseSheet(completionHandler: @escaping (NSApplication.ModalResponse) -> Void) {
+        if let window = NSApp.keyWindow ?? NSApp.mainWindow {
+            beginSheetModal(for: window, completionHandler: completionHandler)
+        } else {
+            begin(completionHandler: completionHandler)
+        }
+    }
+}
+
 struct ProjectLibraryView: View {
     private enum Layout: String, CaseIterable { case grid, list }
     private enum SortOrder: String, CaseIterable { case recent, name }
@@ -384,7 +395,9 @@ struct ProjectLibraryView: View {
         panel.allowsMultipleSelection = false
         panel.directoryURL = library.defaultProjectFolderURL
         panel.message = "Choose a Framewise project to open"
-        if panel.runModal() == .OK, let url = panel.url { store.openProject(at: url) }
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url { store.openProject(at: url) }
+        }
     }
 
     private func chooseDefaultFolder() {
@@ -395,7 +408,9 @@ struct ProjectLibraryView: View {
         panel.allowsMultipleSelection = false
         panel.directoryURL = library.defaultProjectFolderURL
         panel.message = "Choose where Framewise should save new projects by default"
-        if panel.runModal() == .OK, let url = panel.url { library.setDefaultProjectFolder(url) }
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url { library.setDefaultProjectFolder(url) }
+        }
     }
 }
 
@@ -675,7 +690,9 @@ private struct NewProjectSheet: View {
         panel.allowsMultipleSelection = false
         panel.directoryURL = folderURL
         panel.message = "Choose where to save this project"
-        if panel.runModal() == .OK, let url = panel.url { folderURL = url }
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url { folderURL = url }
+        }
     }
 
     private func chooseStartingMedia() {
@@ -687,8 +704,8 @@ private struct NewProjectSheet: View {
         panel.allowsMultipleSelection = true
         panel.directoryURL = folderURL
         panel.message = "Select video or audio to add to the new project's Media Pool"
-        if panel.runModal() == .OK {
-            addStartingMedia(panel.urls)
+        panel.beginFramewiseSheet { response in
+            if response == .OK { addStartingMedia(panel.urls) }
         }
     }
 

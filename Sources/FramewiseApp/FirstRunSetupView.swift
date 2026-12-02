@@ -562,7 +562,9 @@ struct FirstRunSetupView: View {
         panel.allowsMultipleSelection = false
         panel.directoryURL = projectFolder
         panel.message = "Choose where Framewise should save new projects"
-        if panel.runModal() == .OK, let url = panel.url { projectFolder = url }
+        panel.beginFramewiseSheet { response in
+            if response == .OK, let url = panel.url { projectFolder = url }
+        }
     }
 
     private func modelLabel(_ model: LocalAIModel) -> String {
