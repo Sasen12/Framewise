@@ -130,7 +130,7 @@ public enum FCPXMLExporter {
         }
         let colorClipCount = project.clips.filter { $0.colorAdjustment != nil }.count
         if colorClipCount > 0 {
-            warnings.append("\(colorClipCount) clip color adjustment(s) are omitted. The project’s exposure, contrast, and saturation controls do not have a verified one-to-one FCPXML mapping.")
+            warnings.append("\(colorClipCount) clip color adjustment(s) are omitted. Framewise exposure, white balance, highlight/shadow, contrast, and saturation settings have no verified one-to-one FCPXML mapping.")
         }
         if project.clips.contains(where: { $0.audioNormalizationGainDB != nil }) {
             warnings.append("Loudness-normalization measurements and targets are omitted; the applied audio gain is included as a decibel adjustment.")

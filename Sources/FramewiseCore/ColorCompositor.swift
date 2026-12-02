@@ -135,11 +135,28 @@ final class FramewiseVideoCompositor: NSObject, AVVideoCompositing, @unchecked S
 
     private func applyColor(_ adjustment: ColorAdjustment, to image: CIImage) -> CIImage {
         var result = image
+        if abs(adjustment.temperature) > 0.0001 || abs(adjustment.tint) > 0.0001 {
+            let whiteBalance = CIFilter(name: "CITemperatureAndTint")!
+            whiteBalance.setValue(result, forKey: kCIInputImageKey)
+            whiteBalance.setValue(CIVector(x: 6_500, y: 0), forKey: "inputNeutral")
+            whiteBalance.setValue(
+                CIVector(x: 6_500 + adjustment.temperature, y: adjustment.tint),
+                forKey: "inputTargetNeutral"
+            )
+            result = whiteBalance.outputImage ?? result
+        }
         if abs(adjustment.exposureEV) > 0.0001 {
             let exposure = CIFilter(name: "CIExposureAdjust")!
             exposure.setValue(result, forKey: kCIInputImageKey)
             exposure.setValue(adjustment.exposureEV, forKey: kCIInputEVKey)
             result = exposure.outputImage ?? result
+        }
+        if adjustment.highlightRecovery > 0.0001 || adjustment.shadowLift > 0.0001 {
+            let highlightsAndShadows = CIFilter(name: "CIHighlightShadowAdjust")!
+            highlightsAndShadows.setValue(result, forKey: kCIInputImageKey)
+            highlightsAndShadows.setValue(1 - adjustment.highlightRecovery, forKey: "inputHighlightAmount")
+            highlightsAndShadows.setValue(adjustment.shadowLift, forKey: "inputShadowAmount")
+            result = highlightsAndShadows.outputImage ?? result
         }
         if abs(adjustment.contrast - 1) > 0.0001 || abs(adjustment.saturation - 1) > 0.0001 {
             let controls = CIFilter(name: "CIColorControls")!

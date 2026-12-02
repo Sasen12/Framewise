@@ -412,6 +412,99 @@ struct TimelineTests {
         ))
 
         #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+
+        project.clips[0].colorAdjustment = ColorAdjustment(temperature: 2_501)
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+        project.clips[0].colorAdjustment = ColorAdjustment(highlightRecovery: 1.01)
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+    }
+
+    @Test
+    func colorAdjustmentDecodesLegacyAndRoundTripsExtendedValues() throws {
+        let legacyJSON = Data(#"{"exposureEV":0.5,"contrast":1.1,"saturation":0.8}"#.utf8)
+        let legacy = try JSONDecoder().decode(ColorAdjustment.self, from: legacyJSON)
+        #expect(legacy == ColorAdjustment(exposureEV: 0.5, contrast: 1.1, saturation: 0.8))
+
+        let grade = ColorAdjustment(
+            exposureEV: -0.35,
+            contrast: 1.12,
+            saturation: 0.92,
+            temperature: 1_250,
+            tint: -18,
+            highlightRecovery: 0.35,
+            shadowLift: 0.2
+        )
+        let roundTrip = try JSONDecoder().decode(ColorAdjustment.self, from: JSONEncoder().encode(grade))
+        #expect(roundTrip == grade)
+    }
+
+    @Test
+    func colorGradeMatchesInPreviewAndRenderedExport() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseColorGradeParity-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceURL = directory.appending(path: "source.mov")
+        let outputURL = directory.appending(path: "graded.mov")
+        try await makeTinyVideoFile(at: sourceURL)
+        var project = ProjectDocument(name: "Color grade parity")
+        let track = try #require(project.videoTrack)
+        let asset = MediaAsset(
+            name: sourceURL.lastPathComponent,
+            path: sourceURL.path,
+            duration: RationalTime(value: 1, timescale: 1),
+            width: 64,
+            height: 36,
+            nominalFrameRate: 25
+        )
+        project.mediaAssets = [asset]
+        project.clips = [TimelineClip(
+            assetID: asset.id,
+            trackID: track.id,
+            timelineStartFrame: 0,
+            durationFrames: 25,
+            colorAdjustment: ColorAdjustment(
+                temperature: 1_500,
+                tint: 32,
+                highlightRecovery: 0.3,
+                shadowLift: 0.25
+            )
+        )]
+
+        var ungradedProject = project
+        ungradedProject.clips[0].colorAdjustment = nil
+        let ungraded = try await VideoExporter.makePreviewComposition(ungradedProject, maximumPreviewDimension: 64)
+        let ungradedPixel = try sampleCenterPixel(in: ungraded.asset, videoComposition: ungraded.videoComposition)
+        let preview = try await VideoExporter.makePreviewComposition(project, maximumPreviewDimension: 64)
+        let previewPixel = try sampleCenterPixel(in: preview.asset, videoComposition: preview.videoComposition)
+        try await VideoExporter.export(project, to: outputURL)
+        let exportedPixel = try sampleCenterPixel(in: AVURLAsset(url: outputURL))
+
+        let previewDifference = zip(ungradedPixel, previewPixel).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+        #expect(previewDifference > 8)
+        #expect(zip(previewPixel, exportedPixel).allSatisfy { pair in abs(Int(pair.0) - Int(pair.1)) <= 40 })
+    }
+
+    private func sampleCenterPixel(in asset: AVAsset, videoComposition: AVVideoComposition? = nil) throws -> [UInt8] {
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        generator.videoComposition = videoComposition
+        let image = try generator.copyCGImage(at: CMTime(value: 5, timescale: 25), actualTime: nil)
+        let bounds = CGRect(x: CGFloat(image.width / 2), y: CGFloat(image.height / 2), width: 1, height: 1)
+        let pixelImage = CIImage(cgImage: image).cropped(to: bounds)
+        var pixel = [UInt8](repeating: 0, count: 4)
+        CIContext().render(
+            pixelImage,
+            toBitmap: &pixel,
+            rowBytes: 4,
+            bounds: bounds,
+            format: .RGBA8,
+            colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        return pixel
     }
 
     @Test

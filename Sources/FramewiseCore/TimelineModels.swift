@@ -203,11 +203,46 @@ public struct ColorAdjustment: Codable, Hashable, Sendable {
     public var exposureEV: Double
     public var contrast: Double
     public var saturation: Double
+    /// Kelvin offset from the compositor's neutral 6500 K white point.
+    public var temperature: Double
+    /// Core Image tint-axis offset from neutral.
+    public var tint: Double
+    /// Highlight recovery strength, where 0 is the identity setting.
+    public var highlightRecovery: Double
+    /// Shadow lift strength, where 0 is the identity setting.
+    public var shadowLift: Double
 
-    public init(exposureEV: Double = 0, contrast: Double = 1, saturation: Double = 1) {
+    public init(
+        exposureEV: Double = 0,
+        contrast: Double = 1,
+        saturation: Double = 1,
+        temperature: Double = 0,
+        tint: Double = 0,
+        highlightRecovery: Double = 0,
+        shadowLift: Double = 0
+    ) {
         self.exposureEV = exposureEV
         self.contrast = contrast
         self.saturation = saturation
+        self.temperature = temperature
+        self.tint = tint
+        self.highlightRecovery = highlightRecovery
+        self.shadowLift = shadowLift
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case exposureEV, contrast, saturation, temperature, tint, highlightRecovery, shadowLift
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        exposureEV = try container.decodeIfPresent(Double.self, forKey: .exposureEV) ?? 0
+        contrast = try container.decodeIfPresent(Double.self, forKey: .contrast) ?? 1
+        saturation = try container.decodeIfPresent(Double.self, forKey: .saturation) ?? 1
+        temperature = try container.decodeIfPresent(Double.self, forKey: .temperature) ?? 0
+        tint = try container.decodeIfPresent(Double.self, forKey: .tint) ?? 0
+        highlightRecovery = try container.decodeIfPresent(Double.self, forKey: .highlightRecovery) ?? 0
+        shadowLift = try container.decodeIfPresent(Double.self, forKey: .shadowLift) ?? 0
     }
 }
 
@@ -573,7 +608,11 @@ public enum EditEngine {
         if let adjustment = clip.colorAdjustment {
             guard adjustment.exposureEV.isFinite, (-2...2).contains(adjustment.exposureEV),
                   adjustment.contrast.isFinite, (0.5...1.5).contains(adjustment.contrast),
-                  adjustment.saturation.isFinite, (0...2).contains(adjustment.saturation) else {
+                  adjustment.saturation.isFinite, (0...2).contains(adjustment.saturation),
+                  adjustment.temperature.isFinite, (-2_500...2_500).contains(adjustment.temperature),
+                  adjustment.tint.isFinite, (-100...100).contains(adjustment.tint),
+                  adjustment.highlightRecovery.isFinite, (0...1).contains(adjustment.highlightRecovery),
+                  adjustment.shadowLift.isFinite, (0...1).contains(adjustment.shadowLift) else {
                 throw TimelineError.invalidClipEffect(clip.id)
             }
         }

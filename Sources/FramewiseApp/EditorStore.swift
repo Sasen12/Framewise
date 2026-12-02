@@ -124,6 +124,7 @@ final class EditorStore {
     @ObservationIgnored private var colorAdjustmentPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var colorAdjustmentUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var colorAdjustmentClipID: UUID?
+    private var copiedColorAdjustment: ColorAdjustment?
     @ObservationIgnored private var audioGainPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var audioGainUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var audioGainClipIDs: [UUID] = []
@@ -172,6 +173,23 @@ final class EditorStore {
         get { selectedClip?.colorAdjustment?.saturation ?? 1 }
         set { setSelectedSaturation(newValue) }
     }
+    var selectedTemperature: Double {
+        get { selectedClip?.colorAdjustment?.temperature ?? 0 }
+        set { setSelectedTemperature(newValue) }
+    }
+    var selectedTint: Double {
+        get { selectedClip?.colorAdjustment?.tint ?? 0 }
+        set { setSelectedTint(newValue) }
+    }
+    var selectedHighlightRecovery: Double {
+        get { selectedClip?.colorAdjustment?.highlightRecovery ?? 0 }
+        set { setSelectedHighlightRecovery(newValue) }
+    }
+    var selectedShadowLift: Double {
+        get { selectedClip?.colorAdjustment?.shadowLift ?? 0 }
+        set { setSelectedShadowLift(newValue) }
+    }
+    var canPasteColorAdjustment: Bool { copiedColorAdjustment != nil }
     var selectedScaleSliderValue: Double {
         get { log2(max(0.1, selectedClip?.videoAdjustment?.scale ?? 1)) }
         set { setSelectedScaleSliderValue(newValue) }
@@ -1072,6 +1090,22 @@ final class EditorStore {
         editSelectedColorAdjustment { $0.saturation = min(2, max(0, value)) }
     }
 
+    func setSelectedTemperature(_ value: Double) {
+        editSelectedColorAdjustment { $0.temperature = min(2_500, max(-2_500, value)) }
+    }
+
+    func setSelectedTint(_ value: Double) {
+        editSelectedColorAdjustment { $0.tint = min(100, max(-100, value)) }
+    }
+
+    func setSelectedHighlightRecovery(_ value: Double) {
+        editSelectedColorAdjustment { $0.highlightRecovery = min(1, max(0, value)) }
+    }
+
+    func setSelectedShadowLift(_ value: Double) {
+        editSelectedColorAdjustment { $0.shadowLift = min(1, max(0, value)) }
+    }
+
     func endSelectedColorAdjustmentEditing() {
         guard let snapshot = colorAdjustmentUndoSnapshot,
               let clipID = colorAdjustmentClipID else { return }
@@ -1096,11 +1130,46 @@ final class EditorStore {
     func resetSelectedColorAdjustment() {
         guard let clip = selectedClip, project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video else { return }
         endSelectedColorAdjustmentEditing()
+        guard clip.colorAdjustment != nil else { return }
         commit { document in
             guard let index = document.clips.firstIndex(where: { $0.id == clip.id }) else { return }
             document.clips[index].colorAdjustment = nil
         }
         rebuildProgramPreview()
+    }
+
+    func copySelectedColorAdjustment() {
+        guard let clip = selectedClip,
+              project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video else { return }
+        copiedColorAdjustment = clip.colorAdjustment ?? ColorAdjustment()
+        status = "Copied clip grade"
+    }
+
+    func pasteColorAdjustmentToSelectedClip() {
+        guard let adjustment = copiedColorAdjustment,
+              let clip = selectedClip,
+              project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video,
+              clip.colorAdjustment != adjustment else { return }
+        endSelectedColorAdjustmentEditing()
+        commit { document in
+            guard let index = document.clips.firstIndex(where: { $0.id == clip.id }) else { return }
+            document.clips[index].colorAdjustment = adjustment
+        }
+        rebuildProgramPreview()
+        status = "Pasted clip grade"
+    }
+
+    func applyColorAdjustmentToSelectedClip(_ adjustment: ColorAdjustment, status message: String = "Applied color look") {
+        guard let clip = selectedClip,
+              project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video,
+              clip.colorAdjustment != adjustment else { return }
+        endSelectedColorAdjustmentEditing()
+        commit { document in
+            guard let index = document.clips.firstIndex(where: { $0.id == clip.id }) else { return }
+            document.clips[index].colorAdjustment = adjustment
+        }
+        rebuildProgramPreview()
+        status = message
     }
 
     func beginSelectedAudioGainEditing() {

@@ -305,8 +305,7 @@ struct FramewiseStudioShell: View {
                             inspectorPanelWidth = Double(min(430, max(250, $0)))
                         }
                         VStack(spacing: 0) {
-                            ResolvePanelHeader(title: "Inspector", detail: "Color")
-                            InspectorPanel(store: store, initialSection: "color")
+                            ResolveColorGradePanel(store: store)
                         }
                         .frame(width: inspectorWidth)
                     }
@@ -958,6 +957,252 @@ private struct ResolveColorFilmstrip: View {
         }
         .background(FramewiseStudioPalette.panel)
         .overlay(alignment: .bottom) { Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1) }
+    }
+}
+
+private struct ResolveColorGradePanel: View {
+    @Bindable var store: EditorStore
+
+    private var selectedVideoClip: TimelineClip? {
+        guard let clip = store.selectedClip,
+              store.project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video else { return nil }
+        return clip
+    }
+
+    private var selectedName: String {
+        guard let clip = selectedVideoClip else { return "Select a timeline shot" }
+        return store.project.mediaAssets.first(where: { $0.id == clip.assetID })?.name ?? "Missing media"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            ResolvePanelHeader(title: "Primary", detail: selectedName)
+
+            if selectedVideoClip != nil {
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 13) {
+                        HStack(spacing: 5) {
+                            Menu {
+                                Button("Warm Balance") {
+                                    store.applyColorAdjustmentToSelectedClip(
+                                        ColorAdjustment(temperature: 850, tint: 4),
+                                        status: "Applied warm balance"
+                                    )
+                                }
+                                Button("Cool Balance") {
+                                    store.applyColorAdjustmentToSelectedClip(
+                                        ColorAdjustment(temperature: -850, tint: -4),
+                                        status: "Applied cool balance"
+                                    )
+                                }
+                                Button("Punchy") {
+                                    store.applyColorAdjustmentToSelectedClip(
+                                        ColorAdjustment(contrast: 1.15, saturation: 1.08),
+                                        status: "Applied Punchy look"
+                                    )
+                                }
+                                Button("Monochrome") {
+                                    store.applyColorAdjustmentToSelectedClip(
+                                        ColorAdjustment(saturation: 0),
+                                        status: "Applied monochrome look"
+                                    )
+                                }
+                            } label: {
+                                Label("Looks", systemImage: "sparkles")
+                            }
+                            .menuStyle(.borderlessButton)
+                            .help("Apply an editable starting grade to this shot")
+
+                            Button { store.copySelectedColorAdjustment() } label: {
+                                Image(systemName: "doc.on.doc")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(selectedVideoClip == nil)
+                            .help("Copy this shot’s grade")
+                            .accessibilityLabel("Copy color grade")
+
+                            Button { store.pasteColorAdjustmentToSelectedClip() } label: {
+                                Image(systemName: "document.on.clipboard")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(!store.canPasteColorAdjustment || selectedVideoClip == nil)
+                            .help("Paste the copied grade onto this shot")
+                            .accessibilityLabel("Paste color grade")
+
+                            Spacer(minLength: 0)
+                            Button { store.resetSelectedColorAdjustment() } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(selectedVideoClip?.colorAdjustment == nil || store.isBusy)
+                            .help("Reset this shot’s grade")
+                            .accessibilityLabel("Reset shot grade")
+                        }
+                        .font(.system(size: 10, weight: .medium))
+
+                        colorSection("LIGHT") {
+                            ResolveColorGradeSlider(
+                                title: "Exposure",
+                                value: $store.selectedExposure,
+                                range: -2...2,
+                                valueLabel: String(format: "%+.2f EV", store.selectedExposure),
+                                isModified: abs(store.selectedExposure) > 0.001,
+                                onEditingChanged: colorEditingChanged,
+                                onReset: { resetColorValue(0, value: $store.selectedExposure) }
+                            )
+                            ResolveColorGradeSlider(
+                                title: "Contrast",
+                                value: $store.selectedContrast,
+                                range: 0.5...1.5,
+                                valueLabel: String(format: "%.2f", store.selectedContrast),
+                                isModified: abs(store.selectedContrast - 1) > 0.001,
+                                onEditingChanged: colorEditingChanged,
+                                onReset: { resetColorValue(1, value: $store.selectedContrast) }
+                            )
+                            ResolveColorGradeSlider(
+                                title: "Saturation",
+                                value: $store.selectedSaturation,
+                                range: 0...2,
+                                valueLabel: String(format: "%.2f", store.selectedSaturation),
+                                isModified: abs(store.selectedSaturation - 1) > 0.001,
+                                onEditingChanged: colorEditingChanged,
+                                onReset: { resetColorValue(1, value: $store.selectedSaturation) }
+                            )
+                        }
+
+                        colorSection("WHITE BALANCE") {
+                            ResolveColorGradeSlider(
+                                title: "Temperature",
+                                value: $store.selectedTemperature,
+                                range: -2_500...2_500,
+                                valueLabel: String(format: "%.0f K", 6_500 + store.selectedTemperature),
+                                isModified: abs(store.selectedTemperature) > 0.5,
+                                onEditingChanged: colorEditingChanged,
+                                onReset: { resetColorValue(0, value: $store.selectedTemperature) }
+                            )
+                            ResolveColorGradeSlider(
+                                title: "Tint",
+                                value: $store.selectedTint,
+                                range: -100...100,
+                                valueLabel: String(format: "%+.0f", store.selectedTint),
+                                isModified: abs(store.selectedTint) > 0.1,
+                                onEditingChanged: colorEditingChanged,
+                                onReset: { resetColorValue(0, value: $store.selectedTint) }
+                            )
+                        }
+
+                        colorSection("TONAL RANGE") {
+                            ResolveColorGradeSlider(
+                                title: "Highlight Recovery",
+                                value: $store.selectedHighlightRecovery,
+                                range: 0...1,
+                                valueLabel: "\(Int((store.selectedHighlightRecovery * 100).rounded()))%",
+                                isModified: store.selectedHighlightRecovery > 0.001,
+                                onEditingChanged: colorEditingChanged,
+                                onReset: { resetColorValue(0, value: $store.selectedHighlightRecovery) }
+                            )
+                            ResolveColorGradeSlider(
+                                title: "Shadow Lift",
+                                value: $store.selectedShadowLift,
+                                range: 0...1,
+                                valueLabel: "\(Int((store.selectedShadowLift * 100).rounded()))%",
+                                isModified: store.selectedShadowLift > 0.001,
+                                onEditingChanged: colorEditingChanged,
+                                onReset: { resetColorValue(0, value: $store.selectedShadowLift) }
+                            )
+                        }
+
+                        Label("Applied in preview and video export", systemImage: "checkmark.circle")
+                            .font(.system(size: 9, weight: .medium))
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(10)
+                }
+            } else {
+                ContentUnavailableView(
+                    "Select a Video Clip",
+                    systemImage: "circle.lefthalf.filled",
+                    description: Text("Select a shot in the clip strip or timeline to make a non-destructive primary grade.")
+                )
+                .font(.callout)
+            }
+        }
+        .background(FramewiseStudioPalette.panel)
+        .overlay(alignment: .leading) { Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1) }
+        .onDisappear { store.endSelectedColorAdjustmentEditing() }
+    }
+
+    private func colorSection<Content: View>(
+        _ title: String,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack {
+                Text(title)
+                    .font(.system(size: 8, weight: .bold))
+                    .tracking(0.8)
+                    .foregroundStyle(.secondary)
+                Spacer()
+            }
+            content()
+        }
+        .padding(9)
+        .background(FramewiseStudioPalette.raisedPanel.opacity(0.7), in: RoundedRectangle(cornerRadius: 4))
+        .overlay {
+            RoundedRectangle(cornerRadius: 4)
+                .stroke(FramewiseStudioPalette.separator.opacity(0.8), lineWidth: 1)
+        }
+    }
+
+    private func colorEditingChanged(_ editing: Bool) {
+        if editing { store.beginSelectedColorAdjustmentEditing() }
+        else { store.endSelectedColorAdjustmentEditing() }
+    }
+
+    private func resetColorValue(_ value: Double, value binding: Binding<Double>) {
+        store.beginSelectedColorAdjustmentEditing()
+        binding.wrappedValue = value
+        store.endSelectedColorAdjustmentEditing()
+    }
+}
+
+private struct ResolveColorGradeSlider: View {
+    let title: String
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let valueLabel: String
+    let isModified: Bool
+    let onEditingChanged: (Bool) -> Void
+    let onReset: () -> Void
+
+    var body: some View {
+        VStack(spacing: 2) {
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 10, weight: .medium))
+                    .lineLimit(1)
+                Spacer(minLength: 2)
+                Text(valueLabel)
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: 42, alignment: .trailing)
+                Button(action: onReset) {
+                    Image(systemName: "arrow.counterclockwise")
+                        .font(.system(size: 8, weight: .medium))
+                        .frame(width: 16, height: 16)
+                }
+                .buttonStyle(.borderless)
+                .disabled(!isModified)
+                .help("Reset \(title)")
+                .accessibilityLabel("Reset \(title)")
+            }
+            Slider(value: $value, in: range, onEditingChanged: onEditingChanged)
+                .controlSize(.small)
+                .tint(FramewiseStudioPalette.accent)
+                .help("Adjust \(title)")
+                .accessibilityLabel(title)
+                .accessibilityValue(valueLabel)
+        }
     }
 }
 
