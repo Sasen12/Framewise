@@ -2701,8 +2701,16 @@ struct TimelinePanel: View {
                 }
                 .scrollIndicators(.hidden)
                 .background(Color(nsColor: .textBackgroundColor).opacity(0.055))
-                .onAppear { timelineViewportWidth = Double(geometry.size.width) }
-                .onChange(of: geometry.size.width) { _, width in timelineViewportWidth = Double(width) }
+                .onAppear {
+                    let width = Double(geometry.size.width)
+                    timelineViewportWidth = width
+                    fitTimelineOnFirstOpenIfNeeded(availableWidth: width)
+                }
+                .onChange(of: geometry.size.width) { _, width in
+                    let availableWidth = Double(width)
+                    timelineViewportWidth = availableWidth
+                    fitTimelineOnFirstOpenIfNeeded(availableWidth: availableWidth)
+                }
             }
             timelineStatusStrip
         }
@@ -2720,7 +2728,19 @@ struct TimelinePanel: View {
     }
 
     private func fitTimeline() {
-        let laneViewportWidth = max(180, timelineViewportWidth - Double(trackRailWidth) - 12)
+        fitTimeline(availableWidth: timelineViewportWidth)
+    }
+
+    private func fitTimelineOnFirstOpenIfNeeded(availableWidth: Double) {
+        guard availableWidth >= 400 else { return }
+        let key = "Framewise.Timeline.initialFit.\(store.project.id.uuidString)"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        fitTimeline(availableWidth: availableWidth)
+        UserDefaults.standard.set(true, forKey: key)
+    }
+
+    private func fitTimeline(availableWidth: Double) {
+        let laneViewportWidth = max(180, availableWidth - Double(trackRailWidth) - 12)
         pixelsPerSecond = TimelineRulerScale.fittedPixelsPerSecond(
             availableWidth: laneViewportWidth,
             durationSeconds: durationSeconds
