@@ -2736,7 +2736,10 @@ private struct TimelineTrackHeader: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(tint.opacity(isExpanded ? 0.055 : 0.045))
+        // Resolve keeps the lane canvas neutral and puts identity in the
+        // track header controls and clip colors. Keep Framewise's narrow
+        // identity stripe, but avoid washing each whole row in its clip tint.
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.32))
         .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.075)).frame(height: 1) }
     }
 }
