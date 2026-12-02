@@ -56,7 +56,7 @@ struct ProjectLibraryView: View {
             Divider()
             footer
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.canvas)
         .task { await library.refresh() }
         .onAppear(perform: presentRequestedNewProject)
         .onChange(of: newProjectRequested) { _, requested in
@@ -159,7 +159,7 @@ struct ProjectLibraryView: View {
         }
         .padding(.horizontal, 24)
         .padding(.vertical, 10)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.24))
+        .background(FramewiseStudioPalette.chrome)
     }
 
     private var newProjectTile: some View {

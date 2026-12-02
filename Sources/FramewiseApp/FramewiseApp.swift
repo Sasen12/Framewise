@@ -68,6 +68,7 @@ struct FramewiseApp: App {
                 }
         }
         .defaultSize(width: 1_680, height: 1_000)
+        .windowToolbarStyle(.unifiedCompact)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Project…") {

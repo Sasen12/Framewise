@@ -174,7 +174,8 @@ struct EditorWorkspace: View {
                 .help("Show or hide the local AI conversation · ⌘⌥3")
             }
         }
-        .toolbarBackground(.visible, for: .windowToolbar)
+        .toolbarBackground(FramewiseStudioPalette.chrome, for: .windowToolbar)
+        .toolbarColorScheme(.dark, for: .windowToolbar)
     }
 
     private var editWorkspace: some View {
@@ -188,7 +189,7 @@ struct EditorWorkspace: View {
             VStack(spacing: 0) {
                 upperWorkspace
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(nsColor: .windowBackgroundColor))
+                    .background(FramewiseStudioPalette.canvas)
 
                 WorkspaceResizeHandle(axis: .vertical, initialValue: visibleTimelineHeight) { proposedHeight in
                     timelinePanelHeight = Double(min(max(220, proposedHeight), maximumTimelineHeight))
@@ -207,73 +208,77 @@ struct EditorWorkspace: View {
 
     private var workspacePageNavigation: some View {
         HStack(spacing: 0) {
-            HStack(spacing: 8) {
-                Image(systemName: "film.stack")
-                    .foregroundStyle(.secondary)
-                Text(store.project.name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .font(.system(size: 11, weight: .medium))
+            Button { store.closeProjectToLibrary() } label: {
+                HStack(spacing: 9) {
+                    Image(systemName: "film.stack")
+                        .font(.system(size: 16, weight: .medium))
+                        .foregroundStyle(FramewiseStudioPalette.accent)
+                        .frame(width: 24)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(store.project.name)
+                            .font(.system(size: 11, weight: .semibold))
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text("PROJECT MANAGER")
+                            .font(.system(size: 8, weight: .semibold))
+                            .tracking(0.8)
+                            .foregroundStyle(.tertiary)
+                    }
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.tertiary)
+                }
+                .padding(.leading, 15)
+                .padding(.trailing, 12)
+                .frame(width: 230, height: 62, alignment: .leading)
+                .contentShape(Rectangle())
             }
-            .frame(width: 210, alignment: .leading)
-            .padding(.leading, 16)
+            .buttonStyle(.plain)
+            .help("Return to Project Manager · ⇧⌘W")
+            .accessibilityLabel("Project Manager, current project \(store.project.name)")
+
+            Rectangle()
+                .fill(FramewiseStudioPalette.separator)
+                .frame(width: 1, height: 34)
 
             Spacer(minLength: 12)
 
-            HStack(spacing: 5) {
+            HStack(spacing: 2) {
                 ForEach(EditorWorkspacePage.allCases) { page in
                     let isSelected = page == workspacePage
-                    Button {
+                    WorkspacePageNavigationButton(page: page, isSelected: isSelected) {
                         workspacePageRawValue = page.rawValue
-                    } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: page.symbol)
-                                .font(.system(size: 13, weight: isSelected ? .semibold : .regular))
-                            Text(page.title)
-                                .font(.system(size: 10, weight: isSelected ? .semibold : .medium))
-                        }
-                        .foregroundStyle(isSelected ? Color.accentColor : Color.secondary)
-                        .frame(width: 68, height: 48)
-                        .background(
-                            isSelected ? FramewiseStudioPalette.accent.opacity(0.09) : .clear,
-                            in: RoundedRectangle(cornerRadius: 4)
-                        )
-                        .contentShape(Rectangle())
-                        .overlay(alignment: .top) {
-                            Rectangle()
-                                .fill(isSelected ? Color.accentColor : .clear)
-                                .frame(height: 2)
-                                .padding(.horizontal, 8)
-                        }
                     }
-                    .buttonStyle(.plain)
-                    .help("Open the \(page.title) workspace")
-                    .accessibilityLabel("\(page.title) workspace")
-                    .accessibilityValue(isSelected ? "Selected" : "")
                 }
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 10)
 
             Spacer(minLength: 12)
 
-            HStack(spacing: 7) {
+            HStack(spacing: 8) {
                 Circle()
-                    .fill(store.isBusy ? Color.orange : Color.green)
-                    .frame(width: 6, height: 6)
+                    .fill(store.isBusy ? Color.orange : FramewiseStudioPalette.accent)
+                    .frame(width: 7, height: 7)
                 Text(statusBarMessage)
                     .lineLimit(1)
-                    .font(.system(size: 10))
-                Text("·")
-                    .foregroundStyle(.tertiary)
-                Text("\(Int(store.project.frameRate.framesPerSecond.rounded())) fps")
-                    .font(.system(size: 10, design: .monospaced))
-                    .monospacedDigit()
+                    .font(.system(size: 10, weight: .medium))
                     .foregroundStyle(.secondary)
+                Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1, height: 24)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(Int(store.project.frameRate.framesPerSecond.rounded())) fps")
+                        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                        .monospacedDigit()
+                    Text(formatTime(Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond))
+                        .font(.system(size: 9, design: .monospaced))
+                        .monospacedDigit()
+                        .foregroundStyle(.tertiary)
+                }
             }
-            .frame(width: 210, alignment: .trailing)
+            .frame(width: 220, alignment: .trailing)
             .padding(.trailing, 16)
         }
-        .frame(minHeight: 54, maxHeight: 54)
+        .frame(minHeight: 62, maxHeight: 62)
         .layoutPriority(1)
         .background(FramewiseStudioPalette.chrome)
         .overlay(alignment: .top) {
@@ -330,7 +335,7 @@ struct EditorWorkspace: View {
                 statusBar.frame(height: 25)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.canvas)
     }
 
     private var cutWorkspace: some View {
@@ -366,7 +371,7 @@ struct EditorWorkspace: View {
                 statusBar.frame(height: 25)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.canvas)
     }
 
     private var cutAssemblyToolbar: some View {
@@ -426,7 +431,7 @@ struct EditorWorkspace: View {
         .buttonStyle(.borderless)
         .controlSize(.small)
         .padding(.vertical, 5)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+        .background(FramewiseStudioPalette.chrome)
         .overlay(alignment: .top) { Divider() }
         .overlay(alignment: .bottom) { Divider() }
     }
@@ -525,7 +530,7 @@ struct EditorWorkspace: View {
                 )
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
+        .background(FramewiseStudioPalette.panel)
         .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
         .onDisappear { store.endSelectedColorAdjustmentEditing() }
     }
@@ -570,7 +575,7 @@ struct EditorWorkspace: View {
                 statusBar.frame(height: 25)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.canvas)
     }
 
     private var audioMixerPanel: some View {
@@ -618,7 +623,7 @@ struct EditorWorkspace: View {
                         }
                         .padding(.horizontal, 9)
                         .padding(.vertical, 5)
-                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.5), in: RoundedRectangle(cornerRadius: 5))
+                        .background(FramewiseStudioPalette.raisedPanel, in: RoundedRectangle(cornerRadius: 5))
                     }
 
                     if store.project.tracks.allSatisfy({ $0.kind != .audio }) {
@@ -634,7 +639,7 @@ struct EditorWorkspace: View {
             InspectorPanel(store: store)
                 .frame(maxHeight: .infinity)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.25))
+        .background(FramewiseStudioPalette.panel)
     }
 
     private var mediaMetadataPanel: some View {
@@ -706,7 +711,7 @@ struct EditorWorkspace: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.32))
+        .background(FramewiseStudioPalette.panel)
         .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
     }
 
@@ -750,7 +755,7 @@ struct EditorWorkspace: View {
                 statusBar.frame(height: 25)
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.canvas)
     }
 
     private var deliverySummaryPanel: some View {
@@ -788,7 +793,7 @@ struct EditorWorkspace: View {
                             deliveryValue("Picture size", "\(videoAsset.width) × \(videoAsset.height)")
                         }
                     }
-                    .background(Color(nsColor: .controlBackgroundColor).opacity(0.6), in: RoundedRectangle(cornerRadius: 6))
+                    .background(FramewiseStudioPalette.control, in: RoundedRectangle(cornerRadius: 4))
 
                     VStack(alignment: .leading, spacing: 7) {
                         Text("DELIVERABLES")
@@ -830,7 +835,7 @@ struct EditorWorkspace: View {
             .disabled(store.isBusy || store.project.clips.isEmpty)
             .padding(12)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.34))
+        .background(FramewiseStudioPalette.panel)
         .overlay(alignment: .leading) { Rectangle().fill(.quaternary).frame(width: 1) }
     }
 
@@ -867,7 +872,7 @@ struct EditorWorkspace: View {
         }
         .padding(.horizontal, 12)
         .frame(height: 34)
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.42))
+        .background(FramewiseStudioPalette.chrome)
         .overlay(alignment: .bottom) { Divider() }
     }
 
@@ -1060,7 +1065,7 @@ struct EditorWorkspace: View {
 
             viewerTransport
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.canvas)
     }
 
     private var activeViewerStatus: String {
@@ -1328,6 +1333,45 @@ private enum ViewerLayoutMode: String, CaseIterable, Identifiable {
         case .program: "Program"
         case .compare: "Compare"
         }
+    }
+}
+
+private struct WorkspacePageNavigationButton: View {
+    let page: EditorWorkspacePage
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: page.symbol)
+                    .font(.system(size: 15, weight: isSelected ? .semibold : .regular))
+                    .frame(width: 19)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(page.title)
+                        .font(.system(size: 11, weight: isSelected ? .semibold : .medium))
+                    Text(page.shortcutLabel)
+                        .font(.system(size: 8, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isSelected ? FramewiseStudioPalette.accent.opacity(0.82) : Color.secondary.opacity(0.72))
+                }
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(isSelected ? FramewiseStudioPalette.accent : Color.secondary)
+            .padding(.horizontal, 11)
+            .frame(width: 86, height: 54, alignment: .leading)
+            .background(isSelected ? FramewiseStudioPalette.raisedPanel : .clear)
+            .contentShape(Rectangle())
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(isSelected ? FramewiseStudioPalette.accent : .clear)
+                    .frame(height: 2)
+            }
+        }
+        .buttonStyle(.plain)
+        .help("\(page.title) · \(page.subtitle) · ⌘⇧\(page.shortcutNumber)")
+        .accessibilityLabel("\(page.title) workspace")
+        .accessibilityHint(page.subtitle)
+        .accessibilityValue(isSelected ? "Current workspace" : "Available")
     }
 }
 
@@ -1604,7 +1648,7 @@ private struct MediaBrowser: View {
             .padding(9)
             .background(.bar)
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.3))
+        .background(FramewiseStudioPalette.panel)
         .overlay(alignment: .trailing) { Rectangle().fill(.quaternary).frame(width: 1) }
     }
 

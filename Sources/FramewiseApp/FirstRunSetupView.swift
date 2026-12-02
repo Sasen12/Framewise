@@ -87,7 +87,7 @@ struct FirstRunSetupView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(width: 900, height: setupHeight)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.canvas)
         .task { await localAI.refresh() }
         .onChange(of: localAI.compatibleModels.map(\.name)) { _, names in
             if !names.contains(selectedInstalledModel) { selectedInstalledModel = names.first ?? "" }

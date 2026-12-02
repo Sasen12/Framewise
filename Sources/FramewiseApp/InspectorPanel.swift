@@ -155,7 +155,7 @@ struct InspectorPanel: View {
                 .padding(12)
             }
         }
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.35))
+        .background(FramewiseStudioPalette.panel)
         .onChange(of: store.selectedTitleID) { _, _ in
             titleDraft = store.selectedTitle?.text ?? ""
             if store.selectedTitleID != nil { inspectorSectionRawValue = InspectorTab.text.rawValue }

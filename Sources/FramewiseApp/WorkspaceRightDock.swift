@@ -66,7 +66,7 @@ struct WorkspaceRightDock: View {
                 }
             }
         }
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(FramewiseStudioPalette.panel)
         .frame(maxHeight: .infinity)
         .onChange(of: showInspector) { _, isVisible in
             guard usesCompactTabs else { return }
