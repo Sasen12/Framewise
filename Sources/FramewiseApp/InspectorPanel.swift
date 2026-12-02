@@ -85,6 +85,7 @@ struct CreativeAssistantMessage: Identifiable, Equatable {
 
 struct InspectorPanel: View {
     @Bindable var store: EditorStore
+    var initialSection: String? = nil
     @State private var titleDraft = ""
     @State private var markerDraft = ""
     @State private var normalizationTargetLUFS = -16.0
@@ -174,7 +175,9 @@ struct InspectorPanel: View {
         .onAppear {
             titleDraft = store.selectedTitle?.text ?? ""
             markerDraft = store.selectedTimelineMarker?.name ?? ""
-            if store.selectedTitleID != nil || store.selectedCaptionID != nil {
+            if let initialSection, InspectorTab(rawValue: initialSection) != nil {
+                inspectorSectionRawValue = initialSection
+            } else if store.selectedTitleID != nil || store.selectedCaptionID != nil {
                 inspectorSectionRawValue = InspectorTab.text.rawValue
             } else if store.selectedAssetID != nil, store.selectedClipID == nil {
                 inspectorSectionRawValue = InspectorTab.clip.rawValue

@@ -178,7 +178,9 @@ struct TimelineFilmstrip: View {
 
     @State private var thumbnails = TimelineThumbnailRepository.shared
 
-    private var tileCount: Int { max(1, min(8, Int(width / 72))) }
+    // A denser filmstrip makes long timeline clips readable at a glance. The
+    // shared thumbnail cache and decoder limiter bound the additional work.
+    private var tileCount: Int { max(1, min(32, Int(width / 48))) }
 
     private var sampleTimes: [Double] {
         guard asset.duration.seconds > 0 else { return [] }

@@ -61,21 +61,22 @@ struct EditorWorkspace: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            Group {
-                switch workspacePage {
-                case .media: mediaWorkspace
-                case .cut: cutWorkspace
-                case .edit: editWorkspace
-                case .color: colorWorkspace
-                case .audio: audioWorkspace
-                case .deliver: deliverWorkspace
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            workspacePageNavigation
-        }
+        FramewiseStudioShell(
+            store: store,
+            pageRawValue: $workspacePageRawValue,
+            showMediaBrowser: $showMediaBrowser,
+            showInspector: $showInspector,
+            showAssistant: $showAssistant,
+            mediaPanelWidth: $mediaPanelWidth,
+            inspectorPanelWidth: $inspectorPanelWidth,
+            assistantPanelWidth: $assistantPanelWidth,
+            timelinePanelHeight: $timelinePanelHeight,
+            assistantSession: creativeAssistantSession,
+            onCloseProject: { store.closeProjectToLibrary() },
+            onImportMedia: importMedia,
+            onImportCaptions: importCaptions,
+            onExport: { showsExportSettings = true }
+        )
         .background(FramewiseStudioPalette.canvas)
         .onAppear {
             migrateRightPanelPreference()
@@ -1663,7 +1664,7 @@ private final class ResizeTrackingView: NSView {
     }
 }
 
-private struct AudioMeterView: View {
+struct AudioMeterView: View {
     let reading: AudioMeterReading
 
     var body: some View {
@@ -1699,7 +1700,7 @@ private struct AudioMeterView: View {
     }
 }
 
-private struct MediaBrowser: View {
+struct MediaBrowser: View {
     private enum BrowserLayout: String, CaseIterable { case grid, list }
     private enum MediaFilter: String, CaseIterable { case all, video, audio }
 
@@ -2066,7 +2067,7 @@ private struct MediaThumbnailCard: View {
     }
 }
 
-private struct MonitorPanel: View {
+struct MonitorPanel: View {
     let player: AVPlayer
     let hasMedia: Bool
     let placeholder: String
@@ -2292,6 +2293,8 @@ private struct TimelineToolbar: View {
     @Binding var snappingEnabled: Bool
     @Binding var editingTool: TimelineEditTool
     let onFitTimeline: () -> Void
+    let isExpanded: Bool
+    let onToggleExpanded: (() -> Void)?
 
     private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
     private var selectedClip: TimelineClip? {
@@ -2327,13 +2330,13 @@ private struct TimelineToolbar: View {
             }
         }
         .buttonStyle(.borderless)
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
+        .padding(.horizontal, 9)
+        .padding(.vertical, 5)
     }
 
     private var heading: some View {
         Text("TIMELINE")
-            .font(.system(size: 10, weight: .bold, design: .rounded))
+            .font(.system(size: 10, weight: .bold))
             .tracking(1)
             .foregroundStyle(.secondary)
             .fixedSize()
@@ -2373,12 +2376,11 @@ private struct TimelineToolbar: View {
                 Label("Track", systemImage: "plus").fixedSize()
             }
             .help("Add a video or audio lane")
-            Button { store.addTitle() } label: {
-                Label("Title", systemImage: "textformat").fixedSize()
-            }
+            Button { store.addTitle() } label: { Image(systemName: "textformat") }
             .disabled(!store.project.clips.contains { clip in
                 store.project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
             })
+            .accessibilityLabel("Add title")
             .help("Add a four-second editable title at the playhead")
             Button { store.addTimelineMarker() } label: {
                 Image(systemName: "bookmark")
@@ -2388,7 +2390,16 @@ private struct TimelineToolbar: View {
             Toggle(isOn: $snappingEnabled) { Image(systemName: "dot.radiowaves.left.and.right") }
                 .toggleStyle(.button)
                 .help("Snap clips to playhead and neighboring clip edges")
+            if let onToggleExpanded {
+                Button(action: onToggleExpanded) {
+                    Image(systemName: isExpanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                }
+                .accessibilityLabel(isExpanded ? "Restore timeline layout" : "Maximize timeline")
+                .help(isExpanded ? "Restore Edit workspace" : "Maximize timeline · ⇧⌘F")
+                .keyboardShortcut("f", modifiers: [.shift, .command])
+            }
         }
+        .foregroundStyle(FramewiseStudioPalette.accent)
         .fixedSize(horizontal: true, vertical: false)
     }
 
@@ -2398,8 +2409,8 @@ private struct TimelineToolbar: View {
             toolButton(.trim, symbol: "arrow.left.and.right", shortcut: TimelineEditTool.trim.shortcut)
             toolButton(.blade, symbol: "scissors", shortcut: TimelineEditTool.blade.shortcut)
         }
-        .padding(2)
-        .background(.quaternary.opacity(0.45), in: RoundedRectangle(cornerRadius: 6))
+        .padding(1)
+        .background(Color.black.opacity(0.22), in: RoundedRectangle(cornerRadius: 3))
         .accessibilityLabel("Timeline tools")
     }
 
@@ -2409,9 +2420,10 @@ private struct TimelineToolbar: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .medium))
-                .frame(width: 26, height: 23)
-                .background(editingTool == tool ? Color.accentColor.opacity(0.28) : .clear, in: RoundedRectangle(cornerRadius: 4))
-                .contentShape(RoundedRectangle(cornerRadius: 4))
+                .foregroundStyle(editingTool == tool ? .white : .primary)
+                .frame(width: 25, height: 24)
+                .background(editingTool == tool ? Color.blue.opacity(0.78) : .clear, in: RoundedRectangle(cornerRadius: 2))
+                .contentShape(RoundedRectangle(cornerRadius: 2))
         }
         .buttonStyle(.plain)
         .help("\(tool.title) tool · \(String(shortcut).uppercased())")
@@ -2421,7 +2433,7 @@ private struct TimelineToolbar: View {
 
     private var navigationControls: some View {
         HStack(spacing: 8) {
-            Button("Fit", systemImage: "arrow.left.and.right", action: onFitTimeline)
+            Button(action: onFitTimeline) { Label("Fit", systemImage: "arrow.left.and.right") }
                 .keyboardShortcut("z", modifiers: .shift)
                 .help("Fit the entire sequence in the timeline · ⇧Z")
             Button { store.jumpToPreviousMarker() } label: { Image(systemName: "backward.end") }
@@ -2442,9 +2454,12 @@ private struct TimelineToolbar: View {
     }
 }
 
-private struct TimelinePanel: View {
+struct TimelinePanel: View {
     @Bindable var store: EditorStore
     var focus: TimelineDisplayFocus = .all
+    var trackHeight: CGFloat = 46
+    var isExpanded = false
+    var onToggleExpanded: (() -> Void)? = nil
     @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
     @AppStorage("Framewise.Timeline.snappingEnabled") private var snappingEnabled = true
     @State private var trackFrames: [UUID: CGRect] = [:]
@@ -2478,43 +2493,51 @@ private struct TimelinePanel: View {
                 pixelsPerSecond: $pixelsPerSecond,
                 snappingEnabled: $snappingEnabled,
                 editingTool: $editingTool,
-                onFitTimeline: fitTimeline
+                onFitTimeline: fitTimeline,
+                isExpanded: isExpanded,
+                onToggleExpanded: onToggleExpanded
             )
             Divider()
             GeometryReader { geometry in
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
-                        VStack(spacing: 4) {
+                        VStack(spacing: 0) {
                             Text("TRACKS")
-                                .font(.system(size: 9, weight: .semibold))
+                                .font(.system(size: isExpanded ? 11 : 9, weight: .semibold))
                                 .tracking(0.7)
                                 .foregroundStyle(.tertiary)
-                                .frame(maxWidth: .infinity, minHeight: 23, alignment: .leading)
+                                .frame(maxWidth: .infinity, minHeight: isExpanded ? 34 : 23, alignment: .leading)
                                 .padding(.leading, 9)
 
                             ForEach(orderedTracks) { track in
                                 TimelineTrackHeader(
                                     track: track,
                                     onToggleMute: store.toggleTrackMuted,
-                                    onToggleHidden: store.toggleTrackHidden
+                                    onToggleHidden: store.toggleTrackHidden,
+                                    trackHeight: trackHeight,
+                                    isExpanded: isExpanded
                                 )
-                                .frame(height: 46)
+                                .frame(height: trackHeight)
                             }
                         }
-                        .frame(width: 142)
-                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
+                        // Resolve's timeline keeps a compact, but still generous,
+                        // fixed track-control rail beside the time ruler.
+                        .frame(width: 158)
+                        .background(Color(nsColor: .controlBackgroundColor).opacity(0.32))
+                        .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.08)).frame(width: 1) }
 
                         ScrollViewReader { scrollProxy in
                             ScrollView(.horizontal) {
-                                VStack(alignment: .leading, spacing: 4) {
+                                VStack(alignment: .leading, spacing: 0) {
                                     TimelineRuler(
                                         store: store,
                                         framesPerSecond: framesPerSecond,
                                         pixelsPerSecond: pixelsPerSecond,
                                         durationSeconds: durationSeconds,
-                                        contentWidth: timelineWidth
+                                        contentWidth: timelineWidth,
+                                        height: isExpanded ? 36 : 25
                                     )
-                                    .frame(width: timelineWidth, height: 23)
+                                    .frame(width: timelineWidth, height: isExpanded ? 36 : 25)
                                     .id("timeline-start")
 
                                     ForEach(orderedTracks) { track in
@@ -2530,6 +2553,8 @@ private struct TimelinePanel: View {
                                             selectedCaptionID: store.selectedCaptionID,
                                             frameRate: framesPerSecond,
                                             pixelsPerSecond: pixelsPerSecond,
+                                            trackHeight: trackHeight,
+                                            isExpanded: isExpanded,
                                             contentWidth: timelineWidth,
                                             playheadFrame: store.playheadFrame,
                                             snappingEnabled: snappingEnabled,
@@ -2592,16 +2617,16 @@ private struct TimelinePanel: View {
                                 }
                                 .padding(.trailing, 12)
                             }
-                            .frame(width: max(180, geometry.size.width - 142), alignment: .leading)
+                            .frame(width: max(180, geometry.size.width - 158), alignment: .leading)
                             .onChange(of: fitRequestID) { _, _ in
                                 scrollProxy.scrollTo("timeline-start", anchor: .leading)
                             }
                         }
                     }
                     .frame(minWidth: geometry.size.width, alignment: .leading)
-                    .padding(.vertical, 6)
+                    .padding(.vertical, 4)
                 }
-                .background(Color(nsColor: .textBackgroundColor).opacity(0.035))
+                .background(Color(nsColor: .textBackgroundColor).opacity(0.055))
                 .onAppear { timelineViewportWidth = Double(geometry.size.width) }
                 .onChange(of: geometry.size.width) { _, width in timelineViewportWidth = Double(width) }
             }
@@ -2642,6 +2667,8 @@ private struct TimelineTrackHeader: View {
     let track: TimelineTrack
     let onToggleMute: (UUID) -> Void
     let onToggleHidden: (UUID) -> Void
+    let trackHeight: CGFloat
+    let isExpanded: Bool
 
     private var tint: Color {
         switch track.kind {
@@ -2665,14 +2692,14 @@ private struct TimelineTrackHeader: View {
         HStack(spacing: 7) {
             RoundedRectangle(cornerRadius: 2)
                 .fill(tint)
-                .frame(width: 3, height: 30)
+                .frame(width: isExpanded ? 4 : 3, height: min(trackHeight - 20, isExpanded ? 58 : 30))
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.name)
-                    .font(.system(size: 11, weight: .semibold, design: .rounded))
+                    .font(.system(size: isExpanded ? 18 : 11, weight: .semibold))
                     .foregroundStyle(.primary)
                 Text(kindName)
-                    .font(.system(size: 8, weight: .medium))
-                    .tracking(0.6)
+                    .font(.system(size: isExpanded ? 11 : 8, weight: .medium))
+                    .tracking(isExpanded ? 1 : 0.6)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 2)
@@ -2696,8 +2723,8 @@ private struct TimelineTrackHeader: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        .background(tint.opacity(0.07))
-        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.08)).frame(height: 1) }
+        .background(tint.opacity(isExpanded ? 0.055 : 0.045))
+        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.075)).frame(height: 1) }
     }
 }
 
@@ -2707,6 +2734,7 @@ private struct TimelineRuler: View {
     let pixelsPerSecond: Double
     let durationSeconds: Double
     let contentWidth: Double
+    let height: CGFloat
 
     private var scale: TimelineRulerScale {
         TimelineRulerScale(pixelsPerSecond: pixelsPerSecond, durationSeconds: durationSeconds + 10)
@@ -2717,7 +2745,7 @@ private struct TimelineRuler: View {
         let minorTickTimes = scale.minorTickSeconds(through: durationSeconds + 10)
 
         ZStack(alignment: .topLeading) {
-            Color(nsColor: .controlBackgroundColor).opacity(0.36)
+            Color(nsColor: .controlBackgroundColor).opacity(0.48)
             Canvas { context, size in
                 var minorTickPath = Path()
                 for seconds in minorTickTimes {
@@ -2743,7 +2771,7 @@ private struct TimelineRuler: View {
 
             ForEach(Array(majorTickTimes.enumerated()), id: \.offset) { _, seconds in
                 Text(formatTime(seconds))
-                    .font(.system(size: 9, design: .monospaced))
+                    .font(.system(size: height >= 34 ? 11 : 9, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .offset(x: seconds * pixelsPerSecond, y: 0)
                     .fixedSize()
@@ -2761,8 +2789,17 @@ private struct TimelineRuler: View {
                 .accessibilityLabel("\(marker.name), \(formatTime(Double(marker.frame) / framesPerSecond))")
                 .offset(x: max(0, Double(marker.frame) / framesPerSecond * pixelsPerSecond - 7), y: 0)
             }
+
+            let playheadX = max(0, Double(store.playheadFrame) / framesPerSecond * pixelsPerSecond)
+            Path { path in
+                path.move(to: CGPoint(x: playheadX - 5, y: height - 13))
+                path.addLine(to: CGPoint(x: playheadX + 5, y: height - 13))
+                path.addLine(to: CGPoint(x: playheadX, y: height - 6))
+                path.closeSubpath()
+            }
+            .fill(Color.red)
         }
-        .frame(width: contentWidth, height: 23, alignment: .leading)
+        .frame(width: contentWidth, height: height, alignment: .leading)
         .clipped()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Timeline ruler")
@@ -2781,6 +2818,8 @@ private struct TimelineTrackRow: View {
     let selectedCaptionID: UUID?
     let frameRate: Double
     let pixelsPerSecond: Double
+    let trackHeight: CGFloat
+    let isExpanded: Bool
     let contentWidth: Double
     let playheadFrame: Int64
     let snappingEnabled: Bool
@@ -2810,8 +2849,24 @@ private struct TimelineTrackRow: View {
     }
 
     var body: some View {
+        let clipHeight = max(32, trackHeight - (isExpanded ? 12 : 10))
+        let clipY = (trackHeight - clipHeight) / 2
         ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: 4).fill(.white.opacity(0.035))
+            Color(nsColor: .controlBackgroundColor).opacity(0.23)
+            tint.opacity(0.018)
+            Canvas { context, size in
+                let scale = TimelineRulerScale(
+                    pixelsPerSecond: pixelsPerSecond,
+                    durationSeconds: contentWidth / max(0.001, pixelsPerSecond)
+                )
+                var grid = Path()
+                for seconds in scale.majorTickSeconds(through: contentWidth / max(0.001, pixelsPerSecond)) {
+                    let x = seconds * pixelsPerSecond
+                    grid.move(to: CGPoint(x: x, y: 0))
+                    grid.addLine(to: CGPoint(x: x, y: size.height))
+                }
+                context.stroke(grid, with: .color(.white.opacity(0.055)), lineWidth: 1)
+            }
             ForEach(clips.sorted(by: { $0.timelineStartFrame < $1.timelineStartFrame })) { clip in
                 ClipBlock(
                     clip: clip,
@@ -2822,6 +2877,7 @@ private struct TimelineTrackRow: View {
                     tint: tint,
                     frameRate: frameRate,
                     pixelsPerFrame: pixelsPerFrame,
+                    height: clipHeight,
                     editingTool: editingTool,
                     onSelect: { onSelect(clip) },
                     onBladeSplit: { frame in onBladeSplit(clip, frame) },
@@ -2834,7 +2890,7 @@ private struct TimelineTrackRow: View {
                         onMoveClip(clip.id, delta, destinationTrackID)
                     }
                 )
-                .offset(x: max(0, Double(clip.timelineStartFrame) * pixelsPerFrame), y: 5)
+                .offset(x: max(0, Double(clip.timelineStartFrame) * pixelsPerFrame), y: clipY)
             }
             ForEach(captions.sorted(by: { $0.startFrame < $1.startFrame })) { caption in
                 let captionWidth = max(4, Double(caption.endFrame - caption.startFrame) * pixelsPerFrame)
@@ -2850,15 +2906,14 @@ private struct TimelineTrackRow: View {
                                 .padding(.horizontal, 6)
                         }
                     }
-                    .frame(width: captionWidth, height: 30)
-                    .background(.orange.opacity(caption.id == selectedCaptionID ? 0.42 : 0.17))
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(.orange.opacity(caption.id == selectedCaptionID ? 0.95 : 0.55), lineWidth: caption.id == selectedCaptionID ? 2 : 1))
-                    .clipShape(RoundedRectangle(cornerRadius: 3))
+                    .frame(width: captionWidth, height: min(48, max(22, clipHeight - 8)))
+                    .background(Color.orange.opacity(caption.id == selectedCaptionID ? 0.38 : 0.17))
+                    .overlay(Rectangle().stroke(.orange.opacity(caption.id == selectedCaptionID ? 0.95 : 0.56), lineWidth: caption.id == selectedCaptionID ? 1.5 : 1))
                 }
                 .buttonStyle(.plain)
                 .help("\(caption.text) · Select caption and move the playhead to its start")
                 .accessibilityLabel("Caption: \(caption.text)")
-                .offset(x: max(0, Double(caption.startFrame) * pixelsPerFrame), y: 5)
+                .offset(x: max(0, Double(caption.startFrame) * pixelsPerFrame), y: (trackHeight - min(48, max(22, clipHeight - 8))) / 2)
             }
             ForEach(titles.sorted(by: { $0.startFrame < $1.startFrame })) { title in
                 TitleBlock(
@@ -2866,17 +2921,18 @@ private struct TimelineTrackRow: View {
                     selected: title.id == selectedTitleID,
                     pixelsPerFrame: pixelsPerFrame,
                     playheadFrame: playheadFrame,
+                    height: clipHeight,
                     onSelect: { onSelectTitle(title) },
                     onResize: { edge, delta in onResizeTitle(title.id, edge, delta) },
                     onDelete: { onDeleteTitle(title) }
                 )
-                .offset(x: max(0, Double(title.startFrame) * pixelsPerFrame), y: 5)
+                .offset(x: max(0, Double(title.startFrame) * pixelsPerFrame), y: clipY)
             }
-            Rectangle().fill(.red.opacity(0.8)).frame(width: 1, height: 46)
+            Rectangle().fill(.red.opacity(0.8)).frame(width: 1, height: trackHeight)
                 .offset(x: max(0, Double(playheadFrame) * pixelsPerFrame))
                 .allowsHitTesting(false)
         }
-        .frame(width: contentWidth, height: 46, alignment: .leading)
+        .frame(width: contentWidth, height: trackHeight, alignment: .leading)
         .contentShape(Rectangle())
         .dropDestination(for: String.self) { values, location in
             guard let value = values.first else { return false }
@@ -2905,6 +2961,7 @@ private struct TitleBlock: View {
     let selected: Bool
     let pixelsPerFrame: Double
     let playheadFrame: Int64
+    let height: CGFloat
     let onSelect: () -> Void
     let onResize: (EditorStore.ClipTrimEdge, Int64) -> Void
     let onDelete: () -> Void
@@ -2938,7 +2995,7 @@ private struct TitleBlock: View {
                 .contentShape(Rectangle())
                 .gesture(trimGesture(.end))
         }
-        .frame(width: width, height: 36)
+        .frame(width: width, height: height)
         .background(Color.purple.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
         .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? Color.white : Color.purple.opacity(0.9), lineWidth: selected ? 2 : 1))
         .contentShape(Rectangle())
@@ -2974,6 +3031,7 @@ private struct ClipBlock: View {
     let tint: Color
     let frameRate: Double
     let pixelsPerFrame: Double
+    let height: CGFloat
     let editingTool: TimelineEditTool
     let onSelect: () -> Void
     let onBladeSplit: (Int64) -> Void
@@ -2982,6 +3040,7 @@ private struct ClipBlock: View {
     let playheadFrame: Int64
     let onDelete: () -> Void
     let onMove: (Int64, CGPoint) -> Void
+    @State private var isHovered = false
 
     private var width: Double { max(25, Double(clip.durationFrames) * pixelsPerFrame) }
     private var playheadIsInsideClip: Bool {
@@ -3009,7 +3068,7 @@ private struct ClipBlock: View {
 
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 4).fill(tint.opacity(0.58))
+            RoundedRectangle(cornerRadius: 2).fill(tint.opacity(showsFilmstrip ? 0.12 : 0.34))
             if showsFilmstrip, let asset, asset.width > 0 {
                 TimelineFilmstrip(
                     asset: asset,
@@ -3017,27 +3076,35 @@ private struct ClipBlock: View {
                     duration: Double(clip.durationFrames) / frameRate,
                     width: width
                 )
-                .opacity(0.72)
-                RoundedRectangle(cornerRadius: 4).fill(.black.opacity(0.24))
+                .opacity(0.96)
+                RoundedRectangle(cornerRadius: 2).fill(.black.opacity(0.08))
             }
             if width >= 88 {
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 1) {
+                    HStack(spacing: 4) {
                     Text(asset?.name ?? "Missing media")
                         .lineLimit(1)
                         .truncationMode(.middle)
+                        Spacer(minLength: 2)
+                        if width >= 160 {
+                            Text(formatTime(Double(clip.durationFrames) / frameRate))
+                                .font(.system(size: 8, design: .monospaced))
+                                .foregroundStyle(.white.opacity(0.76))
+                        }
+                    }
+                    .font(.system(size: 9, weight: .semibold))
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 1)
+                    .background(.black.opacity(showsFilmstrip ? 0.46 : 0.12))
                     if !visibleWaveform.isEmpty {
                         WaveformBars(peaks: visibleWaveform)
-                            .frame(height: 16)
-                            .opacity(0.8)
-                    } else {
-                        Text(formatTime(Double(clip.durationFrames) / frameRate))
-                            .font(.system(size: 9, design: .monospaced))
-                            .foregroundStyle(.white.opacity(0.66))
+                            .frame(height: min(34, max(17, height * 0.34)))
+                            .opacity(0.9)
                     }
                 }
-                .font(.system(size: 10, weight: .medium))
                 .foregroundStyle(.white)
-                .padding(.horizontal, 8)
+                .padding(.horizontal, 2)
+                .padding(.vertical, 2)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
                 .allowsHitTesting(false)
             } else if !visibleWaveform.isEmpty && width >= 30 {
@@ -3048,7 +3115,7 @@ private struct ClipBlock: View {
                     .allowsHitTesting(false)
             }
             HStack(spacing: 0) {
-                Rectangle().fill(.white.opacity(0.28)).frame(width: trimHandleWidth)
+                Rectangle().fill(selected || editingTool == .trim || isHovered ? .white.opacity(0.42) : .clear).frame(width: trimHandleWidth)
                     .contentShape(Rectangle())
                     .gesture(trimGesture(.start))
                 Rectangle().fill(.clear)
@@ -3068,16 +3135,17 @@ private struct ClipBlock: View {
                                 }
                             }
                     )
-                Rectangle().fill(.white.opacity(0.28)).frame(width: trimHandleWidth)
+                Rectangle().fill(selected || editingTool == .trim || isHovered ? .white.opacity(0.42) : .clear).frame(width: trimHandleWidth)
                     .contentShape(Rectangle())
                     .gesture(trimGesture(.end))
             }
-            .clipShape(RoundedRectangle(cornerRadius: 4))
+            .clipShape(RoundedRectangle(cornerRadius: 2))
         }
-        .frame(width: width, height: 36)
-        .clipShape(RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? Color.white : tint.opacity(0.8), lineWidth: selected ? 2 : 1))
+        .frame(width: width, height: height)
+        .clipShape(RoundedRectangle(cornerRadius: 2))
+        .overlay(RoundedRectangle(cornerRadius: 2).stroke(selected ? Color.blue : tint.opacity(0.76), lineWidth: selected ? 2 : 1))
         .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
         .onTapGesture(count: 1, coordinateSpace: .local) { location in
             if editingTool == .blade {
                 let offset = Int64((location.x / pixelsPerFrame).rounded())
@@ -3149,7 +3217,7 @@ private struct WaveformBars: View {
 }
 
 @MainActor
-private struct ColorShotBrowser: View {
+struct ColorShotBrowser: View {
     @Bindable var store: EditorStore
 
     private var shots: [(clip: TimelineClip, asset: MediaAsset, track: TimelineTrack)] {
