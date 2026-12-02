@@ -34,9 +34,9 @@ struct ExportSettingsSheet: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: "square.and.arrow.up")
                     .font(.system(size: 18, weight: .medium))
-                    .foregroundStyle(.tint)
+                    .foregroundStyle(FramewiseStudioPalette.accent)
                     .frame(width: 34, height: 34)
-                    .background(.tint.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
+                    .background(FramewiseStudioPalette.accent.opacity(0.12), in: RoundedRectangle(cornerRadius: 8))
 
                 VStack(alignment: .leading, spacing: 3) {
                     Text(didFinish ? "Export complete" : "Export Video")
@@ -65,7 +65,7 @@ struct ExportSettingsSheet: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    GroupBox("Video") {
+                    ExportInfoSection(title: "Video", symbol: "film") {
                         VStack(spacing: 0) {
                             settingRow("Format", "QuickTime Movie (.mov)")
                             Divider().padding(.leading, 112)
@@ -81,7 +81,7 @@ struct ExportSettingsSheet: View {
                         }
                     }
 
-                    GroupBox("Deliverables") {
+                    ExportInfoSection(title: "Deliverables", symbol: "checklist") {
                         VStack(alignment: .leading, spacing: 8) {
                             Label("Timeline picture and mixed audio", systemImage: "film")
                             if store.project.captions.isEmpty {
@@ -99,13 +99,13 @@ struct ExportSettingsSheet: View {
                     }
 
                     if isRendering {
-                        GroupBox {
+                        ExportInfoSection(title: "Rendering", symbol: "gearshape.2") {
                             HStack(spacing: 10) {
                                 ProgressView().controlSize(.small)
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("Rendering timeline…")
+                                    Text(store.status == "Exporting video…" ? "Writing the movie…" : store.status)
                                         .font(.system(size: 12, weight: .semibold))
-                                    Text("The movie is being written at highest quality.")
+                                    Text("Highest quality · QuickTime Movie · \(frameRateDescription)")
                                         .font(.system(size: 10))
                                         .foregroundStyle(.secondary)
                                 }
@@ -115,7 +115,7 @@ struct ExportSettingsSheet: View {
                             .padding(.vertical, 3)
                         }
                     } else if let error = store.errorMessage {
-                        GroupBox {
+                        ExportInfoSection(title: "Export Error", symbol: "exclamationmark.triangle.fill") {
                             VStack(alignment: .leading, spacing: 6) {
                                 Label("Export couldn't finish", systemImage: "exclamationmark.triangle.fill")
                                     .font(.system(size: 12, weight: .semibold))
@@ -129,8 +129,8 @@ struct ExportSettingsSheet: View {
                             .padding(.vertical, 3)
                         }
                     } else if didFinish, let outputURL {
-                        GroupBox {
-                            VStack(alignment: .leading, spacing: 5) {
+                        ExportInfoSection(title: "Export Complete", symbol: "checkmark.circle.fill") {
+                            VStack(alignment: .leading, spacing: 8) {
                                 Label("\(outputURL.lastPathComponent) saved", systemImage: "checkmark.circle.fill")
                                     .font(.system(size: 12, weight: .semibold))
                                     .foregroundStyle(.green)
@@ -139,20 +139,29 @@ struct ExportSettingsSheet: View {
                                         .font(.system(size: 10))
                                         .foregroundStyle(.secondary)
                                 }
+                                Button {
+                                    NSWorkspace.shared.activateFileViewerSelecting([outputURL])
+                                } label: {
+                                    Label("Show in Finder", systemImage: "folder")
+                                }
+                                .buttonStyle(.borderless)
+                                .controlSize(.small)
+                                .help("Reveal the exported movie in Finder")
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 3)
                         }
                     } else {
-                        HStack(spacing: 8) {
-                            Image(systemName: "info.circle")
-                                .foregroundStyle(.secondary)
-                            Text("Choose a file name and save location in the next step. Framewise will use the settings shown here.")
-                                .foregroundStyle(.secondary)
+                        ExportInfoSection(title: "Destination", symbol: "folder") {
+                            HStack(spacing: 8) {
+                                Image(systemName: "info.circle")
+                                    .foregroundStyle(.secondary)
+                                Text("Choose a file name and save location in the next step. Framewise will use the settings shown here.")
+                                    .foregroundStyle(.secondary)
+                            }
+                            .font(.system(size: 10))
+                            .fixedSize(horizontal: false, vertical: true)
                         }
-                        .font(.system(size: 10))
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, 3)
                     }
                 }
                 .padding(18)
@@ -192,6 +201,7 @@ struct ExportSettingsSheet: View {
             .padding(.vertical, 14)
         }
         .frame(minWidth: 480, idealWidth: 520, maxWidth: 560, minHeight: 450, idealHeight: 520, maxHeight: 620)
+        .background(FramewiseStudioPalette.canvas)
     }
 
     private func settingRow(_ title: String, _ value: String) -> some View {
@@ -229,6 +239,40 @@ struct ExportSettingsSheet: View {
             await store.export(to: url)
             isRendering = false
             didFinish = store.status == "Exported \(url.lastPathComponent)"
+        }
+    }
+}
+
+private struct ExportInfoSection<Content: View>: View {
+    let title: String
+    let symbol: String
+    @ViewBuilder let content: Content
+
+    init(title: String, symbol: String, @ViewBuilder content: () -> Content) {
+        self.title = title
+        self.symbol = symbol
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 7) {
+                Image(systemName: symbol)
+                    .foregroundStyle(FramewiseStudioPalette.accent)
+                Text(title.uppercased())
+                    .font(.system(size: 9, weight: .bold))
+                    .tracking(0.7)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+            content
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(FramewiseStudioPalette.panel, in: RoundedRectangle(cornerRadius: 7))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7)
+                .stroke(FramewiseStudioPalette.separator, lineWidth: 1)
         }
     }
 }
