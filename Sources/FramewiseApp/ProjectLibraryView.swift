@@ -87,14 +87,16 @@ struct ProjectLibraryView: View {
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Project Manager")
-                    .font(.system(size: 22, weight: .semibold))
-                Text("Framewise projects on this Mac")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            }
-            Spacer()
+            Label("Local", systemImage: "internaldrive")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(FramewiseStudioPalette.accent)
+                .padding(.horizontal, 11)
+                .frame(height: 30)
+                .background(FramewiseStudioPalette.raisedPanel, in: RoundedRectangle(cornerRadius: 5))
+                .accessibilityLabel("Local projects")
+
+            Spacer(minLength: 12)
+
             HStack(spacing: 8) {
                 Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
                 TextField("Search projects", text: $searchText)
@@ -124,15 +126,23 @@ struct ProjectLibraryView: View {
             .frame(width: 72)
             .accessibilityLabel("Project view")
         }
+        .overlay {
+            Text("Framewise")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.primary.opacity(0.88))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
         .padding(.horizontal, 24)
-        .padding(.vertical, 15)
+        .frame(height: 58)
+        .background(FramewiseStudioPalette.chrome)
     }
 
     private var libraryToolbar: some View {
         HStack(spacing: 9) {
-            Label("Local Projects", systemImage: "internaldrive")
-                .font(.system(size: 12, weight: .semibold))
-            Text("\(visibleProjects.count) of \(library.projects.count) projects")
+            Text("Projects")
+                .font(.system(size: 13, weight: .semibold))
+            Text("\(visibleProjects.count) of \(library.projects.count)")
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
             Spacer()
@@ -150,16 +160,23 @@ struct ProjectLibraryView: View {
                 .accessibilityHidden(true)
             Divider().frame(height: 18).padding(.horizontal, 4)
             if let folder = library.defaultProjectFolderURL {
-                Text(folder.abbreviatedPath)
-                    .font(.system(size: 10, design: .monospaced))
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                Button(action: chooseDefaultFolder) {
+                    Label(folder.abbreviatedPath, systemImage: "folder")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+                .buttonStyle(.plain)
+                .help("Change the default project folder")
+                .accessibilityLabel("Default project folder, \(folder.abbreviatedPath)")
             }
         }
         .padding(.horizontal, 24)
-        .padding(.vertical, 10)
+        .frame(height: 38)
         .background(FramewiseStudioPalette.chrome)
+        .overlay(alignment: .top) { FramewiseStudioPalette.separator.frame(height: 1) }
+        .overlay(alignment: .bottom) { FramewiseStudioPalette.separator.frame(height: 1) }
     }
 
     private var newProjectTile: some View {

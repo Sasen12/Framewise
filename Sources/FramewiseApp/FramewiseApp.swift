@@ -236,6 +236,7 @@ struct FramewiseApp: App {
 private struct FramewisePreferencesView: View {
     @State private var library = RecentProjectsLibrary()
     @State private var showsLocalAISetup = false
+    @State private var selectedSection = PreferencesSection.projects
     @AppStorage("Framewise.OpenLastProject") private var openLastProject = false
     @AppStorage("Framewise.Timeline.snappingEnabled") private var snappingEnabled = true
     @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
@@ -245,6 +246,30 @@ private struct FramewisePreferencesView: View {
     @AppStorage("Framewise.AI.contextWindow") private var contextWindow = 0
     @AppStorage("Framewise.AI.inferenceTokenBudget") private var inferenceTokenBudget = 0
     @AppStorage("Framewise.AI.deepEditorialReasoning") private var deepReasoning = false
+
+    private enum PreferencesSection: String, CaseIterable, Identifiable {
+        case projects = "Projects"
+        case editing = "Editing"
+        case localAI = "Local AI"
+
+        var id: String { rawValue }
+
+        var symbol: String {
+            switch self {
+            case .projects: "folder"
+            case .editing: "timeline.selection"
+            case .localAI: "cpu"
+            }
+        }
+
+        var subtitle: String {
+            switch self {
+            case .projects: "Project location and startup"
+            case .editing: "Timeline and sequence defaults"
+            case .localAI: "Model, quality and performance"
+            }
+        }
+    }
 
     private var projectFolderLabel: String {
         (library.defaultProjectFolderURL
@@ -260,24 +285,114 @@ private struct FramewisePreferencesView: View {
     }
 
     var body: some View {
-        TabView {
-            generalSettings
-                .tabItem { Label("General", systemImage: "gearshape") }
-            editingSettings
-                .tabItem { Label("Editing", systemImage: "timeline.selection") }
-            aiSettings
-                .tabItem { Label("Local AI", systemImage: "sparkles") }
+        HStack(spacing: 0) {
+            preferencesSidebar
+            Rectangle()
+                .fill(FramewiseStudioPalette.separator)
+                .frame(width: 1)
+
+            VStack(spacing: 0) {
+                HStack(alignment: .center, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(selectedSection.rawValue)
+                            .font(.system(size: 18, weight: .semibold))
+                        Text(selectedSection.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.horizontal, 24)
+                .frame(height: 66)
+                .background(FramewiseStudioPalette.chrome)
+
+                Rectangle()
+                    .fill(FramewiseStudioPalette.separator)
+                    .frame(height: 1)
+
+                settingsContent
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
         }
-        .frame(width: 620, height: 460)
+        .frame(minWidth: 760, minHeight: 520)
         .preferredColorScheme(.dark)
+        .background(FramewiseStudioPalette.canvas)
         .sheet(isPresented: $showsLocalAISetup) {
             LocalAISetupSheet { _ in }
         }
     }
 
+    private var preferencesSidebar: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text("PREFERENCES")
+                .font(.system(size: 10, weight: .bold))
+                .tracking(0.9)
+                .foregroundStyle(.secondary)
+                .padding(.horizontal, 10)
+                .padding(.bottom, 8)
+
+            ForEach(PreferencesSection.allCases) { section in
+                let isSelected = selectedSection == section
+                Button {
+                    selectedSection = section
+                } label: {
+                    HStack(spacing: 10) {
+                        Image(systemName: section.symbol)
+                            .font(.system(size: 13, weight: .medium))
+                            .frame(width: 20)
+                        Text(section.rawValue)
+                            .font(.system(size: 12, weight: isSelected ? .semibold : .regular))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(isSelected ? FramewiseStudioPalette.accent : Color.primary.opacity(0.78))
+                    .padding(.horizontal, 10)
+                    .frame(height: 34)
+                    .background(isSelected ? FramewiseStudioPalette.raisedPanel : .clear, in: RoundedRectangle(cornerRadius: 5))
+                    .overlay(alignment: .leading) {
+                        if isSelected {
+                            Capsule()
+                                .fill(FramewiseStudioPalette.accent)
+                                .frame(width: 2, height: 19)
+                                .padding(.leading, 2)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
+                .accessibilityLabel(section.rawValue)
+                .help(section.subtitle)
+            }
+
+            Spacer(minLength: 20)
+            Label("Changes apply immediately", systemImage: "checkmark.circle")
+                .font(.system(size: 10, weight: .medium))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 9)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 19)
+        .frame(width: 190)
+        .frame(maxHeight: .infinity, alignment: .topLeading)
+        .background(FramewiseStudioPalette.panel)
+    }
+
+    @ViewBuilder
+    private var settingsContent: some View {
+        switch selectedSection {
+        case .projects:
+            generalSettings
+        case .editing:
+            editingSettings
+        case .localAI:
+            aiSettings
+        }
+    }
+
     private var generalSettings: some View {
         Form {
-            Section("Projects") {
+            Section("Project library") {
                 LabeledContent("Default project folder") {
                     HStack(spacing: 10) {
                         Text(projectFolderLabel)
@@ -289,12 +404,22 @@ private struct FramewisePreferencesView: View {
                     }
                 }
                 Toggle("Reopen the last project when Framewise starts", isOn: $openLastProject)
-                LabeledContent("Recovery", value: "Automatic project recovery is on")
+                LabeledContent {
+                    Label("On", systemImage: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                } label: {
+                    Text("Automatic recovery")
+                }
+            }
+            Section {
+                Label("Projects and original footage stay on this Mac.", systemImage: "lock.shield")
+                    .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
         }
         .formStyle(.grouped)
-        .padding(18)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 
     private var editingSettings: some View {
@@ -327,7 +452,8 @@ private struct FramewisePreferencesView: View {
             }
         }
         .formStyle(.grouped)
-        .padding(18)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 
     private var aiSettings: some View {
@@ -372,7 +498,8 @@ private struct FramewisePreferencesView: View {
             }
         }
         .formStyle(.grouped)
-        .padding(18)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 4)
     }
 
     private func chooseProjectFolder() {

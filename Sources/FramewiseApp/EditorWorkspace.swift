@@ -2515,8 +2515,9 @@ struct TimelinePanel: View {
                 // Use the available timeline viewport for the track stack in
                 // every workspace. Fixed row heights left a dead band below
                 // short Color and Audio timelines as well as maximized Edit.
+                let expandedChromeHeight: CGFloat = 36 + 34 + 8
                 let fittedTrackHeight = isExpanded
-                    ? trackHeight
+                    ? min(120, max(64, (geometry.size.height - expandedChromeHeight) / CGFloat(max(1, orderedTracks.count))))
                     : min(76, max(trackHeight, (geometry.size.height - 78) / CGFloat(max(1, orderedTracks.count))))
                 let visibleTrackHeight = fittedTrackHeight
                 ScrollView(.vertical) {
