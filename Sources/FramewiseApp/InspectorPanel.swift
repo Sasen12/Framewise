@@ -1284,36 +1284,42 @@ struct CreativeAssistantPanel: View {
 
             Divider()
 
-            Picker("Mentor mode", selection: $session.mode) {
-                ForEach(CreativeAssistantSession.Mode.allCases) { mode in
-                    Text(mode.label).tag(mode)
+            HStack(spacing: 7) {
+                Picker("Mentor mode", selection: $session.mode) {
+                    ForEach(CreativeAssistantSession.Mode.allCases) { mode in
+                        Text(mode.label).tag(mode)
+                    }
                 }
-            }
-            .pickerStyle(.segmented)
-            .disabled(session.isGenerating)
-            .padding(.horizontal, 12)
-            .padding(.top, 8)
-            .help("Ask for read-only guidance or switch to Edit to prepare a reviewable change")
+                .pickerStyle(.segmented)
+                .controlSize(.small)
+                .frame(width: 126)
+                .disabled(session.isGenerating)
+                .help("Ask for read-only guidance or switch to Edit to prepare a reviewable change")
 
-            Picker("Context", selection: $session.scope) {
-                ForEach(CreativeAssistantSession.Scope.allCases) { scope in
-                    Text(scope.label).tag(scope)
+                Menu {
+                    ForEach(CreativeAssistantSession.Scope.allCases) { scope in
+                        Button {
+                            session.scope = scope
+                        } label: {
+                            if session.scope == scope {
+                                Label(scope.label, systemImage: "checkmark")
+                            } else {
+                                Text(scope.label)
+                            }
+                        }
+                    }
+                } label: {
+                    Label(session.scope == .project ? "Project" : "Clip", systemImage: session.scope == .project ? "film.stack" : "film")
+                        .lineLimit(1)
+                        .font(.system(size: 10, weight: .medium))
                 }
-            }
-            .pickerStyle(.segmented)
-            .disabled(session.isGenerating)
-            .padding(.horizontal, 12)
-            .padding(.top, 6)
-            .padding(.bottom, 7)
-            .help("Use the whole project or focus on the selected timeline clip")
+                .menuStyle(.borderlessButton)
+                .disabled(session.isGenerating)
+                .help("Choose whether the Mentor uses the whole project or the selected clip")
+                .accessibilityLabel("Context: \(session.scope.label)")
 
-            HStack(spacing: 6) {
-                Label(contextLabel, systemImage: session.scope == .project ? "film.stack" : "film")
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                    .font(.system(size: 10, weight: .medium))
-                    .foregroundStyle(hasScopeContext ? .primary : .secondary)
-                Spacer(minLength: 2)
+                Spacer(minLength: 0)
+
                 Button {
                     Task { await refreshModels() }
                 } label: {
@@ -1328,12 +1334,13 @@ struct CreativeAssistantPanel: View {
                 .help("Check for available local AI on this Mac")
                 .accessibilityLabel("Refresh available local AI")
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(Color.primary.opacity(0.025))
 
             contextEvidenceCard
-                .padding(.horizontal, 12)
-                .padding(.bottom, 8)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 7)
 
             Divider()
 
@@ -1341,7 +1348,7 @@ struct CreativeAssistantPanel: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if displayedMessages.isEmpty {
-                            assistantBubble(emptyStateMessage)
+                            mentorWelcome
                                 .id("assistant-welcome")
                             if session.mode == .ask {
                                 mentorSuggestions
@@ -1618,11 +1625,6 @@ struct CreativeAssistantPanel: View {
         }
     }
 
-    private var contextLabel: String {
-        if session.scope == .project { return "Whole project" }
-        return store.selectedClip.map { clipName($0) } ?? "Select a timeline clip"
-    }
-
     @ViewBuilder
     private var contextEvidenceCard: some View {
         if session.scope == .clip, let clip = store.selectedClip,
@@ -1713,14 +1715,43 @@ struct CreativeAssistantPanel: View {
 
     private var mentorSuggestions: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text("TRY ASKING")
+            Text("START WITH")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.tertiary)
             mentorSuggestion("Does this cut flow?", symbol: "arrow.left.and.right")
             mentorSuggestion("What should I improve next?", symbol: "sparkles")
             mentorSuggestion("How can I make this moment clearer?", symbol: "lightbulb")
         }
-        .padding(.leading, 26)
+        .padding(.leading, 29)
+    }
+
+    private var mentorWelcome: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Image(systemName: session.mode == .ask ? "bubble.left.and.bubble.right.fill" : "wand.and.stars")
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.accentColor)
+                    .frame(width: 26, height: 26)
+                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 7))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(session.mode == .ask ? "Start a conversation" : "Shape an edit")
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(session.mode == .ask ? "ADVICE ONLY" : "REVIEW BEFORE APPLYING")
+                        .font(.system(size: 8, weight: .semibold))
+                        .tracking(0.55)
+                        .foregroundStyle(.secondary)
+                }
+            }
+
+            Text(emptyStateMessage)
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+        .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary.opacity(0.55), lineWidth: 1))
     }
 
     private func mentorSuggestion(_ text: String, symbol: String) -> some View {
@@ -1781,11 +1812,12 @@ struct CreativeAssistantPanel: View {
         HStack {
             Spacer(minLength: 28)
             Text(text)
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(9)
-                .background(Color.accentColor.opacity(0.18), in: RoundedRectangle(cornerRadius: 10))
+                .padding(.horizontal, 11)
+                .padding(.vertical, 8)
+                .background(Color.accentColor.opacity(0.16), in: RoundedRectangle(cornerRadius: 10))
         }
     }
 
@@ -1794,18 +1826,20 @@ struct CreativeAssistantPanel: View {
             Image(systemName: "sparkles")
                 .font(.system(size: 10, weight: .semibold))
                 .foregroundStyle(Color.accentColor)
-                .frame(width: 18, height: 18)
-                .background(Color.accentColor.opacity(0.12), in: Circle())
+                .frame(width: 20, height: 20)
+                .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 6))
             Text(.init(linkifyTimelineTimecodes(in: text)))
-                .font(.system(size: 11))
+                .font(.system(size: 12))
                 .foregroundStyle(.primary)
                 .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 1)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.quaternary.opacity(0.45), lineWidth: 1))
                 .help("Click a timecode to move the timeline playhead")
                 .environment(\.openURL, OpenURLAction { url in
                     handleMentorLink(url)
                 })
-            Spacer(minLength: 8)
         }
     }
 
