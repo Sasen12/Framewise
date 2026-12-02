@@ -62,6 +62,8 @@ final class EditorStore {
     private(set) var waveformPeaks: [UUID: [Float]] = [:]
     private(set) var normalizingClipID: UUID?
     private(set) var audioMeterReading = AudioMeterReading.silence
+    private(set) var audioTrackMeterReadings: [UUID: AudioMeterReading] = [:]
+    private(set) var colorPreviewBypassed = false
     private(set) var recoveryCandidate: ProjectDocument?
     private(set) var hasPendingProjectAction = false
     private(set) var fcpxmlExportReport: FCPXMLExportReport?
@@ -149,6 +151,10 @@ final class EditorStore {
     @ObservationIgnored private var waveformTasks: [UUID: Task<Void, Never>] = [:]
     @ObservationIgnored private var loudnessTask: Task<Void, Never>?
     @ObservationIgnored private var previewAudioMeter: AudioMeterState?
+    @ObservationIgnored private var previewAudioTrackMeters: [UUID: AudioMeterState] = [:]
+    @ObservationIgnored private var masterAudioGainUndoSnapshot: ProjectDocument?
+    @ObservationIgnored private var masterAudioGainWasDirty = false
+    @ObservationIgnored private var masterAudioGainPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var timeObserverToken: Any?
     @ObservationIgnored private var sourceTimeObserverToken: Any?
     @ObservationIgnored private var pendingProjectAction: PendingProjectAction?
@@ -192,6 +198,24 @@ final class EditorStore {
     var selectedShadowLift: Double {
         get { selectedClip?.colorAdjustment?.shadowLift ?? 0 }
         set { setSelectedShadowLift(newValue) }
+    }
+    func selectedColorWheel(_ kind: ColorWheelKind) -> ColorWheelAdjustment {
+        let adjustment = selectedClip?.colorAdjustment ?? ColorAdjustment()
+        return switch kind {
+        case .lift: adjustment.liftWheel
+        case .gamma: adjustment.gammaWheel
+        case .gain: adjustment.gainWheel
+        case .offset: adjustment.offsetWheel
+        }
+    }
+    func selectedColorCurve(_ channel: ColorCurveChannel) -> [ColorCurvePoint] {
+        selectedClip?.colorAdjustment?.curves.points(for: channel) ?? []
+    }
+
+    func setColorPreviewBypassed(_ bypassed: Bool) {
+        guard colorPreviewBypassed != bypassed else { return }
+        colorPreviewBypassed = bypassed
+        rebuildProgramPreview()
     }
     var canPasteColorAdjustment: Bool { copiedColorAdjustment != nil }
     var selectedScaleSliderValue: Double {
@@ -306,6 +330,9 @@ final class EditorStore {
                 audioMeterReading = programPlayer.timeControlStatus == .playing
                     ? (previewAudioMeter?.snapshot() ?? .silence)
                     : .silence
+                audioTrackMeterReadings = programPlayer.timeControlStatus == .playing
+                    ? previewAudioTrackMeters.mapValues { $0.snapshot() }
+                    : previewAudioTrackMeters.mapValues { _ in .silence }
             }
         }
         sourceTimeObserverToken = sourcePlayer.addPeriodicTimeObserver(
@@ -352,6 +379,8 @@ final class EditorStore {
         project = ProjectDocument()
         isInWorkspace = true
         previewAudioMeter = nil
+        previewAudioTrackMeters = [:]
+        audioTrackMeterReadings = [:]
         audioMeterReading = .silence
         loudnessTask?.cancel()
         loudnessTask = nil
@@ -394,6 +423,8 @@ final class EditorStore {
             project = try ProjectRepository.load(from: url)
             isInWorkspace = true
             previewAudioMeter = nil
+            previewAudioTrackMeters = [:]
+            audioTrackMeterReadings = [:]
             audioMeterReading = .silence
             sourcePlayer.pause()
             sourcePlayer.replaceCurrentItem(with: nil)
@@ -904,18 +935,66 @@ final class EditorStore {
         }
     }
 
-    func endAudioTrackGainEditing() {
-        guard let snapshot = audioTrackGainUndoSnapshot,
-              let trackID = audioTrackGainTrackID else { return }
-        let wasDirty = audioTrackGainWasDirty
-        audioTrackGainUndoSnapshot = nil
-        audioTrackGainTrackID = nil
-        audioTrackGainWasDirty = false
-        audioTrackGainPreviewTask?.cancel()
-        audioTrackGainPreviewTask = nil
-        let previous = snapshot.tracks.first(where: { $0.id == trackID })?.audioGainDB ?? 0
-        let current = project.tracks.first(where: { $0.id == trackID })?.audioGainDB ?? 0
-        guard abs(previous - current) > 0.000_1 else {
+    func setAudioTrackPan(_ value: Double, for trackID: UUID) {
+        guard value.isFinite else { return }
+        editAudioTrackMix(trackID) { $0.audioPan = min(1, max(-1, value)) }
+    }
+
+    func setAudioTrackEQ(_ value: Double, band: AudioEQBand, for trackID: UUID) {
+        guard value.isFinite else { return }
+        editAudioTrackMix(trackID) { track in
+            let bounded = min(12, max(-12, value))
+            switch band {
+            case .low: track.audioLowEQDB = bounded
+            case .mid: track.audioMidEQDB = bounded
+            case .high: track.audioHighEQDB = bounded
+            }
+        }
+    }
+
+    func setAudioTrackCompressorThreshold(_ value: Double, for trackID: UUID) {
+        guard value.isFinite else { return }
+        editAudioTrackMix(trackID) { $0.audioCompressorThresholdDB = min(0, max(-60, value)) }
+    }
+
+    func setAudioTrackCompressorRatio(_ value: Double, for trackID: UUID) {
+        guard value.isFinite else { return }
+        editAudioTrackMix(trackID) { $0.audioCompressorRatio = min(12, max(1, value)) }
+    }
+
+    var masterAudioGainDB: Double { project.masterAudioGainDB ?? 0 }
+
+    func beginMasterAudioGainEditing() {
+        guard masterAudioGainUndoSnapshot == nil else { return }
+        masterAudioGainUndoSnapshot = project
+        masterAudioGainWasDirty = hasUnsavedChanges
+    }
+
+    func setMasterAudioGainDB(_ value: Double) {
+        guard value.isFinite else { return }
+        if masterAudioGainUndoSnapshot == nil { beginMasterAudioGainEditing() }
+        let bounded = min(12, max(-60, value))
+        guard abs((project.masterAudioGainDB ?? 0) - bounded) > 0.0001 else { return }
+        var updated = project
+        updated.masterAudioGainDB = bounded
+        project = updated
+        hasUnsavedChanges = true
+        masterAudioGainPreviewTask?.cancel()
+        masterAudioGainPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
+    }
+
+    func endMasterAudioGainEditing() {
+        guard let snapshot = masterAudioGainUndoSnapshot else { return }
+        let wasDirty = masterAudioGainWasDirty
+        masterAudioGainUndoSnapshot = nil
+        masterAudioGainWasDirty = false
+        masterAudioGainPreviewTask?.cancel()
+        masterAudioGainPreviewTask = nil
+        guard abs((snapshot.masterAudioGainDB ?? 0) - (project.masterAudioGainDB ?? 0)) > 0.0001 else {
             project = snapshot
             hasUnsavedChanges = wasDirty
             rebuildProgramPreview()
@@ -928,7 +1007,54 @@ final class EditorStore {
         hasUnsavedChanges = true
         scheduleRecoveryCheckpoint()
         rebuildProgramPreview()
-        status = "Adjusted track level"
+        status = "Adjusted master output"
+    }
+
+    private func editAudioTrackMix(_ trackID: UUID, _ edit: (inout TimelineTrack) -> Void) {
+        guard project.tracks.first(where: { $0.id == trackID })?.kind == .audio else { return }
+        if audioTrackGainUndoSnapshot == nil || audioTrackGainTrackID != trackID {
+            endAudioTrackGainEditing()
+            beginAudioTrackGainEditing(trackID)
+        }
+        guard audioTrackGainUndoSnapshot != nil,
+              let index = project.tracks.firstIndex(where: { $0.id == trackID }) else { return }
+        var updated = project
+        edit(&updated.tracks[index])
+        project = updated
+        hasUnsavedChanges = true
+        audioTrackGainPreviewTask?.cancel()
+        audioTrackGainPreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(90))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
+    }
+
+    func endAudioTrackGainEditing() {
+        guard let snapshot = audioTrackGainUndoSnapshot,
+              let trackID = audioTrackGainTrackID else { return }
+        let wasDirty = audioTrackGainWasDirty
+        audioTrackGainUndoSnapshot = nil
+        audioTrackGainTrackID = nil
+        audioTrackGainWasDirty = false
+        audioTrackGainPreviewTask?.cancel()
+        audioTrackGainPreviewTask = nil
+        let previous = snapshot.tracks.first(where: { $0.id == trackID })
+        let current = project.tracks.first(where: { $0.id == trackID })
+        guard previous != current else {
+            project = snapshot
+            hasUnsavedChanges = wasDirty
+            rebuildProgramPreview()
+            return
+        }
+        undoHistory.append(snapshot)
+        if undoHistory.count > 100 { undoHistory.removeFirst() }
+        redoHistory.removeAll()
+        project.modifiedAt = Date()
+        hasUnsavedChanges = true
+        scheduleRecoveryCheckpoint()
+        rebuildProgramPreview()
+        status = "Adjusted track mix"
     }
 
     func toggleTrackHidden(_ trackID: UUID) {
@@ -1180,6 +1306,29 @@ final class EditorStore {
 
     func setSelectedShadowLift(_ value: Double) {
         editSelectedColorAdjustment { $0.shadowLift = min(1, max(0, value)) }
+    }
+
+    func setSelectedColorWheel(_ kind: ColorWheelKind, value: ColorWheelAdjustment) {
+        let bounded = ColorWheelAdjustment(
+            x: min(1, max(-1, value.x)),
+            y: min(1, max(-1, value.y)),
+            luminance: min(1, max(-1, value.luminance))
+        )
+        editSelectedColorAdjustment { adjustment in
+            switch kind {
+            case .lift: adjustment.liftWheel = bounded
+            case .gamma: adjustment.gammaWheel = bounded
+            case .gain: adjustment.gainWheel = bounded
+            case .offset: adjustment.offsetWheel = bounded
+            }
+        }
+    }
+
+    func setSelectedColorCurve(_ channel: ColorCurveChannel, points: [ColorCurvePoint]) {
+        guard points.isEmpty || ((2...12).contains(points.count)
+            && points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && (0...1).contains($0.x) && (0...1).contains($0.y) })
+            && zip(points, points.dropFirst()).allSatisfy({ pair in pair.0.x < pair.1.x })) else { return }
+        editSelectedColorAdjustment { $0.curves.set(points, for: channel) }
     }
 
     func endSelectedColorAdjustmentEditing() {
@@ -2918,6 +3067,8 @@ final class EditorStore {
             programItemToken = nil
             programPreviewStatus = "No timeline clip"
             previewAudioMeter = nil
+            previewAudioTrackMeters = [:]
+            audioTrackMeterReadings = [:]
             audioMeterReading = .silence
             prepareSourceAndWaveforms()
             return
@@ -2937,7 +3088,8 @@ final class EditorStore {
                     project,
                     includeAudioMeter: true,
                     maximumPreviewDimension: 1_920,
-                    allowUnavailableMediaLayers: true
+                    allowUnavailableMediaLayers: true,
+                    applyColorAdjustments: !colorPreviewBypassed
                 )
                 guard !Task.isCancelled, programPreviewRequestToken == requestToken else { return }
                 programPreviewWarnings = composition.previewWarnings
@@ -2972,6 +3124,8 @@ final class EditorStore {
                 programPlayer.replaceCurrentItem(with: item)
                 programPreviewStatus = "Preparing"
                 previewAudioMeter = composition.audioMeterState
+                previewAudioTrackMeters = composition.audioTrackMeterStates
+                audioTrackMeterReadings = composition.audioTrackMeterStates.mapValues { $0.snapshot() }
                 audioMeterReading = .silence
             } catch {
                 guard !Task.isCancelled, programPreviewRequestToken == requestToken else { return }
@@ -2980,6 +3134,8 @@ final class EditorStore {
                 programPlayer.replaceCurrentItem(with: nil)
                 programPreviewWarnings = []
                 previewAudioMeter = nil
+                previewAudioTrackMeters = [:]
+                audioTrackMeterReadings = [:]
                 audioMeterReading = .silence
                 programItemStatusObservation = nil
                 programItemToken = nil

@@ -418,6 +418,12 @@ struct TimelineTests {
         #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
         project.clips[0].colorAdjustment = ColorAdjustment(highlightRecovery: 1.01)
         #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+        project.clips[0].colorAdjustment = ColorAdjustment(liftWheel: ColorWheelAdjustment(x: 1.1))
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+        project.clips[0].colorAdjustment = ColorAdjustment(curves: ColorCurveSet(master: [
+            ColorCurvePoint(x: 0, y: 0), ColorCurvePoint(x: 0.8, y: 0.7), ColorCurvePoint(x: 0.6, y: 1)
+        ]))
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
     }
 
     @Test
@@ -433,7 +439,12 @@ struct TimelineTests {
             temperature: 1_250,
             tint: -18,
             highlightRecovery: 0.35,
-            shadowLift: 0.2
+            shadowLift: 0.2,
+            liftWheel: ColorWheelAdjustment(x: -0.15, y: 0.2, luminance: 0.08),
+            gammaWheel: ColorWheelAdjustment(x: 0.1, y: -0.12, luminance: 0.04),
+            gainWheel: ColorWheelAdjustment(x: 0.18, y: 0.05, luminance: 0.02),
+            offsetWheel: ColorWheelAdjustment(x: -0.05, y: 0.04, luminance: -0.01),
+            curves: ColorCurveSet(master: [ColorCurvePoint(x: 0, y: 0), ColorCurvePoint(x: 0.45, y: 0.5), ColorCurvePoint(x: 1, y: 1)], red: [ColorCurvePoint(x: 0, y: 0), ColorCurvePoint(x: 1, y: 0.95)])
         )
         let roundTrip = try JSONDecoder().decode(ColorAdjustment.self, from: JSONEncoder().encode(grade))
         #expect(roundTrip == grade)
@@ -469,7 +480,10 @@ struct TimelineTests {
                 temperature: 1_500,
                 tint: 32,
                 highlightRecovery: 0.3,
-                shadowLift: 0.25
+                shadowLift: 0.25,
+                liftWheel: ColorWheelAdjustment(x: -0.12, y: 0.18, luminance: 0.04),
+                gainWheel: ColorWheelAdjustment(x: 0.1, y: -0.08, luminance: 0.03),
+                curves: ColorCurveSet(master: [ColorCurvePoint(x: 0, y: 0.04), ColorCurvePoint(x: 0.5, y: 0.55), ColorCurvePoint(x: 1, y: 1)])
             )
         )]
 
@@ -479,12 +493,44 @@ struct TimelineTests {
         let ungradedPixel = try sampleCenterPixel(in: ungraded.asset, videoComposition: ungraded.videoComposition)
         let preview = try await VideoExporter.makePreviewComposition(project, maximumPreviewDimension: 64)
         let previewPixel = try sampleCenterPixel(in: preview.asset, videoComposition: preview.videoComposition)
+        let bypassed = try await VideoExporter.makePreviewComposition(
+            project, maximumPreviewDimension: 64, applyColorAdjustments: false
+        )
+        let bypassedPixel = try sampleCenterPixel(in: bypassed.asset, videoComposition: bypassed.videoComposition)
         try await VideoExporter.export(project, to: outputURL)
         let exportedPixel = try sampleCenterPixel(in: AVURLAsset(url: outputURL))
 
         let previewDifference = zip(ungradedPixel, previewPixel).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
         #expect(previewDifference > 8)
+        #expect(zip(ungradedPixel, bypassedPixel).allSatisfy { pair in abs(Int(pair.0) - Int(pair.1)) <= 2 })
         #expect(zip(previewPixel, exportedPixel).allSatisfy { pair in abs(Int(pair.0) - Int(pair.1)) <= 40 })
+    }
+
+    @Test
+    func videoScopesUseTheCurrentGradedFramePixels() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "FramewiseScopes-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let source = directory.appending(path: "scope.mov")
+        try await makeTinyVideoFile(at: source)
+        let generator = AVAssetImageGenerator(asset: AVURLAsset(url: source))
+        generator.appliesPreferredTrackTransform = true
+        generator.maximumSize = CGSize(width: 256, height: 144)
+        let frame = try generator.copyCGImage(at: CMTime(value: 10, timescale: 25), actualTime: nil)
+        let analyzer = FramewiseColorScopeAnalyzer.shared
+        let clean = try #require(analyzer.analyze(frame: frame, adjustment: ColorAdjustment()))
+        let graded = try #require(analyzer.analyze(
+            frame: frame,
+            adjustment: ColorAdjustment(
+                gainWheel: ColorWheelAdjustment(x: 0.35, y: -0.2, luminance: 0.1),
+                curves: ColorCurveSet(master: [ColorCurvePoint(x: 0, y: 0), ColorCurvePoint(x: 0.5, y: 0.72), ColorCurvePoint(x: 1, y: 1)])
+            )
+        ))
+        #expect(clean.waveform.count == clean.waveformWidth * clean.waveformHeight)
+        #expect(clean.rgbParade.count == 3 * clean.paradeWidth * clean.paradeHeight)
+        #expect(clean.histogram.contains(where: { $0 > 0 }))
+        #expect(clean.waveform != graded.waveform)
+        #expect(clean.vectorscope != graded.vectorscope)
     }
 
     @Test
@@ -492,9 +538,17 @@ struct TimelineTests {
         let legacy = Data(#"{"id":"00000000-0000-0000-0000-000000000001","name":"A1","kind":"audio","isMuted":false,"isHidden":false}"#.utf8)
         var track = try JSONDecoder().decode(TimelineTrack.self, from: legacy)
         #expect(track.audioGainDB == 0)
+        #expect(track.audioPan == 0)
+        #expect(track.audioCompressorRatio == 1)
         #expect(!track.isSoloed)
 
         track.audioGainDB = -7.5
+        track.audioPan = -0.35
+        track.audioLowEQDB = 2.5
+        track.audioMidEQDB = -3
+        track.audioHighEQDB = 1.5
+        track.audioCompressorThresholdDB = -24
+        track.audioCompressorRatio = 3.5
         track.isSoloed = true
         let encoded = try JSONEncoder().encode(track)
         #expect(try JSONDecoder().decode(TimelineTrack.self, from: encoded) == track)
@@ -508,6 +562,18 @@ struct TimelineTests {
         #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
 
         project.tracks[audioIndex].audioGainDB = .infinity
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+        project.tracks[audioIndex].audioGainDB = 0
+        project.tracks[audioIndex].audioPan = 1.1
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+        project.tracks[audioIndex].audioPan = 0
+        project.tracks[audioIndex].audioLowEQDB = -12.1
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+        project.tracks[audioIndex].audioLowEQDB = 0
+        project.tracks[audioIndex].audioCompressorRatio = 13
+        #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
+        project.tracks[audioIndex].audioCompressorRatio = 1
+        project.masterAudioGainDB = 12.1
         #expect(throws: TimelineError.self) { try EditEngine.validate(project) }
     }
 
@@ -567,6 +633,66 @@ struct TimelineTests {
         project.tracks[secondIndex].isMuted = true
         let mutedSoloMix = try await VideoExporter.makePreviewComposition(project)
         #expect(mutedSoloMix.audioMix == nil)
+    }
+
+    @Test
+    func audioEqualizerAndCompressorChangeRenderedAudio() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "FramewiseAudioDSP-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let videoURL = directory.appending(path: "picture.mov")
+        let audioURL = directory.appending(path: "tone.caf")
+        try await makeTinyVideoFile(at: videoURL)
+        try makeTinyAudioFile(at: audioURL)
+
+        var base = ProjectDocument(name: "Audio DSP verification")
+        let videoTrack = try #require(base.videoTrack)
+        let audioTrack = try #require(base.audioTrack)
+        let picture = MediaAsset(name: videoURL.lastPathComponent, path: videoURL.path, duration: RationalTime(value: 1, timescale: 1), width: 64, height: 36, nominalFrameRate: 25)
+        let tone = MediaAsset(name: audioURL.lastPathComponent, path: audioURL.path, duration: RationalTime(value: 1, timescale: 1))
+        base.mediaAssets = [picture, tone]
+        base.clips = [
+            TimelineClip(assetID: picture.id, trackID: videoTrack.id, timelineStartFrame: 0, durationFrames: 25),
+            TimelineClip(assetID: tone.id, trackID: audioTrack.id, timelineStartFrame: 0, durationFrames: 25)
+        ]
+
+        let baseURL = directory.appending(path: "base.mov")
+        try await VideoExporter.export(base, to: baseURL)
+        let baseline = try await LoudnessAnalyzer.measure(url: baseURL, sourceRange: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1)))
+
+        var equalized = base
+        let trackIndex = try #require(equalized.tracks.firstIndex(where: { $0.id == audioTrack.id }))
+        equalized.tracks[trackIndex].audioMidEQDB = 12
+        let eqURL = directory.appending(path: "eq.mov")
+        try await VideoExporter.export(equalized, to: eqURL)
+        let eqMeasurement = try await LoudnessAnalyzer.measure(url: eqURL, sourceRange: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1)))
+        #expect(eqMeasurement.samplePeakDBFS > baseline.samplePeakDBFS + 1.5)
+
+        var compressed = base
+        let compressedIndex = try #require(compressed.tracks.firstIndex(where: { $0.id == audioTrack.id }))
+        compressed.tracks[compressedIndex].audioCompressorThresholdDB = -28
+        compressed.tracks[compressedIndex].audioCompressorRatio = 6
+        let compressorURL = directory.appending(path: "compressor.mov")
+        try await VideoExporter.export(compressed, to: compressorURL)
+        let compressorMeasurement = try await LoudnessAnalyzer.measure(url: compressorURL, sourceRange: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1)))
+        #expect(compressorMeasurement.integratedLUFS < baseline.integratedLUFS - 4)
+
+        var masterReduced = base
+        masterReduced.masterAudioGainDB = -12
+        let masterURL = directory.appending(path: "master.mov")
+        try await VideoExporter.export(masterReduced, to: masterURL)
+        let masterMeasurement = try await LoudnessAnalyzer.measure(url: masterURL, sourceRange: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1)))
+        #expect(masterMeasurement.integratedLUFS < baseline.integratedLUFS - 10)
+
+        // The balance control is stereo-only. A mono interview source must remain
+        // centered instead of being attenuated when a user moves the balance control.
+        var monoBalanced = base
+        let monoTrackIndex = try #require(monoBalanced.tracks.firstIndex(where: { $0.id == audioTrack.id }))
+        monoBalanced.tracks[monoTrackIndex].audioPan = 1
+        let monoBalanceURL = directory.appending(path: "mono-balance.mov")
+        try await VideoExporter.export(monoBalanced, to: monoBalanceURL)
+        let monoBalanceMeasurement = try await LoudnessAnalyzer.measure(url: monoBalanceURL, sourceRange: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1)))
+        #expect(abs(monoBalanceMeasurement.integratedLUFS - baseline.integratedLUFS) < 0.8)
     }
 
     private func makeTinyAudioFile(at url: URL) throws {

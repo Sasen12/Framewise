@@ -61,6 +61,7 @@ public struct TimelineComposition {
     public let videoComposition: AVVideoComposition
     public let audioMix: AVAudioMix?
     public let audioMeterState: AudioMeterState?
+    public let audioTrackMeterStates: [UUID: AudioMeterState]
     public let previewWarnings: [String]
 
     public init(
@@ -68,12 +69,14 @@ public struct TimelineComposition {
         videoComposition: AVVideoComposition,
         audioMix: AVAudioMix?,
         audioMeterState: AudioMeterState? = nil,
+        audioTrackMeterStates: [UUID: AudioMeterState] = [:],
         previewWarnings: [String] = []
     ) {
         self.asset = asset
         self.videoComposition = videoComposition
         self.audioMix = audioMix
         self.audioMeterState = audioMeterState
+        self.audioTrackMeterStates = audioTrackMeterStates
         self.previewWarnings = previewWarnings
     }
 }
@@ -97,7 +100,8 @@ public enum VideoExporter {
         includeAudioMeter: Bool = false,
         includeCoreAnimationOverlays: Bool = false,
         maximumPreviewDimension: Int? = nil,
-        allowUnavailableMediaLayers: Bool = false
+        allowUnavailableMediaLayers: Bool = false,
+        applyColorAdjustments: Bool = true
     ) async throws -> TimelineComposition {
         try EditEngine.validate(project)
         let trackByID = Dictionary(uniqueKeysWithValues: project.tracks.map { ($0.id, $0) })
@@ -238,10 +242,14 @@ public enum VideoExporter {
             captionStyle: project.captionStyle ?? CaptionStyle(),
             titles: project.titles ?? [],
             hiddenTitleTrackIDs: Set(project.tracks.filter { $0.kind == .titles && $0.isHidden }.map(\.id)),
-            includeCoreAnimationOverlays: includeCoreAnimationOverlays
+            includeCoreAnimationOverlays: includeCoreAnimationOverlays,
+            applyColorAdjustments: applyColorAdjustments
         )
         var audioMix: AVMutableAudioMix?
         var audioMeterState: AudioMeterState?
+        let audioTrackMeterStates = includeAudioMeter
+            ? Dictionary(uniqueKeysWithValues: project.tracks.filter { $0.kind == .audio }.map { ($0.id, AudioMeterState()) })
+            : [:]
         if !audioLayers.isEmpty {
             let mix = AVMutableAudioMix()
             let meterState = includeAudioMeter ? AudioMeterState() : nil
@@ -252,8 +260,11 @@ public enum VideoExporter {
                 let manualGain = layer.clip.audioGain ?? 1
                 let normalizationGain = pow(10, (layer.clip.audioNormalizationGainDB ?? 0) / 20)
                 let trackGainDB = trackByID[layer.clip.trackID]?.audioGainDB ?? 0
+                let track = trackByID[layer.clip.trackID] ?? TimelineTrack(name: "A", kind: .audio)
                 let trackGain = trackGainDB <= -60 ? 0 : pow(10, trackGainDB / 20)
-                let gain = Float(manualGain * normalizationGain * trackGain)
+                let masterGainDB = project.masterAudioGainDB ?? 0
+                let masterGain = masterGainDB <= -60 ? 0 : pow(10, masterGainDB / 20)
+                let gain = Float(manualGain * normalizationGain * trackGain * masterGain)
                 parameters.setVolume(gain, at: start)
                 if let fadeIn = layer.clip.audioFadeInFrames, fadeIn > 0 {
                     parameters.setVolumeRamp(fromStartVolume: 0, toEndVolume: gain, timeRange: CMTimeRange(
@@ -266,15 +277,17 @@ public enum VideoExporter {
                         duration: project.frameRate.time(forFrame: fadeOut).cmTime
                     ))
                 }
-                if let meterState,
+                let meterStates = [meterState, audioTrackMeterStates[track.id]].compactMap { $0 }
+                let hasAudioProcessing = abs(track.audioLowEQDB) > 0.001 || abs(track.audioMidEQDB) > 0.001
+                    || abs(track.audioHighEQDB) > 0.001 || track.audioCompressorRatio > 1.001
+                    || abs(track.audioPan) > 0.001
+                if (!meterStates.isEmpty || hasAudioProcessing),
                    let tap = makeAudioMeterTap(
-                       state: meterState,
-                       clip: layer.clip,
-                       frameRate: project.frameRate,
-                       trackGainDB: trackGainDB
+                       states: meterStates, clip: layer.clip, frameRate: project.frameRate,
+                       trackGainDB: trackGainDB, masterGainDB: masterGainDB, track: track
                    ) {
                     parameters.audioTapProcessor = tap
-                    meterAttached = true
+                    meterAttached = meterAttached || !meterStates.isEmpty
                 }
                 return parameters
             }
@@ -287,6 +300,7 @@ public enum VideoExporter {
             videoComposition: videoComposition,
             audioMix: audioMix,
             audioMeterState: audioMeterState,
+            audioTrackMeterStates: audioTrackMeterStates,
             previewWarnings: previewWarnings
         )
     }
@@ -381,7 +395,8 @@ public enum VideoExporter {
         captionStyle: CaptionStyle,
         titles: [TitleOverlay],
         hiddenTitleTrackIDs: Set<UUID>,
-        includeCoreAnimationOverlays: Bool
+        includeCoreAnimationOverlays: Bool,
+        applyColorAdjustments: Bool
     ) -> AVVideoComposition {
         let mutable = AVMutableVideoComposition()
         mutable.renderSize = renderSize
@@ -395,7 +410,7 @@ public enum VideoExporter {
         let boundaries = Set([Int64(0), durationFrames] + effectBoundaries)
             .filter { $0 >= 0 && $0 <= durationFrames }
             .sorted()
-        let usesColorCompositor = layers.contains { $0.clip.colorAdjustment != nil }
+        let usesColorCompositor = applyColorAdjustments && layers.contains { $0.clip.colorAdjustment != nil }
         let visibleCaptions = SRTParser.clipped(captions, to: durationFrames)
         let visibleTitles = titles.filter { !hiddenTitleTrackIDs.contains($0.trackID) }
         let framewiseOverlays = usesColorCompositor && includeCoreAnimationOverlays
@@ -436,7 +451,8 @@ public enum VideoExporter {
                     renderSize: renderSize,
                     frameRate: frameRate,
                     layers: renderLayers,
-                    overlays: framewiseOverlays
+                    overlays: framewiseOverlays,
+                    appliesColorAdjustments: applyColorAdjustments
                 ))
             } else {
                 let instruction = AVMutableVideoCompositionInstruction()
@@ -730,17 +746,82 @@ public enum VideoExporter {
 }
 
 private final class AudioMeterTapContext {
-    let state: AudioMeterState
+    let states: [AudioMeterState]
     let clip: TimelineClip
     let framesPerSecond: Double
     let trackGainDB: Double
+    let masterGainDB: Double
+    let track: TimelineTrack
     var format = AudioStreamBasicDescription()
+    var lowPassCoefficient = 0.025
+    var upperPassCoefficient = 0.35
+    var attackCoefficient = 0.85
+    var releaseCoefficient = 0.15
+    var lowState = [Double](repeating: 0, count: 2)
+    var upperState = [Double](repeating: 0, count: 2)
+    var envelopeState = [Double](repeating: 0, count: 2)
+    let leftPanGain: Double
+    let rightPanGain: Double
+    let lowEQGain: Double
+    let midEQGain: Double
+    let highEQGain: Double
+    let compressorThreshold: Double
+    let compressorSlope: Double
+    let hasProcessing: Bool
 
-    init(state: AudioMeterState, clip: TimelineClip, frameRate: FrameRate, trackGainDB: Double) {
-        self.state = state
+    init(states: [AudioMeterState], clip: TimelineClip, frameRate: FrameRate, trackGainDB: Double, masterGainDB: Double, track: TimelineTrack) {
+        self.states = states
         self.clip = clip
         self.framesPerSecond = frameRate.framesPerSecond
         self.trackGainDB = trackGainDB
+        self.masterGainDB = masterGainDB
+        self.track = track
+        self.leftPanGain = track.audioPan > 0 ? 1 - track.audioPan : 1
+        self.rightPanGain = track.audioPan < 0 ? 1 + track.audioPan : 1
+        self.lowEQGain = pow(10, track.audioLowEQDB / 20)
+        self.midEQGain = pow(10, track.audioMidEQDB / 20)
+        self.highEQGain = pow(10, track.audioHighEQDB / 20)
+        self.compressorThreshold = pow(10, track.audioCompressorThresholdDB / 20)
+        self.compressorSlope = 1 - 1 / track.audioCompressorRatio
+        self.hasProcessing = abs(track.audioLowEQDB) > 0.001 || abs(track.audioMidEQDB) > 0.001
+            || abs(track.audioHighEQDB) > 0.001 || track.audioCompressorRatio > 1.001 || abs(track.audioPan) > 0.001
+    }
+
+    func prepare(sampleRate: Double) {
+        guard sampleRate > 0 else { return }
+        lowPassCoefficient = 1 - exp(-2 * Double.pi * 180 / sampleRate)
+        upperPassCoefficient = 1 - exp(-2 * Double.pi * 4_000 / sampleRate)
+        attackCoefficient = 1 - exp(-1 / (0.010 * sampleRate))
+        releaseCoefficient = 1 - exp(-1 / (0.100 * sampleRate))
+    }
+
+    func process(_ input: Double, channel: Int) -> Double {
+        guard hasProcessing else { return input }
+        let stateIndex = channel % 2
+        lowState[stateIndex] += lowPassCoefficient * (input - lowState[stateIndex])
+        upperState[stateIndex] += upperPassCoefficient * (input - upperState[stateIndex])
+        let low = lowState[stateIndex]
+        let mid = upperState[stateIndex] - low
+        let high = input - upperState[stateIndex]
+        var output = low * lowEQGain + mid * midEQGain + high * highEQGain
+
+        if track.audioCompressorRatio > 1.001 {
+            let magnitude = abs(output)
+            let coefficient = magnitude > envelopeState[stateIndex] ? attackCoefficient : releaseCoefficient
+            envelopeState[stateIndex] += coefficient * (magnitude - envelopeState[stateIndex])
+            let envelope = envelopeState[stateIndex]
+            if envelope > compressorThreshold {
+                output *= pow(compressorThreshold / envelope, compressorSlope)
+            }
+        }
+        // The current per-track processor is a balance control for stereo sources.
+        // A mono sample cannot be spatially panned without a channel-layout transform;
+        // keep mono centered instead of turning a pan gesture into an unintended gain change.
+        if format.mChannelsPerFrame > 1 {
+            if channel == 0 { output *= leftPanGain }
+            else if channel == 1 { output *= rightPanGain }
+        }
+        return output
     }
 }
 
@@ -764,6 +845,7 @@ private func audioMeterTapPrepare(
 ) {
     let context = Unmanaged<AudioMeterTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
     context.format = processingFormat.pointee
+    context.prepare(sampleRate: processingFormat.pointee.mSampleRate)
 }
 
 private func audioMeterTapProcess(
@@ -794,9 +876,10 @@ private func audioMeterTapProcess(
     var rightSquares = 0.0
     let frameCount = Int(actualFrames.pointee)
     let trackGain = context.trackGainDB <= -60 ? 0 : pow(10, context.trackGainDB / 20)
+    let masterGain = context.masterGainDB <= -60 ? 0 : pow(10, context.masterGainDB / 20)
     let baseGain = (context.clip.audioGain ?? 1)
         * pow(10, (context.clip.audioNormalizationGainDB ?? 0) / 20)
-        * trackGain
+        * trackGain * masterGain
 
     for frame in 0..<frameCount {
         let timelineFrame: Int64? = audioRange.isValid && format.mSampleRate > 0
@@ -813,7 +896,7 @@ private func audioMeterTapProcess(
                 envelope *= max(0, Double(context.clip.timelineEndFrame - timelineFrame) / Double(fadeOut))
             }
         }
-        for channel in 0..<channelCount {
+        for channel in 0..<sourceChannelCount {
             let bufferIndex = isPlanar ? channel : 0
             guard bufferIndex < buffers.count, let raw = buffers[bufferIndex].mData else { continue }
             let sampleIndex = isPlanar ? frame : frame * sourceChannelCount + channel
@@ -827,7 +910,16 @@ private func audioMeterTapProcess(
             } else {
                 continue
             }
-            let value = sourceValue * envelope
+            let processed = context.process(sourceValue, channel: channel)
+            let value = processed * envelope
+            if isFloat, format.mBitsPerChannel == 32 {
+                raw.assumingMemoryBound(to: Float.self)[sampleIndex] = Float(processed)
+            } else if format.mBitsPerChannel == 16 {
+                raw.assumingMemoryBound(to: Int16.self)[sampleIndex] = Int16(min(32_767, max(-32_768, Int((processed * 32_768).rounded()))))
+            } else if format.mBitsPerChannel == 32 {
+                raw.assumingMemoryBound(to: Int32.self)[sampleIndex] = Int32(min(2_147_483_647, max(-2_147_483_648, Int64((processed * 2_147_483_648).rounded()))))
+            }
+            guard channel < channelCount else { continue }
             if channel == 0 {
                 leftPeak = max(leftPeak, abs(value))
                 leftSquares += value * value
@@ -843,22 +935,25 @@ private func audioMeterTapProcess(
     }
     let denominator = Double(frameCount)
     func dbfs(_ value: Double) -> Double { max(-60, 20 * log10(max(value, 0.001))) }
-    let state = context.state
-    state.publish(
-        leftPeak: dbfs(leftPeak), rightPeak: dbfs(rightPeak),
-        leftRMS: dbfs(sqrt(leftSquares / denominator)), rightRMS: dbfs(sqrt(rightSquares / denominator)),
-        channelCount: channelCount
-    )
+    for state in context.states {
+        state.publish(
+            leftPeak: dbfs(leftPeak), rightPeak: dbfs(rightPeak),
+            leftRMS: dbfs(sqrt(leftSquares / denominator)), rightRMS: dbfs(sqrt(rightSquares / denominator)),
+            channelCount: channelCount
+        )
+    }
 }
 
 private func makeAudioMeterTap(
-    state: AudioMeterState,
+    states: [AudioMeterState],
     clip: TimelineClip,
     frameRate: FrameRate,
-    trackGainDB: Double
+    trackGainDB: Double,
+    masterGainDB: Double,
+    track: TimelineTrack
 ) -> MTAudioProcessingTap? {
     let contextPointer = Unmanaged.passRetained(
-        AudioMeterTapContext(state: state, clip: clip, frameRate: frameRate, trackGainDB: trackGainDB)
+        AudioMeterTapContext(states: states, clip: clip, frameRate: frameRate, trackGainDB: trackGainDB, masterGainDB: masterGainDB, track: track)
     ).toOpaque()
     var callbacks = MTAudioProcessingTapCallbacks(
         version: kMTAudioProcessingTapCallbacksVersion_0,

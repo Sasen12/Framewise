@@ -106,11 +106,20 @@ public struct TimelineTrack: Codable, Identifiable, Hashable, Sendable {
     public var isHidden: Bool
     public var isSoloed: Bool
     public var audioGainDB: Double
+    public var audioPan: Double
+    public var audioLowEQDB: Double
+    public var audioMidEQDB: Double
+    public var audioHighEQDB: Double
+    public var audioCompressorThresholdDB: Double
+    public var audioCompressorRatio: Double
 
     public init(
         id: UUID = UUID(), name: String, kind: Kind,
         isMuted: Bool = false, isHidden: Bool = false,
-        isSoloed: Bool = false, audioGainDB: Double = 0
+        isSoloed: Bool = false, audioGainDB: Double = 0,
+        audioPan: Double = 0, audioLowEQDB: Double = 0, audioMidEQDB: Double = 0,
+        audioHighEQDB: Double = 0, audioCompressorThresholdDB: Double = -18,
+        audioCompressorRatio: Double = 1
     ) {
         self.id = id
         self.name = name
@@ -119,10 +128,17 @@ public struct TimelineTrack: Codable, Identifiable, Hashable, Sendable {
         self.isHidden = isHidden
         self.isSoloed = isSoloed
         self.audioGainDB = audioGainDB
+        self.audioPan = audioPan
+        self.audioLowEQDB = audioLowEQDB
+        self.audioMidEQDB = audioMidEQDB
+        self.audioHighEQDB = audioHighEQDB
+        self.audioCompressorThresholdDB = audioCompressorThresholdDB
+        self.audioCompressorRatio = audioCompressorRatio
     }
 
     private enum CodingKeys: String, CodingKey {
         case id, name, kind, isMuted, isHidden, isSoloed, audioGainDB
+        case audioPan, audioLowEQDB, audioMidEQDB, audioHighEQDB, audioCompressorThresholdDB, audioCompressorRatio
     }
 
     public init(from decoder: Decoder) throws {
@@ -134,7 +150,19 @@ public struct TimelineTrack: Codable, Identifiable, Hashable, Sendable {
         isHidden = try container.decodeIfPresent(Bool.self, forKey: .isHidden) ?? false
         isSoloed = try container.decodeIfPresent(Bool.self, forKey: .isSoloed) ?? false
         audioGainDB = try container.decodeIfPresent(Double.self, forKey: .audioGainDB) ?? 0
+        audioPan = try container.decodeIfPresent(Double.self, forKey: .audioPan) ?? 0
+        audioLowEQDB = try container.decodeIfPresent(Double.self, forKey: .audioLowEQDB) ?? 0
+        audioMidEQDB = try container.decodeIfPresent(Double.self, forKey: .audioMidEQDB) ?? 0
+        audioHighEQDB = try container.decodeIfPresent(Double.self, forKey: .audioHighEQDB) ?? 0
+        audioCompressorThresholdDB = try container.decodeIfPresent(Double.self, forKey: .audioCompressorThresholdDB) ?? -18
+        audioCompressorRatio = try container.decodeIfPresent(Double.self, forKey: .audioCompressorRatio) ?? 1
     }
+}
+
+public enum AudioEQBand: String, CaseIterable, Identifiable, Sendable {
+    case low, mid, high
+    public var id: String { rawValue }
+    public var title: String { rawValue.capitalized }
 }
 
 public struct TimelineClip: Codable, Identifiable, Hashable, Sendable {
@@ -234,6 +262,13 @@ public struct ColorAdjustment: Codable, Hashable, Sendable {
     public var highlightRecovery: Double
     /// Shadow lift strength, where 0 is the identity setting.
     public var shadowLift: Double
+    /// Two-axis chroma bias and luminance shift for a primary tonal range.
+    public var liftWheel: ColorWheelAdjustment
+    public var gammaWheel: ColorWheelAdjustment
+    public var gainWheel: ColorWheelAdjustment
+    public var offsetWheel: ColorWheelAdjustment
+    /// Optional per-channel tone curves. Empty arrays represent an identity curve.
+    public var curves: ColorCurveSet
 
     public init(
         exposureEV: Double = 0,
@@ -242,7 +277,12 @@ public struct ColorAdjustment: Codable, Hashable, Sendable {
         temperature: Double = 0,
         tint: Double = 0,
         highlightRecovery: Double = 0,
-        shadowLift: Double = 0
+        shadowLift: Double = 0,
+        liftWheel: ColorWheelAdjustment = .neutral,
+        gammaWheel: ColorWheelAdjustment = .neutral,
+        gainWheel: ColorWheelAdjustment = .neutral,
+        offsetWheel: ColorWheelAdjustment = .neutral,
+        curves: ColorCurveSet = .identity
     ) {
         self.exposureEV = exposureEV
         self.contrast = contrast
@@ -251,10 +291,16 @@ public struct ColorAdjustment: Codable, Hashable, Sendable {
         self.tint = tint
         self.highlightRecovery = highlightRecovery
         self.shadowLift = shadowLift
+        self.liftWheel = liftWheel
+        self.gammaWheel = gammaWheel
+        self.gainWheel = gainWheel
+        self.offsetWheel = offsetWheel
+        self.curves = curves
     }
 
     private enum CodingKeys: String, CodingKey {
         case exposureEV, contrast, saturation, temperature, tint, highlightRecovery, shadowLift
+        case liftWheel, gammaWheel, gainWheel, offsetWheel, curves
     }
 
     public init(from decoder: Decoder) throws {
@@ -266,7 +312,89 @@ public struct ColorAdjustment: Codable, Hashable, Sendable {
         tint = try container.decodeIfPresent(Double.self, forKey: .tint) ?? 0
         highlightRecovery = try container.decodeIfPresent(Double.self, forKey: .highlightRecovery) ?? 0
         shadowLift = try container.decodeIfPresent(Double.self, forKey: .shadowLift) ?? 0
+        liftWheel = try container.decodeIfPresent(ColorWheelAdjustment.self, forKey: .liftWheel) ?? .neutral
+        gammaWheel = try container.decodeIfPresent(ColorWheelAdjustment.self, forKey: .gammaWheel) ?? .neutral
+        gainWheel = try container.decodeIfPresent(ColorWheelAdjustment.self, forKey: .gainWheel) ?? .neutral
+        offsetWheel = try container.decodeIfPresent(ColorWheelAdjustment.self, forKey: .offsetWheel) ?? .neutral
+        curves = try container.decodeIfPresent(ColorCurveSet.self, forKey: .curves) ?? .identity
     }
+}
+
+/// The interactive color-picker position and luminance amount for one primary wheel.
+/// Values are normalized so the same control surface works across sequence formats.
+public struct ColorWheelAdjustment: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+    public var luminance: Double
+
+    public init(x: Double = 0, y: Double = 0, luminance: Double = 0) {
+        self.x = x
+        self.y = y
+        self.luminance = luminance
+    }
+
+    public static let neutral = ColorWheelAdjustment()
+}
+
+public struct ColorCurvePoint: Codable, Hashable, Sendable {
+    public var x: Double
+    public var y: Double
+
+    public init(x: Double, y: Double) {
+        self.x = x
+        self.y = y
+    }
+}
+
+public struct ColorCurveSet: Codable, Hashable, Sendable {
+    public var master: [ColorCurvePoint]
+    public var red: [ColorCurvePoint]
+    public var green: [ColorCurvePoint]
+    public var blue: [ColorCurvePoint]
+
+    public init(
+        master: [ColorCurvePoint] = [],
+        red: [ColorCurvePoint] = [],
+        green: [ColorCurvePoint] = [],
+        blue: [ColorCurvePoint] = []
+    ) {
+        self.master = master
+        self.red = red
+        self.green = green
+        self.blue = blue
+    }
+
+    public static let identity = ColorCurveSet()
+
+    public func points(for channel: ColorCurveChannel) -> [ColorCurvePoint] {
+        switch channel {
+        case .master: master
+        case .red: red
+        case .green: green
+        case .blue: blue
+        }
+    }
+
+    public mutating func set(_ points: [ColorCurvePoint], for channel: ColorCurveChannel) {
+        switch channel {
+        case .master: master = points
+        case .red: red = points
+        case .green: green = points
+        case .blue: blue = points
+        }
+    }
+}
+
+public enum ColorCurveChannel: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case master, red, green, blue
+    public var id: String { rawValue }
+    public var title: String { rawValue.capitalized }
+}
+
+public enum ColorWheelKind: String, CaseIterable, Identifiable, Codable, Hashable, Sendable {
+    case lift, gamma, gain, offset
+    public var id: String { rawValue }
+    public var title: String { rawValue.capitalized }
 }
 
 public struct Caption: Codable, Identifiable, Hashable, Sendable {
@@ -431,6 +559,8 @@ public struct ProjectDocument: Codable, Identifiable, Sendable {
     public var captions: [Caption]
     public var captionStyle: CaptionStyle?
     public var markers: [TimelineMarker]?
+    /// Optional for projects written before a dedicated master output control existed.
+    public var masterAudioGainDB: Double?
 
     public init(name: String = "Untitled Project", frameRate: FrameRate = .fps25) {
         let now = Date()
@@ -452,6 +582,7 @@ public struct ProjectDocument: Codable, Identifiable, Sendable {
         self.titles = []
         self.captionStyle = CaptionStyle()
         self.markers = []
+        self.masterAudioGainDB = 0
     }
 
     public var titles: [TitleOverlay]?
@@ -504,6 +635,8 @@ public enum TimelineError: Error, Equatable, LocalizedError {
     case invalidTimelineMarker(UUID)
     case invalidTranscriptSelection
     case invalidTrackAudioGain(UUID)
+    case invalidTrackAudioProcessing(UUID)
+    case invalidMasterAudioGain
 
     public var errorDescription: String? {
         switch self {
@@ -530,6 +663,8 @@ public enum TimelineError: Error, Equatable, LocalizedError {
         case .invalidTimelineMarker: "A timeline marker has an invalid frame or name."
         case .invalidTranscriptSelection: "Select transcript cues that overlap continuous visible video on the timeline."
         case .invalidTrackAudioGain: "An audio track level must be between −60 and +12 dB."
+        case .invalidTrackAudioProcessing: "An audio track pan, equalizer, or compressor setting is outside its supported range."
+        case .invalidMasterAudioGain: "The master output level must be between −60 and +12 dB."
         }
     }
 }
@@ -546,8 +681,20 @@ public enum EditEngine {
     }
 
     public static func validate(_ project: ProjectDocument) throws {
+        if let gain = project.masterAudioGainDB, !gain.isFinite || !(-60...12).contains(gain) {
+            throw TimelineError.invalidMasterAudioGain
+        }
         for track in project.tracks where !track.audioGainDB.isFinite || !(-60...12).contains(track.audioGainDB) {
             throw TimelineError.invalidTrackAudioGain(track.id)
+        }
+        for track in project.tracks {
+            let eq = [track.audioLowEQDB, track.audioMidEQDB, track.audioHighEQDB]
+            guard track.audioPan.isFinite, (-1...1).contains(track.audioPan),
+                  eq.allSatisfy({ $0.isFinite && (-12...12).contains($0) }),
+                  track.audioCompressorThresholdDB.isFinite, (-60...0).contains(track.audioCompressorThresholdDB),
+                  track.audioCompressorRatio.isFinite, (1...12).contains(track.audioCompressorRatio) else {
+                throw TimelineError.invalidTrackAudioProcessing(track.id)
+            }
         }
         for caption in project.captions {
             let confidenceValues = [caption.transcriptionConfidence, caption.minimumTranscriptionConfidence].compactMap { $0 }
@@ -634,13 +781,23 @@ public enum EditEngine {
             }
         }
         if let adjustment = clip.colorAdjustment {
+            let wheels = [adjustment.liftWheel, adjustment.gammaWheel, adjustment.gainWheel, adjustment.offsetWheel]
+            let curveChannels = ColorCurveChannel.allCases.map { adjustment.curves.points(for: $0) }
+            let validWheelValues = wheels.flatMap { [$0.x, $0.y, $0.luminance] }
+            let validCurves = curveChannels.allSatisfy { points in
+                guard points.isEmpty || (2...12).contains(points.count) else { return false }
+                guard points.allSatisfy({ $0.x.isFinite && $0.y.isFinite && (0...1).contains($0.x) && (0...1).contains($0.y) }) else { return false }
+                return zip(points, points.dropFirst()).allSatisfy { pair in pair.0.x < pair.1.x }
+            }
             guard adjustment.exposureEV.isFinite, (-2...2).contains(adjustment.exposureEV),
                   adjustment.contrast.isFinite, (0.5...1.5).contains(adjustment.contrast),
                   adjustment.saturation.isFinite, (0...2).contains(adjustment.saturation),
                   adjustment.temperature.isFinite, (-2_500...2_500).contains(adjustment.temperature),
                   adjustment.tint.isFinite, (-100...100).contains(adjustment.tint),
                   adjustment.highlightRecovery.isFinite, (0...1).contains(adjustment.highlightRecovery),
-                  adjustment.shadowLift.isFinite, (0...1).contains(adjustment.shadowLift) else {
+                  adjustment.shadowLift.isFinite, (0...1).contains(adjustment.shadowLift),
+                  validWheelValues.allSatisfy({ $0.isFinite && (-1...1).contains($0) }),
+                  validCurves else {
                 throw TimelineError.invalidClipEffect(clip.id)
             }
         }
