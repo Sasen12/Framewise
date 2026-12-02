@@ -179,12 +179,12 @@ struct FramewiseStudioShell: View {
                 )
                 .frame(width: g.size.width, height: g.size.height)
             } else {
-            let timelineHeight = min(max(300, CGFloat(timelinePanelHeight)), g.size.height * 0.53)
-            let mediaWidth = min(max(220, CGFloat(mediaPanelWidth)), g.size.width * 0.22)
-            let inspectorWidth = min(max(240, CGFloat(inspectorPanelWidth)), g.size.width * 0.21)
-            let assistantWidth = min(max(260, CGFloat(assistantPanelWidth)), g.size.width * 0.21)
+            let timelineHeight = min(max(280, CGFloat(timelinePanelHeight)), g.size.height * 0.44)
+            let mediaWidth = min(max(300, CGFloat(mediaPanelWidth)), g.size.width * 0.31)
+            let inspectorWidth = min(max(320, CGFloat(inspectorPanelWidth)), g.size.width * 0.30)
+            let assistantWidth = min(max(300, CGFloat(assistantPanelWidth)), g.size.width * 0.27)
             let compactDock = g.size.width < 1_680 && showInspector && showAssistant
-            let compactWidth = min(max(285, CGFloat(inspectorPanelWidth)), g.size.width * 0.26)
+            let compactWidth = min(max(320, CGFloat(inspectorPanelWidth)), g.size.width * 0.28)
             let dockWidth = compactDock ? compactWidth
                 : (showInspector ? inspectorWidth + 8 : 0) + (showAssistant ? assistantWidth + 8 : 0)
             let leftWidth = showMediaBrowser ? mediaWidth + 8 : 0
@@ -448,8 +448,8 @@ struct FramewiseStudioShell: View {
         HStack(spacing: 0) {
             Button(action: onCloseProject) {
                 Image(systemName: "square.grid.2x2")
-                    .font(.system(size: 17))
-                    .frame(width: 40, height: 58)
+                    .font(.system(size: 15))
+                    .frame(width: 36, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -459,7 +459,7 @@ struct FramewiseStudioShell: View {
                 .font(.system(size: 11, weight: .semibold))
                 .lineLimit(1)
                 .truncationMode(.middle)
-                .frame(width: 178, alignment: .leading)
+                .frame(width: 164, alignment: .leading)
             Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1, height: 25)
             Spacer(minLength: 10)
 
@@ -468,15 +468,15 @@ struct FramewiseStudioShell: View {
                     Button { pageRawValue = item.rawValue } label: {
                         VStack(spacing: 2) {
                             Image(systemName: dockSymbol(for: item))
-                                .font(.system(size: 16, weight: page == item ? .semibold : .regular))
+                                .font(.system(size: 14, weight: page == item ? .semibold : .regular))
                             Text(item.title.uppercased())
-                                .font(.system(size: 9, weight: page == item ? .semibold : .medium))
+                                .font(.system(size: 8, weight: page == item ? .semibold : .medium))
                                 .tracking(0.35)
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.8)
                         }
                         .foregroundStyle(page == item ? Color.white : Color.white.opacity(0.56))
-                        .frame(width: 74, height: 58)
+                        .frame(width: 70, height: 44)
                             .contentShape(Rectangle())
                             .overlay(alignment: .bottom) {
                                 Rectangle().fill(page == item ? FramewiseStudioPalette.accent : .clear).frame(height: 2)
@@ -507,7 +507,7 @@ struct FramewiseStudioShell: View {
             .frame(minWidth: 265, alignment: .trailing)
             .padding(.trailing, 16)
         }
-        .frame(height: 58)
+        .frame(height: 44)
         .background(Color(red: 0.045, green: 0.047, blue: 0.050))
         .overlay(alignment: .top) { Rectangle().fill(Color.black.opacity(0.9)).frame(height: 1) }
     }

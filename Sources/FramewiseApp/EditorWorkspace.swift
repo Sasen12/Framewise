@@ -7,11 +7,12 @@ import UniformTypeIdentifiers
 struct EditorWorkspace: View {
     @Bindable var store: EditorStore
     @State private var recoveryPromptDismissed = false
-    @AppStorage("Framewise.Workspace.mediaPanelWidth") private var mediaPanelWidth = 344.0
-    @AppStorage("Framewise.Workspace.inspectorPanelWidth") private var inspectorPanelWidth = 288.0
+    @AppStorage("Framewise.Workspace.mediaPanelWidth") private var mediaPanelWidth = 420.0
+    @AppStorage("Framewise.Workspace.inspectorPanelWidth") private var inspectorPanelWidth = 400.0
     @AppStorage("Framewise.Workspace.assistantPanelWidth") private var assistantPanelWidth = 336.0
     @AppStorage("Framewise.Workspace.sourceMonitorFraction") private var sourceMonitorFraction = 0.5
-    @AppStorage("Framewise.Workspace.timelinePanelHeight") private var timelinePanelHeight = 360.0
+    @AppStorage("Framewise.Workspace.timelinePanelHeight") private var timelinePanelHeight = 330.0
+    @AppStorage("Framewise.Workspace.resolvePanelGeometryV1") private var resolvePanelGeometryV1 = false
     @AppStorage("Framewise.Workspace.viewerLayout") private var viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
     @AppStorage("Framewise.Workspace.page") private var workspacePageRawValue = EditorWorkspacePage.edit.rawValue
     @AppStorage("Framewise.Workspace.inspectorSection") private var inspectorSectionRawValue = "clip"
@@ -80,6 +81,7 @@ struct EditorWorkspace: View {
         .background(FramewiseStudioPalette.canvas)
         .onAppear {
             migrateRightPanelPreference()
+            migrateResolvePanelGeometry()
             applyWorkspaceDefaults(workspacePage)
         }
         .onChange(of: workspacePageRawValue) { _, rawValue in
@@ -1105,6 +1107,14 @@ struct EditorWorkspace: View {
             showAssistant = true
         }
         rightPanelsV2Migrated = true
+    }
+
+    private func migrateResolvePanelGeometry() {
+        guard !resolvePanelGeometryV1 else { return }
+        mediaPanelWidth = 420
+        inspectorPanelWidth = 400
+        timelinePanelHeight = 330
+        resolvePanelGeometryV1 = true
     }
 
     private func showProgramForTimelineSelection() {
@@ -2296,7 +2306,6 @@ private struct TimelineToolbar: View {
     let isExpanded: Bool
     let onToggleExpanded: (() -> Void)?
 
-    private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
     private var selectedClip: TimelineClip? {
         store.project.clips.first(where: { $0.id == store.selectedClipID })
     }
@@ -2336,8 +2345,8 @@ private struct TimelineToolbar: View {
 
     private var heading: some View {
         Text("TIMELINE")
-            .font(.system(size: 10, weight: .bold))
-            .tracking(1)
+            .font(.system(size: 10, weight: .semibold))
+            .tracking(0.8)
             .foregroundStyle(.secondary)
             .fixedSize()
     }
@@ -2420,9 +2429,12 @@ private struct TimelineToolbar: View {
         } label: {
             Image(systemName: symbol)
                 .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(editingTool == tool ? .white : .primary)
-                .frame(width: 25, height: 24)
-                .background(editingTool == tool ? Color.blue.opacity(0.78) : .clear, in: RoundedRectangle(cornerRadius: 2))
+                .foregroundStyle(editingTool == tool ? .white : Color(nsColor: .secondaryLabelColor))
+                .frame(width: 27, height: 26)
+                .background(
+                    editingTool == tool ? Color.blue.opacity(0.72) : .clear,
+                    in: RoundedRectangle(cornerRadius: 3)
+                )
                 .contentShape(RoundedRectangle(cornerRadius: 2))
         }
         .buttonStyle(.plain)
@@ -2457,7 +2469,7 @@ private struct TimelineToolbar: View {
 struct TimelinePanel: View {
     @Bindable var store: EditorStore
     var focus: TimelineDisplayFocus = .all
-    var trackHeight: CGFloat = 46
+    var trackHeight: CGFloat = 42
     var isExpanded = false
     var onToggleExpanded: (() -> Void)? = nil
     @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
@@ -2471,6 +2483,7 @@ struct TimelinePanel: View {
     private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
     private var durationSeconds: Double { Double(max(store.project.durationFrames, 1)) / framesPerSecond }
     private var timelineWidth: Double { max(600, (durationSeconds + 10) * pixelsPerSecond) }
+    private var trackRailWidth: CGFloat { 148 }
     private var orderedTracks: [TimelineTrack] {
         let video = store.project.tracks.filter { $0.kind == .video }.reversed()
         switch focus {
@@ -2502,13 +2515,9 @@ struct TimelinePanel: View {
                 // Use the available timeline viewport for the track stack in
                 // every workspace. Fixed row heights left a dead band below
                 // short Color and Audio timelines as well as maximized Edit.
-                let fittedTrackHeight = min(
-                    156,
-                    max(
-                        trackHeight,
-                        (geometry.size.height - 78) / CGFloat(max(1, orderedTracks.count))
-                    )
-                )
+                let fittedTrackHeight = isExpanded
+                    ? trackHeight
+                    : min(76, max(trackHeight, (geometry.size.height - 78) / CGFloat(max(1, orderedTracks.count))))
                 let visibleTrackHeight = fittedTrackHeight
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
@@ -2531,9 +2540,8 @@ struct TimelinePanel: View {
                                 .frame(height: visibleTrackHeight)
                             }
                         }
-                        // Resolve's timeline keeps a compact, but still generous,
-                        // fixed track-control rail beside the time ruler.
-                        .frame(width: 158)
+                        // Resolve uses a compact, fixed track-control rail beside the time ruler.
+                        .frame(width: trackRailWidth)
                         .background(Color(nsColor: .controlBackgroundColor).opacity(0.32))
                         .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.08)).frame(width: 1) }
 
@@ -2628,7 +2636,7 @@ struct TimelinePanel: View {
                                 }
                                 .padding(.trailing, 12)
                             }
-                            .frame(width: max(180, geometry.size.width - 158), alignment: .leading)
+                            .frame(width: max(180, geometry.size.width - trackRailWidth), alignment: .leading)
                             .scrollIndicators(.hidden)
                             .onChange(of: fitRequestID) { _, _ in
                                 scrollProxy.scrollTo("timeline-start", anchor: .leading)
@@ -2658,7 +2666,7 @@ struct TimelinePanel: View {
     }
 
     private func fitTimeline() {
-        let laneViewportWidth = max(180, timelineViewportWidth - 142 - 12)
+        let laneViewportWidth = max(180, timelineViewportWidth - Double(trackRailWidth) - 12)
         pixelsPerSecond = TimelineRulerScale.fittedPixelsPerSecond(
             availableWidth: laneViewportWidth,
             durationSeconds: durationSeconds
@@ -2705,14 +2713,14 @@ private struct TimelineTrackHeader: View {
         HStack(spacing: 7) {
             RoundedRectangle(cornerRadius: 2)
                 .fill(tint)
-                .frame(width: isExpanded ? 4 : 3, height: min(trackHeight - 20, isExpanded ? 58 : 30))
+                .frame(width: 3, height: min(trackHeight - 12, 30))
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.name)
-                    .font(.system(size: isExpanded ? 18 : 11, weight: .semibold))
+                .font(.system(size: isExpanded ? 13 : 12, weight: .semibold))
                     .foregroundStyle(.primary)
                 Text(kindName)
-                    .font(.system(size: isExpanded ? 11 : 8, weight: .medium))
-                    .tracking(isExpanded ? 1 : 0.6)
+                    .font(.system(size: 9, weight: .medium))
+                    .tracking(isExpanded ? 0.7 : 0.6)
                     .foregroundStyle(.secondary)
             }
             Spacer(minLength: 2)
@@ -2787,7 +2795,7 @@ private struct TimelineRuler: View {
 
             ForEach(Array(majorTickTimes.enumerated()), id: \.offset) { _, seconds in
                 Text(formatTime(seconds))
-                    .font(.system(size: height >= 34 ? 11 : 9, design: .monospaced))
+                    .font(.system(size: height >= 34 ? 10 : 9, design: .monospaced))
                     .foregroundStyle(.secondary)
                     .offset(x: seconds * pixelsPerSecond, y: 0)
                     .fixedSize()
