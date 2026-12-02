@@ -117,16 +117,20 @@ struct ExportSettingsSheet: View {
 
                     if isRendering {
                         ExportInfoSection(title: "Rendering", symbol: "gearshape.2") {
-                            HStack(spacing: 10) {
-                                ProgressView().controlSize(.small)
-                                VStack(alignment: .leading, spacing: 3) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                HStack(spacing: 10) {
+                                    if let progress = store.exportProgress {
+                                        ProgressView(value: progress).frame(width: 96)
+                                    } else {
+                                        ProgressView().controlSize(.small)
+                                    }
                                     Text(store.status == "Exporting video…" ? "Writing the movie…" : store.status)
                                         .font(.system(size: 12, weight: .semibold))
-                                    Text("Highest quality · QuickTime Movie · \(frameRateDescription)")
-                                        .font(.system(size: 10))
-                                        .foregroundStyle(.secondary)
+                                    Spacer(minLength: 0)
                                 }
-                                Spacer(minLength: 0)
+                                Text("Highest quality · QuickTime Movie · \(frameRateDescription)")
+                                    .font(.system(size: 10))
+                                    .foregroundStyle(.secondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.vertical, 3)

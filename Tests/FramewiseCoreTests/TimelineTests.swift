@@ -451,6 +451,7 @@ struct TimelineTests {
     }
 
     @Test
+    @MainActor
     func colorGradeMatchesInPreviewAndRenderedExport() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "FramewiseColorGradeParity-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -497,9 +498,19 @@ struct TimelineTests {
             project, maximumPreviewDimension: 64, applyColorAdjustments: false
         )
         let bypassedPixel = try sampleCenterPixel(in: bypassed.asset, videoComposition: bypassed.videoComposition)
-        try await VideoExporter.export(project, to: outputURL)
+        var reportedProgress: [Double] = []
+        try await VideoExporter.export(project, to: outputURL) { fraction in
+            reportedProgress.append(fraction)
+        }
         let exportedPixel = try sampleCenterPixel(in: AVURLAsset(url: outputURL))
 
+        if #available(macOS 15.0, *) {
+            #expect(!reportedProgress.isEmpty)
+            #expect(reportedProgress.allSatisfy { (0 ... 1).contains($0) })
+            #expect(zip(reportedProgress, reportedProgress.dropFirst()).allSatisfy { $0 <= $1 })
+        } else {
+            #expect(reportedProgress.isEmpty)
+        }
         let previewDifference = zip(ungradedPixel, previewPixel).reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
         #expect(previewDifference > 8)
         #expect(zip(ungradedPixel, bypassedPixel).allSatisfy { pair in abs(Int(pair.0) - Int(pair.1)) <= 2 })

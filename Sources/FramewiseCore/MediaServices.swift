@@ -81,6 +81,21 @@ public struct TimelineComposition {
     }
 }
 
+private final class ExportSessionOperation: @unchecked Sendable {
+    // AVAssetExportSession's state stream is explicitly designed to be observed
+    // while the same session is exporting. This wrapper transfers only the
+    // export operation into its child task; the session remains privately owned.
+    let session: AVAssetExportSession
+
+    init(_ session: AVAssetExportSession) {
+        self.session = session
+    }
+
+    func export(to url: URL) async throws {
+        try await session.export(to: url, as: .mov)
+    }
+}
+
 public enum VideoExporter {
     private struct VideoLayer {
         let clip: TimelineClip
@@ -320,7 +335,11 @@ public enum VideoExporter {
         )
     }
 
-    public static func export(_ project: ProjectDocument, to outputURL: URL) async throws {
+    public static func export(
+        _ project: ProjectDocument,
+        to outputURL: URL,
+        progress: (@MainActor @Sendable (Double) -> Void)? = nil
+    ) async throws {
         let composition = try await makePreviewComposition(project, includeCoreAnimationOverlays: true)
         guard let session = AVAssetExportSession(
             asset: composition.asset,
@@ -328,7 +347,24 @@ public enum VideoExporter {
         ) else { throw MediaServiceError.exportUnavailable }
         session.videoComposition = composition.videoComposition
         session.audioMix = composition.audioMix
-        try await session.export(to: outputURL, as: .mov)
+        if #available(macOS 15.0, *) {
+            let operation = ExportSessionOperation(session)
+            async let export: Void = operation.export(to: outputURL)
+            for try await state in session.states(updateInterval: 0.25) {
+                switch state {
+                case .exporting(let fraction):
+                    let value = min(max(fraction.fractionCompleted, 0), 1)
+                    await progress?(value)
+                default:
+                    break
+                }
+            }
+            try await export
+            await progress?(1)
+        } else {
+            // macOS 14 has no async state stream, so retain its supported export path.
+            try await session.export(to: outputURL, as: .mov)
+        }
 
         if !project.captions.isEmpty {
             let subtitleURL = outputURL.deletingPathExtension().appendingPathExtension("srt")

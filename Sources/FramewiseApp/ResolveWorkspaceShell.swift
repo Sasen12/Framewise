@@ -1975,8 +1975,12 @@ private struct ResolveDeliverySummary: View {
             ResolvePanelHeader(title: "Render Status", detail: store.isBusy ? "Active" : "Ready")
             if store.isBusy {
                 VStack(alignment: .leading, spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
+                    if let progress = store.exportProgress {
+                        ProgressView(value: progress)
+                    } else {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
                     Text(store.status)
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)

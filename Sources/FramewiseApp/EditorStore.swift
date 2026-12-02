@@ -106,6 +106,7 @@ final class EditorStore {
     var playheadFrame: Int64 = 0
     private(set) var sourcePlayheadSeconds = 0.0
     var status = "Ready"
+    private(set) var exportProgress: Double?
     private(set) var sourcePreviewStatus = "No media selected"
     private(set) var programPreviewStatus = "No timeline clip"
     private(set) var programPreviewWarnings: [String] = []
@@ -2649,10 +2650,18 @@ final class EditorStore {
 
     func export(to url: URL) async {
         isBusy = true
+        exportProgress = nil
         status = "Exporting video…"
-        defer { isBusy = false }
+        defer {
+            isBusy = false
+            exportProgress = nil
+        }
         do {
-            try await VideoExporter.export(project, to: url)
+            try await VideoExporter.export(project, to: url) { [weak self] fraction in
+                guard let self else { return }
+                exportProgress = fraction
+                status = "Rendering video… \(Int((fraction * 100).rounded()))%"
+            }
             status = "Exported \(url.lastPathComponent)"
         } catch {
             present(error)
