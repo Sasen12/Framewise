@@ -2297,6 +2297,17 @@ private enum TimelineEditTool: String {
     }
 }
 
+private enum TimelineTrackTint {
+    static func color(for kind: TimelineTrack.Kind) -> Color {
+        switch kind {
+        case .video: Color(red: 0.12, green: 0.46, blue: 0.88)
+        case .audio: Color(red: 0.16, green: 0.68, blue: 0.34)
+        case .titles: Color(red: 0.76, green: 0.20, blue: 0.76)
+        case .captions: Color(red: 0.98, green: 0.52, blue: 0.14)
+        }
+    }
+}
+
 private struct TimelineToolbar: View {
     @Bindable var store: EditorStore
     @Binding var pixelsPerSecond: Double
@@ -2385,7 +2396,8 @@ private struct TimelineToolbar: View {
                 Label("Track", systemImage: "plus").fixedSize()
             }
             .help("Add a video or audio lane")
-            Button { store.addTitle() } label: { Image(systemName: "textformat") }
+            Button { store.addTitle() } label: { Label("Title", systemImage: "textformat") }
+                .font(.system(size: 10, weight: .medium))
             .disabled(!store.project.clips.contains { clip in
                 store.project.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
             })
@@ -2652,6 +2664,7 @@ struct TimelinePanel: View {
                 .onAppear { timelineViewportWidth = Double(geometry.size.width) }
                 .onChange(of: geometry.size.width) { _, width in timelineViewportWidth = Double(width) }
             }
+            timelineStatusStrip
         }
         .focusable()
         .focused($timelineHasKeyboardFocus)
@@ -2675,6 +2688,37 @@ struct TimelinePanel: View {
         fitRequestID += 1
     }
 
+    private var timelineStatusStrip: some View {
+        HStack(spacing: 7) {
+            Circle()
+                .fill(store.isBusy ? Color.orange : Color.green)
+                .frame(width: 7, height: 7)
+            Text(timelineStatusMessage)
+                .lineLimit(1)
+            Spacer(minLength: 10)
+            Text("\(framesPerSecond.formatted(.number.precision(.fractionLength(0...3)))) fps")
+            Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1, height: 13)
+            Text(formatTime(Double(store.playheadFrame) / framesPerSecond))
+                .monospacedDigit()
+        }
+        .font(.system(size: 10, weight: .medium))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 10)
+        .frame(height: 23)
+        .background(FramewiseStudioPalette.chrome)
+        .overlay(alignment: .top) { FramewiseStudioPalette.separator.frame(height: 1) }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Timeline status: \(timelineStatusMessage), \(framesPerSecond) frames per second, playhead at \(formatTime(Double(store.playheadFrame) / framesPerSecond))")
+    }
+
+    private var timelineStatusMessage: String {
+        if store.isBusy { return store.status }
+        if store.status.hasPrefix("Opened ") { return "Ready" }
+        if store.status.hasPrefix("Saved ") { return "Saved" }
+        if store.status.hasPrefix("Recovered ") { return "Recovered" }
+        return store.status.isEmpty ? "Ready" : store.status
+    }
+
 }
 
 private struct TimelineTrackFramePreferenceKey: PreferenceKey {
@@ -2693,12 +2737,7 @@ private struct TimelineTrackHeader: View {
     let isExpanded: Bool
 
     private var tint: Color {
-        switch track.kind {
-        case .video: .blue
-        case .audio: .green
-        case .titles: .purple
-        case .captions: .orange
-        }
+        TimelineTrackTint.color(for: track.kind)
     }
 
     private var kindName: String {
@@ -2714,7 +2753,7 @@ private struct TimelineTrackHeader: View {
         HStack(spacing: 7) {
             RoundedRectangle(cornerRadius: 2)
                 .fill(tint)
-                .frame(width: 3, height: min(trackHeight - 12, 30))
+                .frame(width: 4, height: min(trackHeight - 12, 30))
             VStack(alignment: .leading, spacing: 3) {
                 Text(track.name)
                 .font(.system(size: isExpanded ? 13 : 12, weight: .semibold))
@@ -2745,11 +2784,9 @@ private struct TimelineTrackHeader: View {
         }
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-        // Resolve keeps the lane canvas neutral and puts identity in the
-        // track header controls and clip colors. Keep Framewise's narrow
-        // identity stripe, but avoid washing each whole row in its clip tint.
-        .background(Color(nsColor: .controlBackgroundColor).opacity(0.32))
-        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.075)).frame(height: 1) }
+        .foregroundStyle(FramewiseStudioPalette.accent)
+        .background(tint.opacity(0.13))
+        .overlay(alignment: .bottom) { Rectangle().fill(.white.opacity(0.10)).frame(height: 1) }
     }
 }
 
@@ -2865,12 +2902,7 @@ private struct TimelineTrackRow: View {
 
     private var pixelsPerFrame: Double { pixelsPerSecond / frameRate }
     private var tint: Color {
-        switch track.kind {
-        case .video: .blue
-        case .audio: .green
-        case .titles: .purple
-        case .captions: .orange
-        }
+        TimelineTrackTint.color(for: track.kind)
     }
 
     var body: some View {
@@ -2878,7 +2910,7 @@ private struct TimelineTrackRow: View {
         let clipY = (trackHeight - clipHeight) / 2
         ZStack(alignment: .topLeading) {
             Color(nsColor: .controlBackgroundColor).opacity(0.23)
-            tint.opacity(0.018)
+            tint.opacity(0.045)
             Canvas { context, size in
                 let scale = TimelineRulerScale(
                     pixelsPerSecond: pixelsPerSecond,
@@ -2932,8 +2964,8 @@ private struct TimelineTrackRow: View {
                         }
                     }
                     .frame(width: captionWidth, height: min(48, max(22, clipHeight - 8)))
-                    .background(Color.orange.opacity(caption.id == selectedCaptionID ? 0.38 : 0.17))
-                    .overlay(Rectangle().stroke(.orange.opacity(caption.id == selectedCaptionID ? 0.95 : 0.56), lineWidth: caption.id == selectedCaptionID ? 1.5 : 1))
+                    .background(TimelineTrackTint.color(for: .captions).opacity(caption.id == selectedCaptionID ? 0.38 : 0.17))
+                    .overlay(Rectangle().stroke(TimelineTrackTint.color(for: .captions).opacity(caption.id == selectedCaptionID ? 0.95 : 0.56), lineWidth: caption.id == selectedCaptionID ? 1.5 : 1))
                 }
                 .buttonStyle(.plain)
                 .help("\(caption.text) · Select caption and move the playhead to its start")
@@ -3021,8 +3053,8 @@ private struct TitleBlock: View {
                 .gesture(trimGesture(.end))
         }
         .frame(width: width, height: height)
-        .background(Color.purple.opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
-        .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? Color.white : Color.purple.opacity(0.9), lineWidth: selected ? 2 : 1))
+        .background(TimelineTrackTint.color(for: .titles).opacity(0.58), in: RoundedRectangle(cornerRadius: 4))
+        .overlay(RoundedRectangle(cornerRadius: 4).stroke(selected ? Color.white : TimelineTrackTint.color(for: .titles).opacity(0.9), lineWidth: selected ? 2 : 1))
         .contentShape(Rectangle())
         .onTapGesture(perform: onSelect)
         .onContinuousHover { phase in
@@ -3168,7 +3200,7 @@ private struct ClipBlock: View {
         }
         .frame(width: width, height: height)
         .clipShape(RoundedRectangle(cornerRadius: 2))
-        .overlay(RoundedRectangle(cornerRadius: 2).stroke(selected ? Color.blue : tint.opacity(0.76), lineWidth: selected ? 2 : 1))
+        .overlay(RoundedRectangle(cornerRadius: 2).stroke(selected ? tint : tint.opacity(0.92), lineWidth: selected ? 2 : 1))
         .contentShape(Rectangle())
         .onHover { isHovered = $0 }
         .onTapGesture(count: 1, coordinateSpace: .local) { location in
