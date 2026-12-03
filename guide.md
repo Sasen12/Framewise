@@ -2,6 +2,12 @@
 
 Status: ACTIVE
 
+## Capability audit — 4 December 2026
+- User requested a complete account of what Framewise does today versus intended capabilities that remain unavailable or unreliable.
+- Added `Documentation/CURRENT_CAPABILITIES.md`, grounded in this checkout, `README.md`, `Documentation/ARCHITECTURE.md`, `Documentation/WORKROO_BENCHMARK.md`, this handoff, and current source. It separates implemented manual editing, partial/experimental behavior, measured limitations and longer-term goals.
+- No application code or project data changed. No new tests were run. The latest feature checkpoint remains `a619e02`; the report records that focused timeline tests passed but a full suite has not been rerun after that checkpoint.
+- Noted a documentation mismatch: current production code routes project editing through the shared agentic-capable dispatcher, while the README still describes agentic editing as benchmark-only. Update README when making the next documentation-focused pass.
+
 ## Current playback-follow checkpoint — 3 December 2026
 - Goal: add professional timeline playback-follow modes without changing the editing engine or interfering with manual navigation.
 - Added timeline modes **No Scroll**, **Page Scroll** and **Smooth Scroll**. Page Scroll is the default, persisted with `@AppStorage`, and included in the Free feature set. The toolbar menu exposes the active choice and explains that it only follows playback.

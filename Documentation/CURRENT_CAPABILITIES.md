@@ -1,0 +1,102 @@
+# Framewise current capabilities and gaps
+
+**Reviewed:** 4 December 2026  
+**Checkout:** `codex/agentic-editing-experiment` at `a619e02` (`Add timeline playback scroll modes`)  
+**Basis:** source, README, architecture notes, development handoff and benchmark records. This is a source-and-record audit; I did not launch the app or run the full regression suite specifically for this report.
+
+## Executive summary
+
+Framewise is a native macOS editor with a substantial manual editing workflow and optional on-device AI. It can import referenced media, assemble and edit a multitrack timeline, preview the edit, save a project and render a movie. Its AI can prepare transcript-backed editing proposals and the user can review and apply them.
+
+The key gap is creative reliability. Framewise can produce a valid export from a natural-language brief, but current local models and evidence do not reliably produce a coherent, correctly transcribed, visually varied, customer-ready video. Treat autonomous editing as experimental. The manual editor is the dependable part of the product today.
+
+## What the app can do now
+
+### Projects and media
+
+- Create, browse, open and save native `.frameproj` projects. The project stores edit instructions and media references; normal editing does not alter original source files.
+- Choose a default project folder. The first-run setup can also configure optional local AI, and can be skipped so the user can edit manually.
+- Import media with background metadata loading; show missing media and relink it while preserving asset identity and checking that the replacement is long enough for existing edits.
+- Recover the most recent unsaved project checkpoint after a restart. Recovery is one latest checkpoint, not a version-history system.
+- Reopen supported schema-1 project files. A future project-format schema needs an explicit migration before older projects can be accepted.
+
+### Manual editing and playback
+
+- Work in six distinct screens: Media, Cut, Edit, Color, Audio and Deliver. They are task-specific Framewise workspaces informed by Resolve; they are not a one-to-one reproduction of Resolve.
+- Edit a multitrack timeline with clip move and drag/drop, edge trimming, snapping, zooming, ruler scrubbing, split/delete, linked source video/audio, B-roll overlays, titles, captions and named markers.
+- Use undoable edits and familiar shortcuts including Space playback, left/right frame stepping, Command-B split and Delete.
+- Choose **No Scroll**, **Page Scroll** (default) or **Smooth Scroll** for playback-follow. This is in the Free feature set. The three modes were exercised on a disposable Workroo timeline with 4K source footage. Focused tests passed. Manual horizontal scrolling was not separately verified in that pass.
+- Select a caption in the Program preview to select the corresponding caption on the timeline. This interaction was previously exercised in the running app.
+
+### Picture, titles and captions
+
+- Adjust clip scale, position, crop, opacity, exposure, contrast and saturation.
+- Apply four color wheels (Lift, Gamma, Gain and Offset) and luminance adjustments. A waveform-style scope and compact shot filmstrip are present in the Color workspace; a live Lift change was verified against the viewer.
+- Create and style titles and captions, including font, size, foreground color, optional backplate color/visibility and title position. Captions can be burned into the export and also written as an SRT sidecar.
+- Preview and export share the composition/effect pipeline for supported transforms, fades, captions, titles and color adjustments. Color preview/export parity has focused regression coverage.
+
+### Audio
+
+- Show cached waveform peaks, mute or hide tracks, adjust per-clip gain and fades, and apply video/audio crossfades supported by the composition.
+- Analyze integrated loudness for mono/stereo source clips and apply a saved normalization gain in preview/export. Detect quiet pauses as review candidates and ripple-cut selected pauses across tracks.
+- Use the Audio workspace's vertical mixer, EQ/compressor sections and live playback meters. EQ/compressor and meter parity have focused test coverage.
+- The displayed overall readout is the highest individual track peak, not a true post-sum master meter. True-peak limiting is not implemented.
+
+### Local AI and transcription
+
+- Use optional local Ollama models for general editing guidance and for selected-clip or project editing proposals. The provider discovers installed models; setup detects system memory, offers model recommendations and download sizes, can reuse compatible installed models, asks before a model download, and can be skipped.
+- Once configured, model inference is local. Source media, raw frames and audio are processed on-device; the model receives bounded text and derived visual evidence.
+- Choose Fast, Balanced or Maximum Quality planning budgets. The app includes hardware-aware recommendations, but higher-memory configurations have not been benchmarked here.
+- Use Apple SpeechAnalyzer to create timed, editable transcript/caption drafts; import/export SRT; search cues; correct caption text; seek to a cue; and ripple-delete supported filler words when word-level timing is available.
+- The production project-edit route supports a bounded tool-agent path for compatible models and a structured-planner fallback. It can gather transcript/footage evidence, generate a reviewable plan, consider supporting footage and apply a validated plan as an undoable project edit. The README's statement that agentic editing is benchmark-only is stale relative to the current production dispatcher and should be corrected.
+
+### Export and interchange
+
+- Render a QuickTime movie at the project's frame rate, with title/caption burn-in and an SRT sidecar. Export shows progress and can continue while rendering.
+- Export supported timeline structures to FCPXML 1.10.
+- A complete 4K single-clip render and a full decode were measured previously. That is not proof that every long, complex multitrack project will export correctly or efficiently.
+
+## What is present but not yet dependable or complete
+
+| Area | Current boundary |
+|---|---|
+| AI editorial quality | It can make a draft, but it does not reliably meet the brief's story, runtime, opening, pacing or coverage requirements. A human must review it. |
+| Workroo benchmark | Latest matched Gemma 12B production run: 9 model requests, 8 editing-tool calls; 177.09 s model time, 201.28 s agent time, 33.28 s render, 234.94 s import-to-export. It rendered a 91.12 s draft against a 120–180 s request, with one cutaway and 53 caption cues. The opening still began mid-thought (“So replacing the brake pad…”), captions retained garbled transcript wording, and the result was recorded as an editorial failure despite decoding successfully. |
+| Model memory | In that run, the sampled Ollama runner peaked at 8,283.6 MiB and the sampled minimum system-free estimate was 11%; these are process/sampler readings, not OS unified-memory high-water marks. This is technically runnable on the tested 16 GB Mac but leaves little comfortable headroom. 24/32/64 GB support is not measured compatibility yet. |
+| Speech accuracy | Apple SpeechAnalyzer produces editable timestamps, not verified ground truth. The Workroo transcript contains errors and incomplete thoughts. There is no established accuracy score from a human-verified reference in the benchmark. Never treat the generated transcript as guaranteed correct. |
+| Visual selection | Framewise samples video frames and uses labels/derived evidence; this does not guarantee that every suitable shot is found or that every selected shot is appropriate. B-roll survives the pipeline, but coverage and relevance vary. |
+| Genre generalization | The architecture is intended to support interviews, tutorials, travel, ads, events, gaming and silent footage, but the benchmark record is concentrated on Workroo interview footage. Broad genre quality has not been demonstrated. |
+| Color | The Color workspace has actual grading wheels and a waveform scope, but not a full Resolve-class grading suite: curves, LUT workflow, RGB parade, vectorscope, histogram, HDR/wide-color and raw-camera controls are not established. |
+| Audio | EQ/compression and track controls exist, but Framewise is not a full Fairlight-style console. The master display is not post-sum; true peak, bus routing and mastering-grade limiting are absent. |
+| Deliver | The current export UI is chiefly a Highest Quality QuickTime workflow. It does not expose a broad codec/resolution/delivery-preset matrix or a mature render queue. |
+| Free/Pro | A capability policy exists, and some AI paths consult it. Public Beta currently unlocks implemented features. There is no completed paid licensing, checkout, payment, or production entitlement refresh, and some proposed Pro feature gates are not connected to every surface. |
+| Release polish | This is a development checkout, not evidence of a signed/notarized customer release. The custom Dock logo and launch banner were deferred while the in-app workspace is prioritized. |
+
+## Intended direction that is not achieved yet
+
+The long-term product goal is that a user can import ordinary footage, describe a video in informal language, and receive a coherent, editable, professionally structured result locally. That requires Framewise to understand the footage and complete speech, create a narrative, find and position appropriate visual coverage, pace transitions, style captions/titles, balance sound, review the cut, and make targeted corrections while preserving deterministic and reversible edits.
+
+Today, Framewise has pieces of that pipeline, but it cannot promise that complete experience. In particular it cannot yet promise:
+
+- A customer-ready autonomous documentary or a requested runtime without padding or fragmented speech.
+- Trustworthy captions without listening or human transcript review.
+- Reliable, richly grounded footage search across arbitrary projects and genres.
+- Professional color/audio finishing comparable to Resolve.
+- Predictable performance for every model, context size and machine-memory tier.
+- A paid Free/Pro product with finished licensing and full feature gating.
+
+## Verification snapshot
+
+- Latest code checkpoint: `a619e02`, pushed to `origin/codex/agentic-editing-experiment`; working tree was clean at review.
+- Latest timeline-scroll focused tests: `TimelineScrollBehaviorTests` and `EntitlementTests` passed, and live Page/Smooth/No Scroll checks were performed on a disposable 4K Workroo timeline.
+- Latest documented full suite before that change: 195 passed, 1 failed, 196 total. The known failure is `ProjectEditorialAgentTests.productionReviewAppliesOpeningCorrectionAndRequiresReinspection()`; its mock agent finishes without a compiled rough cut. The full suite has not been rerun after checkpoint `a619e02`.
+- The best measured story-control result in the benchmark archive was still not accepted as commercially ready; see [WORKROO_BENCHMARK.md](WORKROO_BENCHMARK.md). System and product boundaries are described in [ARCHITECTURE.md](ARCHITECTURE.md), while the current development sequence is in [guide.md](../guide.md).
+
+## Recommended next work
+
+1. Run the full regression suite and fix or isolate the known mock-fixture failure.
+2. Finish hands-on manual editing verification on disposable project copies: horizontal timeline scrolling, import/relink, save/reopen/recovery, audio/video sync, undo, captions/titles and export.
+3. Build a short human-verified transcript review loop and improve passage completeness before another long AI benchmark.
+4. Test the same AI decisions against richer visual evidence and more than one genre before claiming generality.
+5. Measure 4K playback-follow responsiveness and drops on a real timeline; Smooth Scroll is currently capped at 10 UI updates/sec, and no dropped-frame benchmark has been recorded.
+6. Keep the editor useful without AI; only expand automation or paid-plan claims after quality, hardware and licensing gates are met.
