@@ -2565,7 +2565,12 @@ struct TimelinePanel: View {
                 // short Color and Audio timelines as well as maximized Edit.
                 let expandedChromeHeight: CGFloat = 36 + 34 + 8
                 let trackCount = CGFloat(max(1, orderedTracks.count))
-                let audioTrackHeight = min(156, max(76, (geometry.size.height - expandedChromeHeight) / trackCount))
+                // Fairlight's audio lanes need enough vertical room for clear
+                // waveforms. Fit two lanes to the available viewport so a
+                // typical A1/A2 mix does not leave a dead band underneath.
+                // With one lane, keep it to half the viewport instead of
+                // stretching a single track across the entire workspace.
+                let audioTrackHeight = min(240, max(76, (geometry.size.height - expandedChromeHeight) / max(trackCount, 2)))
                 let fittedTrackHeight = isExpanded
                     ? min(156, max(64, (geometry.size.height - expandedChromeHeight) / trackCount))
                     : focus == .audio
