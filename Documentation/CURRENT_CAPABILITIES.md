@@ -87,16 +87,18 @@ Today, Framewise has pieces of that pipeline, but it cannot promise that complet
 
 ## Verification snapshot
 
-- Latest code checkpoint: `a619e02`, pushed to `origin/codex/agentic-editing-experiment`; working tree was clean at review.
+- Full arm64 Debug regression suite passed **200 tests** on 4 December 2026. Result bundle: `build/DerivedDataAlphaBaseline/Logs/Test/Test-Framewise-2026.12.04_00-45-13-+1100.xcresult`.
+- The sole previously reported test failure was a stale fixture, not a production planner or runtime failure. Replacing caption B002 with an unfinished phrase caused the sentence-aware context builder to join the following caption into that same passage; the scripted tool response still selected B003, which no longer existed. The fixture now puts a realistic pause before the next complete cue, preserving the incomplete-opening review case while keeping the subsequent passage independently selectable. Production code was not changed.
+- Production and benchmark project editing share `generateProjectPlanForEditing`: model tool capability selects the bounded agent workflow; models without tool support use the structured planner fallback. The README now describes this accurately. Both production routes remain experimentally unreliable for editorial quality.
+- Latest code checkpoint before this test-fixture correction: `69bb134`, pushed to `origin/codex/agentic-editing-experiment`; checkpoint the verified test and documentation correction before further work.
 - Latest timeline-scroll focused tests: `TimelineScrollBehaviorTests` and `EntitlementTests` passed, and live Page/Smooth/No Scroll checks were performed on a disposable 4K Workroo timeline.
-- Latest documented full suite before that change: 195 passed, 1 failed, 196 total. The known failure is `ProjectEditorialAgentTests.productionReviewAppliesOpeningCorrectionAndRequiresReinspection()`; its mock agent finishes without a compiled rough cut. The full suite has not been rerun after checkpoint `a619e02`.
 - The best measured story-control result in the benchmark archive was still not accepted as commercially ready; see [WORKROO_BENCHMARK.md](WORKROO_BENCHMARK.md). System and product boundaries are described in [ARCHITECTURE.md](ARCHITECTURE.md), while the current development sequence is in [guide.md](../guide.md).
 
 ## Recommended next work
 
-1. Run the full regression suite and fix or isolate the known mock-fixture failure.
-2. Finish hands-on manual editing verification on disposable project copies: horizontal timeline scrolling, import/relink, save/reopen/recovery, audio/video sync, undo, captions/titles and export.
-3. Build a short human-verified transcript review loop and improve passage completeness before another long AI benchmark.
-4. Test the same AI decisions against richer visual evidence and more than one genre before claiming generality.
+1. Finish hands-on manual editing verification on disposable project copies: horizontal timeline scrolling, import/relink, save/reopen/recovery, audio/video sync, undo, captions/titles and export.
+2. Complete a bounded Apple Speech versus Whisper comparison against the supplied human-verified excerpts; keep disputed and unverified wording explicitly unresolved.
+3. Build the transcript review loop into the app only after the verified comparison shows a useful path; confirm corrected transcripts reach both captions and the project-aware mentor.
+4. Test the same AI mentor tasks with richer visual evidence and more than one genre before claiming generality.
 5. Measure 4K playback-follow responsiveness and drops on a real timeline; Smooth Scroll is currently capped at 10 UI updates/sec, and no dropped-frame benchmark has been recorded.
 6. Keep the editor useful without AI; only expand automation or paid-plan claims after quality, hardware and licensing gates are met.

@@ -2,6 +2,14 @@
 
 Status: ACTIVE
 
+## Alpha readiness — Regression baseline restored — 4 December 2026
+- Goal: continue the alpha-readiness and intelligent-mentor work from the attached specification while preserving the editor and its experimental project-editing architecture.
+- Diagnosed and fixed the previously failing `ProjectEditorialAgentTests.productionReviewAppliesOpeningCorrectionAndRequiresReinspection()` fixture. The fixture replaces B002 with the unfinished phrase “So replacing the part”; sentence-aware grouping correctly joins the next short-gap caption into that same thought, so the scripted selection of B003 was invalid. The test now puts a 3-second pause before the next complete thought, preserving the incomplete-opening review case and ensuring B003 remains independently selectable. No production behavior was weakened or changed.
+- Verification: `ProjectEditorialAgentTests` passed (19/19); complete arm64 Debug suite passed 200/200. Result bundle: `build/DerivedDataAlphaBaseline/Logs/Test/Test-Framewise-2026.12.04_00-45-13-+1100.xcresult`. Build/test command: `xcodebuild test -quiet -project Framewise.xcodeproj -scheme Framewise -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DerivedDataAlphaBaseline -parallel-testing-enabled NO CODE_SIGNING_ALLOWED=NO`.
+- Corrected the README: project editing in the app and benchmark uses the shared dispatcher; tool-capable local models take the bounded agent path, and other models retain the structured planner fallback. Both remain editorially experimental.
+- Files changed: `Tests/FramewiseCoreTests/ProjectEditorialAgentTests.swift`, `README.md`, `Documentation/CURRENT_CAPABILITIES.md`, and this handoff. No media, project files, models, exports, UI or production editing code changed. Graphify was not run.
+- Next: commit and push this verified checkpoint, then complete the short transcript comparison against the user's supplied human-verified excerpt corrections using existing local recognizers. Do not treat automatic transcripts or the unresolved B041 overlap as ground truth. Only proceed to production Whisper integration if measured wording/timestamp gains justify the added dependency and user workflow. Then move to mentor grounding/interactive advice and remaining manual-edit alpha QA; do not restart a full autonomous documentary benchmark.
+
 ## Capability audit — 4 December 2026
 - User requested a complete account of what Framewise does today versus intended capabilities that remain unavailable or unreliable.
 - Added `Documentation/CURRENT_CAPABILITIES.md`, grounded in this checkout, `README.md`, `Documentation/ARCHITECTURE.md`, `Documentation/WORKROO_BENCHMARK.md`, this handoff, and current source. It separates implemented manual editing, partial/experimental behavior, measured limitations and longer-term goals.

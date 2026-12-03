@@ -8,6 +8,11 @@ struct ProjectEditorialAgentTests {
     func productionReviewAppliesOpeningCorrectionAndRequiresReinspection() async throws {
         var fixture = makeFixture()
         fixture.project.captions[1].text = "So replacing the part"
+        // Keep the following complete passage separate. Otherwise sentence-aware
+        // grouping correctly joins it to this unfinished fragment, leaving the
+        // scripted B003 selection unavailable before the opening-review stage.
+        fixture.project.captions[2].startFrame = 150
+        fixture.project.captions[2].endFrame = 175
         let request = try ProjectEditorialContextBuilder.request(for: "Tell the supplied story.", in: fixture.project)
         AgentURLProtocol.configure(responses: [
             try chatResponse(tool: "inspect_project", arguments: [:]),
