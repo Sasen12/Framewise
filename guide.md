@@ -1,6 +1,13 @@
 # Development Handoff
 
-Status: ACTIVE
+Status: PAUSED
+
+## Pause checkpoint — user requested a break — 3 December 2026
+- No code work is in progress. The latest verified/pushed commits on `codex/agentic-editing-experiment` are `5a18e1f` (correct audio meter tap order) and `f89cd38` (exercise all four Color wheels in preview/export parity). The working tree was clean before this handoff update.
+- Latest arm64 build-for-testing succeeded. The direct test runner executed 190 tests: 189 passed and the same known editorial-agent fixture test failed because the mock agent ended without a compiled rough cut. The new preview/meter/export audio parity test and the expanded four-wheel Color parity test passed.
+- Exploratory master-bus finding only: the installed macOS 27 SDK documents `AVAudioMixInputParametersTrackMixID` and `MTAudioProcessingTapCreateWithPreferredFormat` for tapping a mix of tracks, while Framewise still targets macOS 14. The development Mac reports macOS 27.0.1. No master-bus tap or app changes were made. On resume, verify availability/runtime behavior and define a truthful fallback before changing the existing `TRACK PEAK MAX` display. References: [track-mix ID](https://developer.apple.com/documentation/avfoundation/avaudiomixinputparameterstrackid) and [preferred-format audio tap](https://developer.apple.com/documentation/mediatoolbox/mtaudioprocessingtapcreatewithpreferredformat%28_%3A_%3A_%3A_%3A_%3A%29).
+- The attempt to bind an already-running isolated review bundle through Computer Use returned “Invalid app”; no Framewise or Resolve windows were changed. No user project or media was touched. No Workroo export or model download was made. Last storage check showed 24 GiB available.
+- Resume with the dedicated Color/Audio workspace acceptance in `UI_RESEARCH.md`: verify the latest fader/meter behavior with the normal app identity or a permitted disposable folder, then continue side-by-side visual review. Do not claim the master channel is a true summed bus unless a direct post-mix test proves it.
 
 ## Latest checkpoint — Audio meter processing order and preview/export verification — 3 December 2026
 - Kept the display-only `AudioMeterPeakHold` behavior in `Sources/FramewiseCore/AudioMeter.swift` and `Sources/FramewiseApp/ResolveWorkspaceShell.swift`: 1.25-second hold, 18 dB/second fall, and a red held marker after overload.
