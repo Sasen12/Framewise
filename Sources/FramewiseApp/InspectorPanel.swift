@@ -1194,7 +1194,12 @@ struct CreativeAssistantPanel: View {
     }
 
     private var currentContextAvailable: Bool {
-        session.mode == .ask || hasScopeContext
+        if session.mode == .ask { return true }
+        guard store.entitlement.allows(.naturalLanguageTimelineEdits) else { return false }
+        if session.scope == .project {
+            return store.entitlement.allows(.autonomousRoughCuts) && hasScopeContext
+        }
+        return hasScopeContext
     }
 
     private var assistantSendButton: some View {
@@ -1289,40 +1294,68 @@ struct CreativeAssistantPanel: View {
             Divider()
 
             HStack(spacing: 7) {
-                Picker("Mentor mode", selection: $session.mode) {
-                    ForEach(CreativeAssistantSession.Mode.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(width: 126)
-                .disabled(session.isGenerating)
-                .accessibilityLabel("Mentor mode")
-                .help("Ask for read-only guidance or switch to Edit to prepare a reviewable change")
-
-                Menu {
-                    ForEach(CreativeAssistantSession.Scope.allCases) { scope in
-                        Button {
-                            session.scope = scope
-                        } label: {
-                            if session.scope == scope {
-                                Label(scope.label, systemImage: "checkmark")
-                            } else {
-                                Text(scope.label)
-                            }
+                if store.entitlement.allows(.naturalLanguageTimelineEdits) {
+                    Picker("Mentor mode", selection: $session.mode) {
+                        ForEach(CreativeAssistantSession.Mode.allCases) { mode in
+                            Text(mode.label).tag(mode)
                         }
                     }
-                } label: {
-                    Label(session.scope == .project ? "Project" : "Clip", systemImage: session.scope == .project ? "film.stack" : "film")
-                        .lineLimit(1)
-                        .font(.system(size: 10, weight: .medium))
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .frame(width: 126)
+                    .disabled(session.isGenerating)
+                    .accessibilityLabel("Mentor mode")
+                    .help("Ask for read-only guidance or switch to Edit to prepare a reviewable change")
+                } else {
+                    HStack(spacing: 0) {
+                        Button("Ask") { session.mode = .ask }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                            .disabled(session.isGenerating)
+                        Button {
+                            session.status = "Natural-language edits are available with Framewise Pro. Your manual editing tools remain available."
+                        } label: {
+                            Label("Edit · Pro", systemImage: "lock.fill")
+                                .font(.system(size: 10, weight: .medium))
+                        }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(true)
+                        .help("Natural-language timeline edits require Pro")
+                        .accessibilityLabel("Edit, available with Framewise Pro")
+                    }
+                    .disabled(session.isGenerating)
                 }
-                .menuStyle(.borderlessButton)
-                .disabled(session.isGenerating)
-                .help("Choose whether the Mentor uses the whole project or the selected clip")
-                .accessibilityLabel("Context: \(session.scope.label)")
+
+                if store.entitlement.allows(.projectAwareMentor) {
+                    Menu {
+                        ForEach(CreativeAssistantSession.Scope.allCases) { scope in
+                            Button {
+                                session.scope = scope
+                            } label: {
+                                if session.scope == scope {
+                                    Label(scope.label, systemImage: "checkmark")
+                                } else {
+                                    Text(scope.label)
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(session.scope == .project ? "Project" : "Clip", systemImage: session.scope == .project ? "film.stack" : "film")
+                            .lineLimit(1)
+                            .font(.system(size: 10, weight: .medium))
+                    }
+                    .menuStyle(.borderlessButton)
+                    .disabled(session.isGenerating)
+                    .help("Choose whether the Mentor uses the whole project or the selected clip")
+                    .accessibilityLabel("Context: \(session.scope.label)")
+                } else {
+                    Label("General", systemImage: "sparkles")
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .accessibilityLabel("General guidance without project context")
+                }
 
                 Spacer(minLength: 0)
 
@@ -1633,7 +1666,14 @@ struct CreativeAssistantPanel: View {
 
     @ViewBuilder
     private var contextEvidenceCard: some View {
-        if session.scope == .clip, let clip = store.selectedClip,
+        if session.mode == .ask && !store.entitlement.allows(.projectAwareMentor) {
+            Label("General guidance · no project details sent", systemImage: "lock.shield")
+                .font(.system(size: 9))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Color.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 6))
+        } else if session.scope == .clip, let clip = store.selectedClip,
            let asset = store.project.mediaAssets.first(where: { $0.id == clip.assetID }) {
             HStack(spacing: 8) {
                 TimelineFilmstrip(
@@ -1741,6 +1781,9 @@ struct CreativeAssistantPanel: View {
 
     private var emptyStateMessage: String {
         if session.mode == .ask {
+            guard store.entitlement.allows(.projectAwareMentor) else {
+                return "Ask about editing techniques, pacing or tools. I’ll answer generally without using this project’s footage, transcript or timeline."
+            }
             return session.scope == .project
                 ? "Ask about your edit, pacing, tools, or what to improve next. I’ll use the current project as context and won’t change the timeline."
                 : "Ask about the selected clip or a practical editing technique. I’ll give you advice only; your timeline stays as it is."
@@ -1807,13 +1850,18 @@ struct CreativeAssistantPanel: View {
 
     private var inputPlaceholder: String {
         if session.mode == .ask {
+            guard store.entitlement.allows(.projectAwareMentor) else { return "Ask a general editing question…" }
             return session.scope == .project ? "Ask about this edit…" : "Ask about this clip…"
         }
         return session.scope == .project ? "What should we make from these clips?" : "Ask for a change to this clip…"
     }
 
     private var canGenerate: Bool {
-        currentContextAvailable
+        let modeAllowed = session.mode == .ask
+            ? store.entitlement.allows(.generalMentor)
+            : store.entitlement.allows(.naturalLanguageTimelineEdits)
+        return currentContextAvailable
+            && modeAllowed
             && !session.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             && !session.selectedModel.isEmpty
             && !session.isGenerating
@@ -1823,6 +1871,12 @@ struct CreativeAssistantPanel: View {
 
     private var inputHint: String {
         if session.isGenerating { return "Wait for the current local plan to finish." }
+        if session.mode == .edit && !store.entitlement.allows(.naturalLanguageTimelineEdits) {
+            return "Natural-language edits are available with Pro. Manual editing remains available."
+        }
+        if session.mode == .ask && !store.entitlement.allows(.projectAwareMentor) {
+            return "Ask general editing questions. Project details are not included in Free guidance."
+        }
         if session.mode == .edit && session.scope == .project && store.project.mediaAssets.isEmpty { return "Import the project's source footage first." }
         if session.scope == .project && store.project.captions.isEmpty {
             return session.mode == .ask
@@ -2088,6 +2142,10 @@ struct CreativeAssistantPanel: View {
 
     @MainActor
     private func sendCurrentMessage() {
+        guard canGenerate else {
+            session.status = inputHint
+            return
+        }
         if session.mode == .ask {
             sendMentorQuestion()
         } else {
@@ -2098,17 +2156,19 @@ struct CreativeAssistantPanel: View {
     @MainActor
     private func sendMentorQuestion() {
         let question = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !question.isEmpty, !session.selectedModel.isEmpty, !session.isGenerating else { return }
+        guard store.entitlement.allows(.generalMentor),
+              !question.isEmpty, !session.selectedModel.isEmpty, !session.isGenerating else { return }
 
-        let projectSnapshot = store.project
-        let focusFrame = session.scope == .clip
-            ? store.selectedClip?.timelineStartFrame ?? store.playheadFrame
-            : store.playheadFrame
-        let contextMode = session.scope.label
-        let selectedClipID = store.selectedClip?.id
-        let selectedAssetID = store.selectedAsset?.id
-        let selectedTitleID = store.selectedTitle?.id
-        let selectedCaptionID = store.selectedCaption?.id
+        let includesProjectContext = store.entitlement.allows(.projectAwareMentor)
+        let projectSnapshot = includesProjectContext ? store.project : nil
+        let focusFrame = includesProjectContext
+            ? (session.scope == .clip ? store.selectedClip?.timelineStartFrame ?? store.playheadFrame : store.playheadFrame)
+            : 0
+        let contextMode = includesProjectContext ? session.scope.label : "General"
+        let selectedClipID = includesProjectContext ? store.selectedClip?.id : nil
+        let selectedAssetID = includesProjectContext ? store.selectedAsset?.id : nil
+        let selectedTitleID = includesProjectContext ? store.selectedTitle?.id : nil
+        let selectedCaptionID = includesProjectContext ? store.selectedCaption?.id : nil
         let history = session.mentorMessages.suffix(8).map { message in
             LocalAIConversationMessage(
                 role: message.role == .user ? .user : .assistant,
@@ -2130,7 +2190,9 @@ struct CreativeAssistantPanel: View {
         session.mentorMessages.append(CreativeAssistantMessage(role: .user, text: question))
         session.draft = ""
         session.isGenerating = true
-        session.status = "Checking saved footage notes, then thinking locally…"
+        session.status = includesProjectContext
+            ? "Checking saved footage notes, then thinking locally…"
+            : "Preparing a general editing answer locally…"
         session.mentorTask = Task { @MainActor in
             defer {
                 if session.mentorGenerationID == requestID {
@@ -2140,17 +2202,22 @@ struct CreativeAssistantPanel: View {
                 }
             }
             do {
-                let visualProfiles = await ProjectMediaVisionAnalyzer.cachedVisualProfiles(for: projectSnapshot.mediaAssets)
-                let context = EditingMentorContextBuilder.summary(
-                    project: projectSnapshot,
-                    focusFrame: focusFrame,
-                    contextMode: contextMode,
-                    selectedClipID: selectedClipID,
-                    selectedAssetID: selectedAssetID,
-                    selectedTitleID: selectedTitleID,
-                    selectedCaptionID: selectedCaptionID,
-                    visualProfiles: visualProfiles
-                )
+                let context: String
+                if let projectSnapshot {
+                    let visualProfiles = await ProjectMediaVisionAnalyzer.cachedVisualProfiles(for: projectSnapshot.mediaAssets)
+                    context = EditingMentorContextBuilder.summary(
+                        project: projectSnapshot,
+                        focusFrame: focusFrame,
+                        contextMode: contextMode,
+                        selectedClipID: selectedClipID,
+                        selectedAssetID: selectedAssetID,
+                        selectedTitleID: selectedTitleID,
+                        selectedCaptionID: selectedCaptionID,
+                        visualProfiles: visualProfiles
+                    )
+                } else {
+                    context = "General editing guidance only. No project, clip, media, transcript, timeline, playhead, or saved visual analysis is available in this edition."
+                }
                 let capabilities = (try? await provider.modelCapabilities(for: model)) ?? LocalAIModelCapabilities()
                 let contextTokens = options.budget(hardware: .current, modelCapabilities: capabilities).contextTokens
                 try Task.checkCancellation()
@@ -2176,7 +2243,9 @@ struct CreativeAssistantPanel: View {
                     text: answer
                 ))
                 session.streamingAnswer = ""
-                session.status = "Advice only. Your timeline was not changed."
+                session.status = includesProjectContext
+                    ? "Advice only. Your timeline was not changed."
+                    : "General advice only. No project details were sent."
             } catch is CancellationError {
                 guard session.mentorGenerationID == requestID else { return }
                 let partial = session.streamingAnswer.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -2208,8 +2277,16 @@ struct CreativeAssistantPanel: View {
     @MainActor
     private func generatePlan() {
         let prompt = session.draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard store.entitlement.allows(.naturalLanguageTimelineEdits) else {
+            session.status = "Natural-language edits are available with Framewise Pro. Manual editing remains available."
+            return
+        }
         guard !prompt.isEmpty, !session.selectedModel.isEmpty else { return }
         if session.scope == .project {
+            guard store.entitlement.allows(.autonomousRoughCuts) else {
+                session.status = "Project-wide rough cuts are available with Framewise Pro."
+                return
+            }
             if store.project.captions.isEmpty {
                 checkSpeechLanguageBeforeProjectEdit(prompt)
                 return
@@ -2335,6 +2412,11 @@ struct CreativeAssistantPanel: View {
 
     @MainActor
     private func generateProjectPlan(_ prompt: String) {
+        guard store.entitlement.allows(.projectAwareMentor),
+              store.entitlement.allows(.autonomousRoughCuts) else {
+            session.status = "Project-wide editing is available with Framewise Pro. Your project remains available for manual editing."
+            return
+        }
         let sourceSnapshot = store.project
         guard !sourceSnapshot.mediaAssets.isEmpty else { return }
         session.messages.append(CreativeAssistantMessage(role: .user, text: prompt))

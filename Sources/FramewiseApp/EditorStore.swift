@@ -49,6 +49,7 @@ final class EditorStore {
     }
 
     private(set) var project = ProjectDocument()
+    private(set) var entitlement: FramewiseEntitlement
     private(set) var isInWorkspace = false
     private(set) var projectURL: URL?
     private(set) var hasUnsavedChanges = false
@@ -315,8 +316,12 @@ final class EditorStore {
     var canJumpToPreviousMarker: Bool { (project.markers ?? []).contains { $0.frame < playheadFrame } }
     var canJumpToNextMarker: Bool { (project.markers ?? []).contains { $0.frame > playheadFrame } }
 
-    init(speechTranscriptionService: any SpeechTranscriptionEngine = OnDeviceSpeechTranscriptionService()) {
+    init(
+        speechTranscriptionService: any SpeechTranscriptionEngine = OnDeviceSpeechTranscriptionService(),
+        entitlement: FramewiseEntitlement = .publicBeta
+    ) {
         self.speechTranscriptionService = speechTranscriptionService
+        self.entitlement = entitlement
         do {
             recoveryCandidate = try ProjectRecoveryRepository.load()
             isInWorkspace = recoveryCandidate != nil
@@ -2885,6 +2890,8 @@ final class EditorStore {
         visualProfiles: [ProjectMediaVisualProfile] = [],
         footageSegments: [ProjectEditorialFootageSegment] = []
     ) throws -> ProjectEditorialRequest {
+        try entitlement.require(.projectAwareMentor)
+        try entitlement.require(.autonomousRoughCuts)
         guard !project.mediaAssets.isEmpty else {
             throw ProjectEditorialPlanError.missingPrimaryAsset
         }
@@ -2902,6 +2909,8 @@ final class EditorStore {
         preparedSourceProject: ProjectDocument? = nil,
         expectedCurrentProjectToken: String? = nil
     ) throws {
+        try entitlement.require(.projectAwareMentor)
+        try entitlement.require(.autonomousRoughCuts)
         if let expectedCurrentProjectToken,
            try ProjectEditorialContextBuilder.snapshotToken(for: project) != expectedCurrentProjectToken {
             throw ProjectEditorialPlanError.staleProject
@@ -2928,6 +2937,7 @@ final class EditorStore {
     }
 
     func creativePlanRequest(for brief: String) -> CreativePlanRequest? {
+        guard entitlement.allows(.naturalLanguageTimelineEdits) else { return nil }
         guard let selected = selectedClip,
               let selectedTrack = project.tracks.first(where: { $0.id == selected.trackID }),
               let asset = project.mediaAssets.first(where: { $0.id == selected.assetID }) else { return nil }
@@ -2979,6 +2989,7 @@ final class EditorStore {
     }
 
     func applyCreativePlan(_ plan: CreativeEditPlan, from request: CreativePlanRequest) throws {
+        try entitlement.require(.naturalLanguageTimelineEdits)
         guard selectedClipID == request.selectedClip.clipID else {
             throw CreativePlanValidationError.clipNotAllowed(request.selectedClip.clipID)
         }
