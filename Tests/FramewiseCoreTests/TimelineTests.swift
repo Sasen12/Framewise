@@ -483,7 +483,9 @@ struct TimelineTests {
                 highlightRecovery: 0.3,
                 shadowLift: 0.25,
                 liftWheel: ColorWheelAdjustment(x: -0.12, y: 0.18, luminance: 0.04),
+                gammaWheel: ColorWheelAdjustment(x: 0.08, y: -0.06, luminance: 0.025),
                 gainWheel: ColorWheelAdjustment(x: 0.1, y: -0.08, luminance: 0.03),
+                offsetWheel: ColorWheelAdjustment(x: -0.04, y: 0.035, luminance: -0.01),
                 curves: ColorCurveSet(master: [ColorCurvePoint(x: 0, y: 0.04), ColorCurvePoint(x: 0.5, y: 0.55), ColorCurvePoint(x: 1, y: 1)])
             )
         )]
