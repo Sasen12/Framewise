@@ -17,6 +17,49 @@ public struct AudioMeterReading: Sendable, Equatable {
     )
 }
 
+/// A short peak hold for playback meters. It changes only the meter display,
+/// never the signal routed to preview or export.
+public struct AudioMeterPeakHold: Sendable, Equatable {
+    public private(set) var peakDBFS: Double?
+    public private(set) var lastPeakTime: TimeInterval?
+    public private(set) var lastClipTime: TimeInterval?
+
+    public let holdDuration: TimeInterval
+    public let fallRateDBPerSecond: Double
+
+    public init(holdDuration: TimeInterval = 1.25, fallRateDBPerSecond: Double = 18) {
+        self.holdDuration = max(0, holdDuration)
+        self.fallRateDBPerSecond = max(0, fallRateDBPerSecond)
+    }
+
+    public mutating func observe(_ levelDBFS: Double, at time: TimeInterval) {
+        guard levelDBFS.isFinite, time.isFinite else { return }
+        let displayedPeakBeforeSample = displayedPeak(at: time) ?? -.infinity
+        if peakDBFS == nil || levelDBFS >= displayedPeakBeforeSample {
+            peakDBFS = levelDBFS
+            lastPeakTime = time
+        }
+        if levelDBFS >= 0 {
+            lastClipTime = time
+        }
+    }
+
+    public func displayedPeak(at time: TimeInterval) -> Double? {
+        guard let peakDBFS, let lastPeakTime, time.isFinite else { return nil }
+        let elapsed = max(0, time - lastPeakTime)
+        let shown = elapsed <= holdDuration
+            ? peakDBFS
+            : peakDBFS - ((elapsed - holdDuration) * fallRateDBPerSecond)
+        return shown > -60 ? max(-60, shown) : nil
+    }
+
+    public func isClippingHeld(at time: TimeInterval) -> Bool {
+        guard let lastClipTime, time.isFinite else { return false }
+        let elapsed = time - lastClipTime
+        return elapsed >= 0 && elapsed <= holdDuration
+    }
+}
+
 /// Thread-safe readings from the preview mix. The audio callback only holds the lock
 /// long enough to copy four scalar levels; UI work and formatting stay on the main actor.
 public final class AudioMeterState: @unchecked Sendable {

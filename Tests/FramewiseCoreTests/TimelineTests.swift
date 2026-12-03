@@ -792,6 +792,39 @@ struct TimelineTests {
     }
 
     @Test
+    func audioMeterPeakHoldDisplaysAndDecaysRecentPeaks() {
+        var hold = AudioMeterPeakHold(holdDuration: 1, fallRateDBPerSecond: 12)
+        hold.observe(-6, at: 10)
+        hold.observe(-12, at: 10.5)
+
+        #expect(hold.displayedPeak(at: 10.9) == -6)
+        #expect(hold.displayedPeak(at: 11.5) == -12)
+        #expect(hold.displayedPeak(at: 16) == nil)
+    }
+
+    @Test
+    func audioMeterPeakHoldKeepsOverloadVisibleForTheHoldWindow() {
+        var hold = AudioMeterPeakHold(holdDuration: 1.25)
+        hold.observe(-0.2, at: 10)
+        #expect(!hold.isClippingHeld(at: 10))
+
+        hold.observe(0, at: 11)
+        #expect(hold.isClippingHeld(at: 12.25))
+        #expect(!hold.isClippingHeld(at: 12.251))
+    }
+
+    @Test
+    func audioMeterPeakHoldRefreshesWhenAReadingExceedsTheFallingMarker() {
+        var hold = AudioMeterPeakHold(holdDuration: 1, fallRateDBPerSecond: 12)
+        hold.observe(-6, at: 10)
+
+        #expect(hold.displayedPeak(at: 12) == -18)
+        hold.observe(-20, at: 12.5)
+        #expect(hold.displayedPeak(at: 13) == -20)
+        #expect(hold.displayedPeak(at: 14) == -26)
+    }
+
+    @Test
     func loudnessAnalyzerMeasuresGatedToneAndCalculatesTargetGain() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)

@@ -1848,24 +1848,39 @@ private struct ResolveAudioMasterStrip: View {
 private struct ResolveAudioVerticalMeter: View {
     let reading: AudioMeterReading
     let channel: Int
+    @State private var peakHold = AudioMeterPeakHold()
     private var level: Double { channel == 0 ? reading.leftPeakDBFS : reading.rightPeakDBFS }
     var body: some View {
-        GeometryReader { geometry in
-            let fraction = min(1, max(0, (level + 60) / 60))
-            ZStack(alignment: .bottom) {
-                RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.55))
-                VStack(spacing: 0) {
-                    Rectangle().fill(.red.opacity(0.7)).frame(height: geometry.size.height * 0.08)
-                    Rectangle().fill(.orange.opacity(0.65)).frame(height: geometry.size.height * 0.12)
-                    Rectangle().fill(.yellow.opacity(0.55)).frame(height: geometry.size.height * 0.16)
-                    Rectangle().fill(.green.opacity(0.45))
+        TimelineView(.periodic(from: .now, by: 0.1)) { timeline in
+            GeometryReader { geometry in
+                let fraction = min(1, max(0, (level + 60) / 60))
+                let now = timeline.date.timeIntervalSinceReferenceDate
+                ZStack(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 2).fill(Color.black.opacity(0.55))
+                    VStack(spacing: 0) {
+                        Rectangle().fill(.red.opacity(0.7)).frame(height: geometry.size.height * 0.08)
+                        Rectangle().fill(.orange.opacity(0.65)).frame(height: geometry.size.height * 0.12)
+                        Rectangle().fill(.yellow.opacity(0.55)).frame(height: geometry.size.height * 0.16)
+                        Rectangle().fill(.green.opacity(0.45))
+                    }
+                    .frame(height: geometry.size.height * fraction)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    if let heldPeak = peakHold.displayedPeak(at: now) {
+                        let markerY = geometry.size.height * (1 - min(1, max(0, (heldPeak + 60) / 60)))
+                        Rectangle()
+                            .fill(peakHold.isClippingHeld(at: now) ? Color.red : Color.white)
+                            .frame(width: geometry.size.width, height: 2)
+                            .position(x: geometry.size.width / 2, y: markerY)
+                    }
+                    RoundedRectangle(cornerRadius: 2).stroke(.white.opacity(0.12), lineWidth: 0.5)
                 }
-                .frame(height: geometry.size.height * fraction)
-                .frame(maxHeight: .infinity, alignment: .bottom)
-                RoundedRectangle(cornerRadius: 2).stroke(.white.opacity(0.12), lineWidth: 0.5)
             }
         }
         .frame(width: 9, height: 174)
+        .onAppear { peakHold.observe(level, at: Date().timeIntervalSinceReferenceDate) }
+        .onChange(of: level) { _, newLevel in
+            peakHold.observe(newLevel, at: Date().timeIntervalSinceReferenceDate)
+        }
         .accessibilityLabel(channel == 0 ? "Left channel peak" : "Right channel peak")
         .accessibilityValue(String(format: "%.1f dBFS", level))
         .help(String(format: "%.1f dBFS", level))
