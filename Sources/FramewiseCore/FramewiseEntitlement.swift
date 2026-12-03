@@ -50,6 +50,7 @@ public enum FramewiseFeature: String, CaseIterable, Codable, Equatable, Sendable
     case localTranscription
     case localAISetup
     case generalMentor
+    case timelineScrollModes
 
     case projectAwareMentor
     case interactiveMentorDemonstrations
@@ -65,7 +66,8 @@ public enum FramewiseFeature: String, CaseIterable, Codable, Equatable, Sendable
     public var isProFeature: Bool {
         switch self {
         case .manualEditing, .standardEffects, .basicTitlesAndCaptions,
-             .basicColorAndAudio, .localTranscription, .localAISetup, .generalMentor:
+             .basicColorAndAudio, .localTranscription, .localAISetup, .generalMentor,
+             .timelineScrollModes:
             false
         case .projectAwareMentor, .interactiveMentorDemonstrations,
              .naturalLanguageTimelineEdits, .advancedColorGrading,

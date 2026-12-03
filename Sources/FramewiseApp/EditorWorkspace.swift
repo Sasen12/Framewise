@@ -1388,7 +1388,9 @@ struct EditorWorkspace: View {
                     if sourceMode { store.setSourcePlayhead(seconds: seconds) }
                     else { store.setPlayhead(seconds: seconds) }
                 }
-            ), in: 0...(sourceMode ? sourceDuration : max(Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond, 1)))
+            ), in: 0...(sourceMode ? sourceDuration : max(Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond, 1)), onEditingChanged: { isEditing in
+                if !sourceMode { store.isProgramPlayheadScrubbing = isEditing }
+            })
                 .frame(maxWidth: 220)
                 .disabled(sourceMode && store.selectedAsset == nil)
                 .accessibilityLabel(sourceMode ? "Scrub the source clip" : "Scrub the project playhead")
@@ -2311,6 +2313,35 @@ private struct NativePlayerView: NSViewRepresentable {
     }
 }
 
+private extension TimelineScrollMode {
+    var toolbarTitle: String {
+        switch self {
+        case .noScroll: "No Scroll"
+        case .pageScroll: "Page"
+        case .smoothScroll: "Smooth"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .noScroll: "pause"
+        case .pageScroll: "arrow.right.to.line"
+        case .smoothScroll: "arrow.left.and.right"
+        }
+    }
+}
+
+@MainActor
+private final class TimelineAutoScrollThrottle {
+    private var lastSmoothFollowTime = 0.0
+
+    func shouldSmoothFollow(at time: Double) -> Bool {
+        guard time - lastSmoothFollowTime >= 0.10 else { return false }
+        lastSmoothFollowTime = time
+        return true
+    }
+}
+
 private enum TimelineEditTool: String {
     case select
     case trim
@@ -2348,6 +2379,7 @@ private struct TimelineToolbar: View {
     @Bindable var store: EditorStore
     @Binding var pixelsPerSecond: Double
     @Binding var snappingEnabled: Bool
+    @Binding var scrollModeRawValue: String
     @Binding var editingTool: TimelineEditTool
     let onFitTimeline: () -> Void
     let isExpanded: Bool
@@ -2360,6 +2392,10 @@ private struct TimelineToolbar: View {
         guard let selectedClip else { return false }
         return store.playheadFrame > selectedClip.timelineStartFrame
             && store.playheadFrame < selectedClip.timelineEndFrame
+    }
+
+    private var scrollMode: TimelineScrollMode {
+        TimelineScrollMode(rawValue: scrollModeRawValue) ?? .pageScroll
     }
 
     var body: some View {
@@ -2493,6 +2529,24 @@ private struct TimelineToolbar: View {
 
     private var navigationControls: some View {
         HStack(spacing: 8) {
+            Menu {
+                ForEach(TimelineScrollMode.allCases) { mode in
+                    Button {
+                        scrollModeRawValue = mode.rawValue
+                    } label: {
+                        if scrollMode == mode {
+                            Label(mode.title, systemImage: "checkmark")
+                        } else {
+                            Text(mode.title)
+                        }
+                    }
+                }
+            } label: {
+                Label(scrollMode.toolbarTitle, systemImage: scrollMode.symbol)
+            }
+            .accessibilityLabel("Timeline scrolling mode")
+            .accessibilityValue(scrollMode.title)
+            .help("Choose No Scroll, Page Scroll or Smooth Scroll. Playback follow does not affect manual scrubbing.")
             Button(action: onFitTimeline) { Label("Fit", systemImage: "arrow.left.and.right") }
                 .keyboardShortcut("z", modifiers: .shift)
                 .help("Fit the entire sequence in the timeline · ⇧Z")
@@ -2522,10 +2576,13 @@ struct TimelinePanel: View {
     var onToggleExpanded: (() -> Void)? = nil
     @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
     @AppStorage("Framewise.Timeline.snappingEnabled") private var snappingEnabled = true
+    @AppStorage("Framewise.Timeline.scrollMode") private var scrollModeRawValue = TimelineScrollMode.pageScroll.rawValue
     @State private var trackFrames: [UUID: CGRect] = [:]
     @State private var timelineViewportWidth = 0.0
+    @State private var timelineScrollOffset = 0.0
     @State private var fitRequestID = 0
     @State private var editingTool = TimelineEditTool.select
+    @State private var autoScrollThrottle = TimelineAutoScrollThrottle()
     @FocusState private var timelineHasKeyboardFocus: Bool
 
     private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
@@ -2553,6 +2610,7 @@ struct TimelinePanel: View {
                 store: store,
                 pixelsPerSecond: $pixelsPerSecond,
                 snappingEnabled: $snappingEnabled,
+                scrollModeRawValue: $scrollModeRawValue,
                 editingTool: $editingTool,
                 onFitTimeline: fitTimeline,
                 isExpanded: isExpanded,
@@ -2577,6 +2635,9 @@ struct TimelinePanel: View {
                         ? audioTrackHeight
                         : min(76, max(trackHeight, (geometry.size.height - 78) / trackCount))
                 let visibleTrackHeight = fittedTrackHeight
+                let activeScrollMode = TimelineScrollMode(rawValue: scrollModeRawValue) ?? .pageScroll
+                let horizontalViewportWidth = max(180, geometry.size.width - trackRailWidth)
+                let playheadContentX = max(0, Double(store.playheadFrame) / framesPerSecond * pixelsPerSecond)
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(spacing: 0) {
@@ -2616,6 +2677,33 @@ struct TimelinePanel: View {
                                     )
                                     .frame(width: timelineWidth, height: isExpanded ? 36 : 25)
                                     .id("timeline-start")
+
+                                    // Measure a fixed content origin so manually
+                                    // scrolling does not depend on the moving
+                                    // playhead marker's layout update timing.
+                                    Color.clear
+                                        .frame(width: 1, height: 1)
+                                        .background {
+                                            GeometryReader { originGeometry in
+                                                Color.clear.preference(
+                                                    key: TimelineScrollOriginPreferenceKey.self,
+                                                    value: originGeometry.frame(in: .named("FramewiseTimelineScrollViewport")).minX
+                                                )
+                                            }
+                                        }
+                                        .allowsHitTesting(false)
+
+                                    // This is a real one-point row in the scroll
+                                    // content, not an offset overlay. Its target
+                                    // follows the playhead for page/smooth moves.
+                                    HStack(spacing: 0) {
+                                        Color.clear.frame(width: playheadContentX)
+                                        Color.clear
+                                            .frame(width: 1, height: 1)
+                                            .id("timeline-playhead-follow")
+                                    }
+                                    .frame(width: timelineWidth, height: 1, alignment: .leading)
+                                    .allowsHitTesting(false)
 
                                     ForEach(orderedTracks) { track in
                                         TimelineTrackRow(
@@ -2694,10 +2782,46 @@ struct TimelinePanel: View {
                                 }
                                 .padding(.trailing, 12)
                             }
-                            .frame(width: max(180, geometry.size.width - trackRailWidth), alignment: .leading)
+                            .coordinateSpace(name: "FramewiseTimelineScrollViewport")
+                            .frame(width: horizontalViewportWidth, alignment: .leading)
                             .scrollIndicators(.hidden)
                             .onChange(of: fitRequestID) { _, _ in
                                 scrollProxy.scrollTo("timeline-start", anchor: .leading)
+                            }
+                            .onPreferenceChange(TimelineScrollOriginPreferenceKey.self) { originX in
+                                guard originX.isFinite else { return }
+                                timelineScrollOffset = max(0, -Double(originX))
+                            }
+                            .onChange(of: store.playheadFrame) { previousFrame, frame in
+                                guard TimelinePlaybackFollowPolicy.isContinuousPlayback(
+                                    frame: frame,
+                                    previousFrame: previousFrame,
+                                    framesPerSecond: framesPerSecond,
+                                    isPlaying: store.programPlayer.timeControlStatus == .playing,
+                                    isScrubbing: store.isProgramPlayheadScrubbing
+                                ) else { return }
+
+                                let contentX = Double(frame) / framesPerSecond * pixelsPerSecond
+                                let playheadX = contentX - timelineScrollOffset
+                                let action = activeScrollMode.followAction(
+                                    playheadX: playheadX,
+                                    viewportWidth: Double(horizontalViewportWidth),
+                                    isPlaybackAdvance: true
+                                )
+                                switch action {
+                                case .none:
+                                    break
+                                case .page:
+                                    scrollProxy.scrollTo("timeline-playhead-follow", anchor: .leading)
+                                case .smooth:
+                                    guard autoScrollThrottle.shouldSmoothFollow(at: ProcessInfo.processInfo.systemUptime) else { return }
+                                    withAnimation(.linear(duration: 0.10)) {
+                                        scrollProxy.scrollTo(
+                                            "timeline-playhead-follow",
+                                            anchor: UnitPoint(x: 0.34, y: 0)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
@@ -2792,6 +2916,14 @@ private struct TimelineTrackFramePreferenceKey: PreferenceKey {
 
     static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct TimelineScrollOriginPreferenceKey: PreferenceKey {
+    static let defaultValue = CGFloat.infinity
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }
 
@@ -2893,9 +3025,16 @@ private struct TimelineRuler: View {
             Rectangle()
                 .fill(.clear)
                 .contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                    store.setPlayhead(seconds: max(0, value.location.x / pixelsPerSecond))
-                })
+                .gesture(
+                    DragGesture(minimumDistance: 0)
+                        .onChanged { value in
+                            store.isProgramPlayheadScrubbing = true
+                            store.setPlayhead(seconds: max(0, value.location.x / pixelsPerSecond))
+                        }
+                        .onEnded { _ in
+                            store.isProgramPlayheadScrubbing = false
+                        }
+                )
 
             ForEach(Array(majorTickTimes.enumerated()), id: \.offset) { _, seconds in
                 Text(formatTime(seconds))

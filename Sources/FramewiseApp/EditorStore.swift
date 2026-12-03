@@ -105,6 +105,7 @@ final class EditorStore {
     }
     var selectedSpeechLanguageIdentifier = "en-au"
     var playheadFrame: Int64 = 0
+    var isProgramPlayheadScrubbing = false
     private(set) var sourcePlayheadSeconds = 0.0
     var status = "Ready"
     private(set) var exportProgress: Double?

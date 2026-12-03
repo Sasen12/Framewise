@@ -2,6 +2,15 @@
 
 Status: ACTIVE
 
+## Current playback-follow checkpoint — 3 December 2026
+- Goal: add professional timeline playback-follow modes without changing the editing engine or interfering with manual navigation.
+- Added timeline modes **No Scroll**, **Page Scroll** and **Smooth Scroll**. Page Scroll is the default, persisted with `@AppStorage`, and included in the Free feature set. The toolbar menu exposes the active choice and explains that it only follows playback.
+- Follow is driven by continuous forward playback changes only. Program scrubbing and large/backward seeks are filtered out. Page Scroll follows at the visible edge; Smooth Scroll follows the playhead with a 10 Hz UI update cap. A fixed timeline-content origin is measured against the scroll viewport so offset calculation is not tied to the moving playhead marker.
+- Focused verification passed: `TimelineScrollBehaviorTests` and `EntitlementTests` using an isolated arm64 Debug build. `git diff --check` passed. The compiled app was exercised on the disposable populated `WorkrooLayoutReview` project using 3840×2160 C0046 footage: Page Scroll advanced at the edge, Smooth Scroll kept the playhead in view, and No Scroll left the viewport stationary during playback. Timeline zoom and scrubbing were also used. The user clarified playback pauses were caused by manually stopping playback; those pauses were not application failures.
+- No user project was saved or modified and no media/export was created. Manual horizontal scrolling was not independently confirmed in this pass; exact dropped-frame telemetry was not collected, so 4K smoothness is visually checked rather than performance-benchmarked. Smooth Scroll is intentionally capped at 10 follow updates/sec, not frame-perfect.
+- Current files: `Sources/FramewiseCore/TimelineScrollBehavior.swift`, `Sources/FramewiseApp/EditorWorkspace.swift`, `Sources/FramewiseApp/EditorStore.swift`, `Sources/FramewiseCore/FramewiseEntitlement.swift`, `Tests/FramewiseCoreTests/TimelineScrollBehaviorTests.swift`, `Tests/FramewiseCoreTests/EntitlementTests.swift`, and `Framewise.xcodeproj/project.pbxproj`.
+- Next: validate manual horizontal scrolling explicitly and consider a playback/drop-frame measurement on a representative 4K timeline. Do not treat the user's manual pause/stop as a playback defect.
+
 ## Current product checkpoint — manual-first editor and Free/Pro access foundation — 3 December 2026
 - Goal: keep Framewise a complete local-first manual editor, with a grounded AI Mentor and optional experimental autonomous edits. Do not present autonomous editing as commercially proven.
 - Added `Sources/FramewiseCore/FramewiseEntitlement.swift`: a shared Free/Pro feature matrix with public Beta, internal, perpetual Pro, expiring subscription and expiring trial states. Expired trial/subscription states retain Free capabilities. This is policy only; there is no payment verification, paywall, checkout, final licensing, or live entitlement refresh.

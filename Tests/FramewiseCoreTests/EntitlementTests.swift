@@ -15,6 +15,7 @@ struct EntitlementTests {
         #expect(entitlement.allows(.localTranscription))
         #expect(entitlement.allows(.localAISetup))
         #expect(entitlement.allows(.generalMentor))
+        #expect(entitlement.allows(.timelineScrollModes))
         #expect(!entitlement.allows(.projectAwareMentor))
         #expect(!entitlement.allows(.naturalLanguageTimelineEdits))
         #expect(!entitlement.allows(.autonomousRoughCuts))
