@@ -24,6 +24,7 @@ Framewise is an early native macOS video editor built with SwiftUI, CoreMedia, a
 - Integer frame positions with rational source media times, splitting, trimming, deletion, undo, and redo.
 - SRT import/export and frame-positioned caption blocks.
 - Optional Apple SpeechAnalyzer transcription for the selected timeline clip, with explicit language assets, cancellable two-minute audio chunks, overlapping-boundary de-duplication, editable timed caption drafts, one-step Apply, and draft SRT export.
+- Optional local AI Mentor with advice-only Ask mode. A bounded verified-help catalog grounds common Framewise shortcut, timeline, transition, color, audio and transcription answers in shipped behavior and states known limitations; project-aware answers use a bounded path-free snapshot when available.
 - Reviewable cuts for specified filler words when on-device transcription supplies an individual word time range; grouped spans are skipped, edits ripple all tracks and update matching subtitle text.
 - Transcript search, cue selection and seeking, text correction, and one-step ripple cutting across linked tracks with caption remapping.
 - FCPXML 1.10 timeline export with source file references, frame-accurate trims, separate video/audio lanes, supported transforms/fades/gain, and a collision-safe companion SRT.
@@ -36,7 +37,7 @@ This is an early working editor, not a finished professional product. The Workro
 
 ## Verification
 
-On 4 December 2026, the full arm64 macOS regression suite passed **200 tests** with zero failures. The previously reported opening-review test failure was a stale fixture: its incomplete transcript cue caused the production sentence-aware grouper to merge the following cue into the same passage, but the mock still requested the now-missing `B003` ID. The fixture now separates the next complete thought by a realistic pause. No production code was changed for this correction. Result bundle: `build/DerivedDataAlphaBaseline/Logs/Test/Test-Framewise-2026.12.04_00-45-13-+1100.xcresult`.
+On 4 December 2026, the full arm64 macOS regression suite passed **201 tests** with zero failures after the mentor-grounding changes. Result bundle: `build/DerivedDataAlphaMentor/Logs/Test/Test-Framewise-2026.12.04_00-59-02-+1100.xcresult`. The previously reported opening-review failure was a stale fixture: its incomplete transcript cue caused the production sentence-aware grouper to merge the following cue into the same passage, but the mock still requested the now-missing `B003` ID. The fixture now separates the next complete thought by a realistic pause. No production behavior was weakened or changed for this correction.
 
 On 1 December 2026, the full arm64 macOS regression suite passed **155 tests across six suites** with zero failures after the natural-language duration and hardware-aware model-selection changes. Result bundle: `build/DerivedDataNaturalLanguageOnboarding/Logs/Test/Test-Framewise-2026.12.01_12-37-04-+1100.xcresult`. The first-run window and speech-download consent flow compiled but were not opened or exercised interactively; setup made no downloads.
 

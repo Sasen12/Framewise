@@ -1,6 +1,6 @@
 # Framewise transcript evidence review
 
-**Status: partially verified.** The user supplied transcript corrections for selected passages in the incident, trust-transition, and conclusion excerpts. The overlapping versions still disagree around passage B041. Uncorrected passage text remains automatic and unverified. No recognizer accuracy score is claimed.
+**Status: partially verified.** The user supplied transcript corrections for selected passages in the incident, trust-transition, and conclusion excerpts. The overlapping versions still disagree around passage B041. Uncorrected passage text remains automatic and unverified. One limited WER comparison is reported below for the non-overlapping conclusion excerpt; it does not establish a general recognizer accuracy ranking.
 
 ## Controlled local comparison
 
@@ -19,7 +19,26 @@ Times are measured local inference wall times for these specific runs, not accur
 
 The opening incident has substantial wording differences. For example, Apple reports “brake test” and later “breakfast had to be replaced”; whisper.cpp says “brake pads to be replaced” and “brake pads need to be replaced.” They also differ around “I ran/rang her.” The trust-transition excerpt is garbled in both outputs. The ending differs on a central clause and on names: Apple renders “infinitely” and “Charid,” while whisper.cpp renders “Infiniti” and “Charik.” These examples identify review targets; they do **not** establish the speaker’s words.
 
-The existing unverified SRT and cached Qwen2 output were not treated as references. They are additional machine hypotheses, not ground truth. No WER, accuracy percentage, or recognizer ranking is claimed.
+The existing unverified SRT and cached Qwen2 output were not treated as references. They are additional machine hypotheses, not ground truth. No overall accuracy percentage or general recognizer ranking is claimed.
+
+## Human-corrected excerpt comparison — 4 December 2026
+
+The user supplied `framewise-transcript-corrections.json`. I scored only the non-overlapping conclusion excerpt, source time 480–526 seconds, against its supplied 152-word transcript. The comparison lowercases words, removes apostrophes and punctuation, and otherwise uses exact word tokens with standard Levenshtein substitutions, deletions, and insertions.
+
+| Recognizer | Word errors | WER | Hypothesis words | Measured inference time |
+| --- | ---: | ---: | ---: | ---: |
+| Apple Speech en-AU | 43 / 152 | 28.3% | 159 | 0.78 s |
+| whisper.cpp small.en | 24 / 152 | 15.8% | 154 | 2.32 s |
+
+This is one 46-second excerpt on one machine, not a general accuracy result. The score counts names and spelling exactly; the reference itself contains informal spelling. It is evidence that Whisper is worth evaluating further, not enough evidence to replace Apple Speech as the default. For this excerpt, Whisper took about three times as long. Apple Speech's time is the app-side run and does not include separate macOS speech-service work.
+
+I excluded the incident and transition excerpts from WER. They overlap at 333–340 seconds and the two supplied corrections disagree in that region around passage B041. The correction file has no word-level timing, so there is no defensible way to isolate the disputed seven seconds from either full transcript. **Timestamp accuracy is therefore unmeasured**; the exact excerpt boundaries are known, but no human word-alignment reference was supplied.
+
+The existing exact 60-second whisper.cpp run sampled 955 MB peak process RSS. That is not the same excerpt or a total-system measurement. Apple Speech inference runs partly outside Framewise, so its app-process RSS cannot be compared to the Whisper CLI's RSS; comparable total memory data is unavailable. The 465 MB small.en model is already installed at `/Users/sasen/Models/ggml-small.en.bin`; no model was downloaded. No production cache, timeline, source media, or project was changed by this comparison.
+
+The offline review page in `/Users/sasen/Downloads/Framewise Transcript Review/index.html` now exports schema `framewise-human-transcript-review-v2`, including each excerpt's source start/end seconds and local audio filename. The user's existing v1 corrections file was preserved as received; its IDs map to the same ranges in the adjacent `recognizer-comparison.json` manifest. The export is still a review artifact, not an automatic timed-caption importer.
+
+**Decision:** retain Apple Speech as the shipped path for now because it is already integrated, faster in these measurements, and returns timing information; keep Whisper small.en as a candidate backend because it had lower WER on the one scoreable human-corrected excerpt. A production Whisper option needs a distributable local runtime/model and a verified route to timed captions. Do not infer or silently assign word times from this paragraph-level correction. First gather more non-overlapping human-verified excerpts or obtain word-level alignment review.
 
 ## Human verification packet
 

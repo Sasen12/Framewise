@@ -195,7 +195,7 @@ struct CreativePlanningTests {
         let recorder = MentorStreamChunkRecorder()
 
         let answer = try await provider.answerEditingMentorQuestion(
-            "How is the opening?",
+            "How do I split a clip?",
             projectContext: "A path-free project snapshot.",
             model: "mock-small",
             contextTokens: 4_096,
@@ -203,8 +203,30 @@ struct CreativePlanningTests {
             onPartialResponse: { chunk in await recorder.append(chunk) }
         )
 
-        #expect(answer == "Keep the complete thought.")
-        #expect(await recorder.chunks == ["Keep the ", "complete thought."])
+        #expect(answer == "Use Command+B at the playhead.")
+        #expect(await recorder.chunks == ["Use Command+B ", "at the playhead."])
+    }
+
+    @Test
+    func mentorHelpRetrievesRelevantVerifiedControlsAndKnownLimits() {
+        let splitHelp = EditingMentorKnowledge.verifiedHelp(for: "How do I split a clip?") ?? ""
+        #expect(splitHelp.contains("Command+B splits the selected clip at the playhead"))
+        #expect(!splitHelp.contains("Color workspace"))
+
+        let audioHelp = EditingMentorKnowledge.verifiedHelp(for: "Can I trust the master audio meter?") ?? ""
+        #expect(audioHelp.contains("not a summed master-bus or true-peak reading"))
+        #expect(EditingMentorKnowledge.verifiedHelp(for: "How do I make dialogue louder?")?.contains("raise the selected clip's gain or its track fader") == true)
+
+        let rippleHelp = EditingMentorKnowledge.verifiedHelp(for: "What is ripple trimming?") ?? ""
+        #expect(rippleHelp.contains("does not currently provide a general-purpose ripple-trim tool"))
+
+        let dissolveHelp = EditingMentorKnowledge.verifiedHelp(for: "When should I use a cross dissolve?") ?? ""
+        #expect(dissolveHelp.contains("can feel distracting during continuous dialogue"))
+
+        let colorHelp = EditingMentorKnowledge.verifiedHelp(for: "What is the difference between exposure and gain?") ?? ""
+        #expect(colorHelp.contains("Exposure is a global EV adjustment, while the Gain wheel targets brighter tones"))
+
+        #expect(EditingMentorKnowledge.verifiedHelp(for: "Why do films use a three-act structure?") == nil)
     }
 
     @Test
@@ -424,13 +446,15 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
                   let messages = body["messages"] as? [[String: Any]], messages.count == 2,
                   let systemMessage = messages[0]["content"] as? String,
                   systemMessage.contains("Use standard post-production vocabulary"),
+                  systemMessage.contains("Verified Framewise help"),
+                  systemMessage.contains("Command+B splits the selected clip at the playhead"),
                   let userMessage = messages[1]["content"] as? String,
                   userMessage.contains("A path-free project snapshot.") else {
                 throw MockOllamaError.invalidRequest("malformed local mentor request")
             }
             return Data([
-                #"{"message":{"role":"assistant","content":"Keep the "},"done":false}"#,
-                #"{"message":{"role":"assistant","content":"complete thought."},"done":false}"#,
+                #"{"message":{"role":"assistant","content":"Use Command+B "},"done":false}"#,
+                #"{"message":{"role":"assistant","content":"at the playhead."},"done":false}"#,
                 #"{"message":{"role":"assistant","content":""},"done":true}"#
             ].joined(separator: "\n").utf8)
         }

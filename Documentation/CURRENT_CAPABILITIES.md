@@ -1,7 +1,7 @@
 # Framewise current capabilities and gaps
 
 **Reviewed:** 4 December 2026  
-**Checkout:** `codex/agentic-editing-experiment` at `a619e02` (`Add timeline playback scroll modes`)  
+**Checkout:** `codex/agentic-editing-experiment` at `6f27158` plus the alpha-readiness work recorded in the current handoff.
 **Basis:** source, README, architecture notes, development handoff and benchmark records. This is a source-and-record audit; I did not launch the app or run the full regression suite specifically for this report.
 
 ## Executive summary
@@ -48,7 +48,14 @@ The key gap is creative reliability. Framewise can produce a valid export from a
 - Once configured, model inference is local. Source media, raw frames and audio are processed on-device; the model receives bounded text and derived visual evidence.
 - Choose Fast, Balanced or Maximum Quality planning budgets. The app includes hardware-aware recommendations, but higher-memory configurations have not been benchmarked here.
 - Use Apple SpeechAnalyzer to create timed, editable transcript/caption drafts; import/export SRT; search cues; correct caption text; seek to a cue; and ripple-delete supported filler words when word-level timing is available.
-- The production project-edit route supports a bounded tool-agent path for compatible models and a structured-planner fallback. It can gather transcript/footage evidence, generate a reviewable plan, consider supporting footage and apply a validated plan as an undoable project edit. The README's statement that agentic editing is benchmark-only is stale relative to the current production dispatcher and should be corrected.
+- Use the local Mentor's advice-only Ask mode for general editing guidance. Its bounded verified-help catalog supplies relevant shipped shortcuts, controls and caveats for common questions (including split, ripple cut, cross dissolve, basic color and audio). It explicitly distinguishes Framewise's undoable ripple-cut operation from a general-purpose ripple-trim tool and documents that the audio peak display is not a summed true-peak meter. This is factual grounding for app-specific answers, not proof that every model answer is correct.
+- The project-aware Mentor receives a bounded, path-free text snapshot when the user's entitlement permits it: project/sequence summary, focus time and context mode, selected clip/media/title/caption, nearby timeline clips, captions and titles, stored color/audio/fade settings, track mute/hidden state, imported media names and cached sparse Apple Vision labels. It does not receive sampled frame pixels, live scope measurements or live audio-meter readings; it must not claim visual or audible inspection from this snapshot alone.
+- The production project-edit route supports a bounded tool-agent path for compatible models and a structured-planner fallback. It can gather transcript/footage evidence, generate a reviewable plan, consider supporting footage and apply a validated plan as an undoable project edit. The README now describes the shared production/benchmark dispatcher accurately; both routes remain editorially experimental.
+
+### Transcript evidence
+
+- A human-corrected comparison was possible only for the user's non-overlapping conclusion excerpt (480–526 seconds, 152 words): Apple Speech en-AU scored 43 word edits (28.3%) in 0.78 seconds; the already-installed whisper.cpp small.en scored 24 (15.8%) in 2.32 seconds. This single excerpt supports further Whisper evaluation, not a general accuracy claim. The overlapping incident/transition excerpts disagree near B041 and were excluded. Human word timestamps are unavailable, so timestamp accuracy was not measured.
+- Apple Speech remains the production path because it is integrated, was faster on these runs and returns timing. Whisper is not integrated; no model was downloaded. The offline review page exports source-range metadata in v2, but it is not an in-app transcript correction importer and does not update the caption or mentor pipeline. The original correction JSON was preserved.
 
 ### Export and interchange
 
@@ -87,18 +94,19 @@ Today, Framewise has pieces of that pipeline, but it cannot promise that complet
 
 ## Verification snapshot
 
-- Full arm64 Debug regression suite passed **200 tests** on 4 December 2026. Result bundle: `build/DerivedDataAlphaBaseline/Logs/Test/Test-Framewise-2026.12.04_00-45-13-+1100.xcresult`.
+- Full arm64 Debug regression suite passed **201 tests** on 4 December 2026 after the mentor and transcript-evidence changes. Result bundle: `build/DerivedDataAlphaMentor/Logs/Test/Test-Framewise-2026.12.04_00-59-02-+1100.xcresult`. The focused `CreativePlanningTests` suite passed 13 tests. The test-fixture correction and reason are recorded in `guide.md`.
 - The sole previously reported test failure was a stale fixture, not a production planner or runtime failure. Replacing caption B002 with an unfinished phrase caused the sentence-aware context builder to join the following caption into that same passage; the scripted tool response still selected B003, which no longer existed. The fixture now puts a realistic pause before the next complete cue, preserving the incomplete-opening review case while keeping the subsequent passage independently selectable. Production code was not changed.
 - Production and benchmark project editing share `generateProjectPlanForEditing`: model tool capability selects the bounded agent workflow; models without tool support use the structured planner fallback. The README now describes this accurately. Both production routes remain experimentally unreliable for editorial quality.
-- Latest code checkpoint before this test-fixture correction: `69bb134`, pushed to `origin/codex/agentic-editing-experiment`; checkpoint the verified test and documentation correction before further work.
+- Latest verified implementation milestone is recorded at the top of `guide.md`; the current suite and handoff files include the grounded Mentor and transcript-evidence updates.
 - Latest timeline-scroll focused tests: `TimelineScrollBehaviorTests` and `EntitlementTests` passed, and live Page/Smooth/No Scroll checks were performed on a disposable 4K Workroo timeline.
 - The best measured story-control result in the benchmark archive was still not accepted as commercially ready; see [WORKROO_BENCHMARK.md](WORKROO_BENCHMARK.md). System and product boundaries are described in [ARCHITECTURE.md](ARCHITECTURE.md), while the current development sequence is in [guide.md](../guide.md).
 
 ## Recommended next work
 
 1. Finish hands-on manual editing verification on disposable project copies: horizontal timeline scrolling, import/relink, save/reopen/recovery, audio/video sync, undo, captions/titles and export.
-2. Complete a bounded Apple Speech versus Whisper comparison against the supplied human-verified excerpts; keep disputed and unverified wording explicitly unresolved.
-3. Build the transcript review loop into the app only after the verified comparison shows a useful path; confirm corrected transcripts reach both captions and the project-aware mentor.
-4. Test the same AI mentor tasks with richer visual evidence and more than one genre before claiming generality.
-5. Measure 4K playback-follow responsiveness and drops on a real timeline; Smooth Scroll is currently capped at 10 UI updates/sec, and no dropped-frame benchmark has been recorded.
-6. Keep the editor useful without AI; only expand automation or paid-plan claims after quality, hardware and licensing gates are met.
+2. Build a source-range-validated in-app human transcript correction loop; confirm reviewed words and timestamps reach both captions and the project-aware mentor without silently changing original speech.
+3. Gather more non-overlapping human-verified transcript passages and word-level timing before deciding whether Whisper should replace or supplement Apple Speech.
+4. Test common Mentor answers using existing local models; check exact app facts and caveats, then expand its reference catalog based on verified functionality rather than model guesses.
+5. Improve Pro context only with measurements the app actually captures; add interactive teaching when it can navigate and highlight a real control and remain advice-only until approval.
+6. Measure 4K playback-follow responsiveness and dropped frames on a real timeline; Smooth Scroll is capped at 10 UI updates/sec and no dropped-frame benchmark has been recorded.
+7. Keep the editor useful without AI; only expand automation or paid-plan claims after quality, hardware and licensing gates are met.
