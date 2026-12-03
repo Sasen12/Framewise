@@ -132,6 +132,10 @@ final class EditorStore {
     @ObservationIgnored private var audioGainUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var audioGainClipIDs: [UUID] = []
     @ObservationIgnored private var audioGainWasDirty = false
+    @ObservationIgnored private var audioFadePreviewTask: Task<Void, Never>?
+    @ObservationIgnored private var audioFadeUndoSnapshot: ProjectDocument?
+    @ObservationIgnored private var audioFadeClipIDs: [UUID] = []
+    @ObservationIgnored private var audioFadeWasDirty = false
     @ObservationIgnored private var audioTrackGainPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var audioTrackGainUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var audioTrackGainTrackID: UUID?
@@ -1696,6 +1700,84 @@ final class EditorStore {
         status = "Removed loudness normalization"
     }
 
+    func beginSelectedAudioFadeEditing() {
+        guard let clip = selectedClip else { return }
+        let clipIDs = audioLinkedClipIDs(for: clip)
+        guard !clipIDs.isEmpty, audioFadeUndoSnapshot == nil else { return }
+        audioFadeUndoSnapshot = project
+        audioFadeClipIDs = clipIDs
+        audioFadeWasDirty = hasUnsavedChanges
+    }
+
+    func setSelectedAudioFadeFrames(_ requestedFrames: Int64, edge: ClipTrimEdge) {
+        guard let clip = selectedClip, requestedFrames >= 0 else { return }
+        let clipIDs = audioLinkedClipIDs(for: clip)
+        guard !clipIDs.isEmpty else { return }
+        if audioFadeUndoSnapshot == nil || audioFadeClipIDs != clipIDs {
+            endSelectedAudioFadeEditing()
+            beginSelectedAudioFadeEditing()
+        }
+        guard audioFadeUndoSnapshot != nil else { return }
+
+        var updated = project
+        var changed = false
+        for clipID in clipIDs {
+            guard let index = updated.clips.firstIndex(where: { $0.id == clipID }) else { continue }
+            let bounded = min(requestedFrames, updated.clips[index].durationFrames)
+            switch edge {
+            case .start:
+                guard updated.clips[index].audioFadeInFrames != bounded else { continue }
+                updated.clips[index].audioFadeInFrames = bounded
+            case .end:
+                guard updated.clips[index].audioFadeOutFrames != bounded else { continue }
+                updated.clips[index].audioFadeOutFrames = bounded
+            }
+            changed = true
+        }
+        guard changed else { return }
+        project = updated
+        hasUnsavedChanges = true
+        audioFadePreviewTask?.cancel()
+        audioFadePreviewTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(100))
+            guard !Task.isCancelled, let self else { return }
+            self.rebuildProgramPreview()
+        }
+    }
+
+    func endSelectedAudioFadeEditing() {
+        guard let snapshot = audioFadeUndoSnapshot else { return }
+        let clipIDs = audioFadeClipIDs
+        let wasDirty = audioFadeWasDirty
+        audioFadeUndoSnapshot = nil
+        audioFadeClipIDs = []
+        audioFadeWasDirty = false
+        audioFadePreviewTask?.cancel()
+        audioFadePreviewTask = nil
+
+        let changed = clipIDs.contains { clipID in
+            guard let previous = snapshot.clips.first(where: { $0.id == clipID }),
+                  let current = project.clips.first(where: { $0.id == clipID }) else { return false }
+            return previous.audioFadeInFrames != current.audioFadeInFrames
+                || previous.audioFadeOutFrames != current.audioFadeOutFrames
+        }
+        guard changed else {
+            project = snapshot
+            hasUnsavedChanges = wasDirty
+            rebuildProgramPreview()
+            return
+        }
+
+        undoHistory.append(snapshot)
+        if undoHistory.count > 100 { undoHistory.removeFirst() }
+        redoHistory.removeAll()
+        project.modifiedAt = Date()
+        hasUnsavedChanges = true
+        scheduleRecoveryCheckpoint()
+        rebuildProgramPreview()
+        status = "Adjusted audio fade"
+    }
+
     func setSelectedFade(_ target: ClipFadeTarget, edge: ClipTrimEdge, durationFrames: Int64) {
         guard let clip = selectedClip else { return }
         let ids: [UUID]
@@ -2915,6 +2997,7 @@ final class EditorStore {
         endSelectedTitleStyleEditing()
         endSelectedVideoAdjustmentEditing()
         endAudioTrackGainEditing()
+        endSelectedAudioFadeEditing()
         endSelectedAudioGainEditing()
         endSelectedColorAdjustmentEditing()
         cancelSilenceDetection(clearSuggestions: true)

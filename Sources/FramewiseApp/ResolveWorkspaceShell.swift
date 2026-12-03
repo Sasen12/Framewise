@@ -1572,11 +1572,54 @@ private struct ResolveAudioMeterBridge: View {
                 }
             }
             .buttonStyle(.borderless)
+            if let clip = normalizableClip {
+                let maximumFrames = max(1, clip.durationFrames)
+                HStack(spacing: 14) {
+                    fadeControl("FADE IN", edge: .start, frames: clip.audioFadeInFrames ?? 0, maximumFrames: maximumFrames)
+                    fadeControl("FADE OUT", edge: .end, frames: clip.audioFadeOutFrames ?? 0, maximumFrames: maximumFrames)
+                }
+            } else {
+                Text("Select an audio clip to adjust its fade in and fade out")
+                    .font(.system(size: 8, design: .monospaced))
+                    .foregroundStyle(.tertiary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
         .background(FramewiseStudioPalette.panel)
         .overlay(alignment: .bottom) { Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1) }
+        .onDisappear { store.endSelectedAudioFadeEditing() }
+    }
+
+    private func fadeControl(
+        _ title: String,
+        edge: EditorStore.ClipTrimEdge,
+        frames: Int64,
+        maximumFrames: Int64
+    ) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: 48, alignment: .leading)
+            Slider(value: Binding(
+                get: { Double(frames) },
+                set: { store.setSelectedAudioFadeFrames(Int64($0.rounded()), edge: edge) }
+            ), in: 0...Double(maximumFrames), onEditingChanged: { editing in
+                if editing { store.beginSelectedAudioFadeEditing() }
+                else { store.endSelectedAudioFadeEditing() }
+            })
+            .controlSize(.mini)
+            .tint(FramewiseStudioPalette.accent)
+            .accessibilityLabel(title == "FADE IN" ? "Audio fade in duration" : "Audio fade out duration")
+            .accessibilityValue(String(format: "%.2f seconds", Double(frames) / store.project.frameRate.framesPerSecond))
+            Text(String(format: "%.1fs", Double(frames) / store.project.frameRate.framesPerSecond))
+                .font(.system(size: 8, design: .monospaced))
+                .foregroundStyle(.secondary)
+                .frame(width: 34, alignment: .trailing)
+        }
+        .frame(maxWidth: .infinity)
     }
 }
 
