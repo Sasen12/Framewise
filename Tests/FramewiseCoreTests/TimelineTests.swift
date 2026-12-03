@@ -706,6 +706,91 @@ struct TimelineTests {
         #expect(abs(monoBalanceMeasurement.integratedLUFS - baseline.integratedLUFS) < 0.8)
     }
 
+    @Test
+    func audioPreviewMeterMatchesPostFaderPreviewAndExportLevels() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseAudioPreviewParity-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let videoURL = directory.appending(path: "picture.mov")
+        let audioURL = directory.appending(path: "tone.caf")
+        let exportURL = directory.appending(path: "mixed.mov")
+        try await makeTinyVideoFile(at: videoURL)
+        try makeTinyAudioFile(at: audioURL)
+
+        var project = ProjectDocument(name: "Audio preview parity")
+        let videoTrack = try #require(project.videoTrack)
+        let audioTrack = try #require(project.audioTrack)
+        let picture = MediaAsset(
+            name: videoURL.lastPathComponent, path: videoURL.path,
+            duration: RationalTime(value: 1, timescale: 1), width: 64, height: 36, nominalFrameRate: 25
+        )
+        let tone = MediaAsset(name: audioURL.lastPathComponent, path: audioURL.path, duration: RationalTime(value: 1, timescale: 1))
+        project.mediaAssets = [picture, tone]
+        project.clips = [
+            TimelineClip(assetID: picture.id, trackID: videoTrack.id, timelineStartFrame: 0, durationFrames: 25),
+            TimelineClip(assetID: tone.id, trackID: audioTrack.id, timelineStartFrame: 0, durationFrames: 25)
+        ]
+        let trackIndex = try #require(project.tracks.firstIndex(where: { $0.id == audioTrack.id }))
+        project.tracks[trackIndex].audioGainDB = -6
+        project.tracks[trackIndex].audioMidEQDB = 8
+        project.masterAudioGainDB = -3
+
+        let preview = try await VideoExporter.makePreviewComposition(project, includeAudioMeter: true)
+        let previewPeakDBFS = try await mixedAudioPeakDBFS(in: preview)
+        let meter = try #require(preview.audioTrackMeterStates[audioTrack.id]).snapshot()
+        try await VideoExporter.export(project, to: exportURL)
+        let exportMeasurement = try await LoudnessAnalyzer.measure(
+            url: exportURL,
+            sourceRange: CMTimeRange(start: .zero, duration: CMTime(value: 1, timescale: 1))
+        )
+
+        #expect(abs(meter.leftPeakDBFS - previewPeakDBFS) < 1.0)
+        #expect(abs(previewPeakDBFS - exportMeasurement.samplePeakDBFS) < 2.0)
+    }
+
+    private func mixedAudioPeakDBFS(in composition: TimelineComposition) async throws -> Double {
+        let tracks = try await composition.asset.load(.tracks).filter { $0.mediaType == .audio }
+        #expect(!tracks.isEmpty)
+        let reader = try AVAssetReader(asset: composition.asset)
+        reader.timeRange = CMTimeRange(start: .zero, duration: CMTime(value: 25, timescale: 25))
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000.0,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ])
+        output.audioMix = composition.audioMix
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw LoudnessAnalysisError.sampleReadFailed("preview mix") }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? LoudnessAnalysisError.sampleReadFailed("preview mix") }
+
+        var peak = 0.0
+        while let sampleBuffer = output.copyNextSampleBuffer() {
+            guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+                throw LoudnessAnalysisError.sampleReadFailed("preview mix")
+            }
+            let byteCount = CMBlockBufferGetDataLength(block)
+            guard byteCount > 0, byteCount.isMultiple(of: MemoryLayout<Float>.size) else {
+                throw LoudnessAnalysisError.sampleReadFailed("preview mix")
+            }
+            var values = [Float](repeating: 0, count: byteCount / MemoryLayout<Float>.size)
+            let status = values.withUnsafeMutableBytes { destination in
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: byteCount, destination: destination.baseAddress!)
+            }
+            guard status == kCMBlockBufferNoErr else { throw LoudnessAnalysisError.sampleReadFailed("preview mix") }
+            peak = values.reduce(peak) { max($0, abs(Double($1))) }
+        }
+        guard reader.status == .completed, peak > 0 else {
+            throw reader.error ?? LoudnessAnalysisError.sampleReadFailed("preview mix")
+        }
+        return 20 * log10(peak)
+    }
+
     private func makeTinyAudioFile(at url: URL) throws {
         let sampleRate = 48_000.0
         let channelCount: AVAudioChannelCount = 1

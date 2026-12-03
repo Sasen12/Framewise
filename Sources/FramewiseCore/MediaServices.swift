@@ -1004,7 +1004,10 @@ private func makeAudioMeterTap(
     let status = MTAudioProcessingTapCreate(
         kCFAllocatorDefault,
         &callbacks,
-        kMTAudioProcessingTapCreationFlag_PostEffects,
+        // Measure and process the dry track before AVAudioMix applies clip,
+        // track, master, and fade gains. The tap applies those gains only to
+        // its meter reading; AVFoundation applies them once to the output.
+        kMTAudioProcessingTapCreationFlag_PreEffects,
         &tap
     )
     guard status == noErr, let tap else {
