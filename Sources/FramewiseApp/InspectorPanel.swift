@@ -2196,14 +2196,28 @@ struct CreativeAssistantPanel: View {
 
         let includesProjectContext = store.entitlement.allows(.projectAwareMentor)
         let projectSnapshot = includesProjectContext ? store.project : nil
+        let selectedClipID = includesProjectContext ? store.selectedClip?.id : nil
+        let selectedClipIsVideo = selectedClipID.flatMap { clipID in
+            guard let clip = projectSnapshot?.clips.first(where: { $0.id == clipID }) else { return nil }
+            return projectSnapshot?.tracks.first(where: { $0.id == clip.trackID })?.kind == .video
+        } ?? false
+        if includesProjectContext,
+           let notice = EditingMentorVisualRequest.frameInspectionPreflightNotice(
+            for: question,
+            hasSelectedVideoClip: selectedClipIsVideo
+           ) {
+            session.status = notice
+            return
+        }
         // Keep the selected clip as context, but ground advice in the actual
         // playhead position rather than silently snapping focus to clip start.
         let focusFrame = includesProjectContext ? store.playheadFrame : 0
         let contextMode = includesProjectContext ? session.scope.label : "General"
-        let selectedClipID = includesProjectContext ? store.selectedClip?.id : nil
         let selectedAssetID = includesProjectContext ? store.selectedAsset?.id : nil
         let selectedTitleID = includesProjectContext ? store.selectedTitle?.id : nil
         let selectedCaptionID = includesProjectContext ? store.selectedCaption?.id : nil
+        let requestsFrameInspection = includesProjectContext
+            && EditingMentorVisualRequest.needsFrameGroundedContext(for: question)
         let audioMetersCapturedDuringPlayback = includesProjectContext
             && store.programPlayer.timeControlStatus == .playing
         let audioTrackMeterReadings = audioMetersCapturedDuringPlayback ? store.audioTrackMeterReadings : [:]
@@ -2244,12 +2258,13 @@ struct CreativeAssistantPanel: View {
                 let contextTokens = options.budget(hardware: .current, modelCapabilities: capabilities).contextTokens
                 var visualFrames: [ProjectVisualFrameSample] = []
                 var visualNote: String?
-                if let projectSnapshot {
+                if requestsFrameInspection, let projectSnapshot {
                     session.status = "Preparing relevant local evidence…"
                     let visualEvidence = try await prepareMentorVisualEvidence(
                         project: projectSnapshot,
                         selectedClipID: selectedClipID,
                         focusFrame: focusFrame,
+                        question: question,
                         textModel: model,
                         textModelSupportsVision: capabilities.supportsVision == true,
                         textModelContextTokens: contextTokens
@@ -2265,34 +2280,46 @@ struct CreativeAssistantPanel: View {
                 let contextCharacterBudget = min(18_000, max(2_048, availableEvidenceCharacters - (visualNote?.count ?? 0)))
                 var context: String
                 if let projectSnapshot {
-                    let relevantAssets: [MediaAsset]
-                    if contextMode.caseInsensitiveCompare("clip") == .orderedSame,
-                       let selectedClipID,
-                       let selectedClip = projectSnapshot.clips.first(where: { $0.id == selectedClipID }) {
-                        let linkedIDs = selectedClip.linkedGroupID.map { groupID in
-                            projectSnapshot.clips.filter { $0.linkedGroupID == groupID }.map(\.assetID)
-                        } ?? []
-                        let assetIDs = Set([selectedClip.assetID] + linkedIDs)
-                        relevantAssets = projectSnapshot.mediaAssets.filter { assetIDs.contains($0.id) }
+                    if requestsFrameInspection {
+                        context = EditingMentorContextBuilder.visualInspectionSummary(
+                            project: projectSnapshot,
+                            focusFrame: focusFrame,
+                            selectedClipID: selectedClipID,
+                            visualFrameSamples: visualFrames,
+                            includeOverlayMetadata: EditingMentorVisualRequest.asksAboutTextOverlays(for: question),
+                            maximumCharacters: min(4_000, contextCharacterBudget),
+                            workspace: workspacePage.title
+                        )
                     } else {
-                        relevantAssets = projectSnapshot.mediaAssets
+                        let relevantAssets: [MediaAsset]
+                        if contextMode.caseInsensitiveCompare("clip") == .orderedSame,
+                           let selectedClipID,
+                           let selectedClip = projectSnapshot.clips.first(where: { $0.id == selectedClipID }) {
+                            let linkedIDs = selectedClip.linkedGroupID.map { groupID in
+                                projectSnapshot.clips.filter { $0.linkedGroupID == groupID }.map(\.assetID)
+                            } ?? []
+                            let assetIDs = Set([selectedClip.assetID] + linkedIDs)
+                            relevantAssets = projectSnapshot.mediaAssets.filter { assetIDs.contains($0.id) }
+                        } else {
+                            relevantAssets = projectSnapshot.mediaAssets
+                        }
+                        let visualProfiles = await ProjectMediaVisionAnalyzer.cachedVisualProfiles(for: relevantAssets)
+                        context = EditingMentorContextBuilder.summary(
+                            project: projectSnapshot,
+                            focusFrame: focusFrame,
+                            contextMode: contextMode,
+                            selectedClipID: selectedClipID,
+                            selectedAssetID: selectedAssetID,
+                            selectedTitleID: selectedTitleID,
+                            selectedCaptionID: selectedCaptionID,
+                            visualProfiles: visualProfiles,
+                            visualFrameSamples: visualFrames,
+                            maximumCharacters: contextCharacterBudget,
+                            workspace: workspacePage.title,
+                            audioTrackMeterReadings: audioTrackMeterReadings,
+                            audioMetersCapturedDuringPlayback: audioMetersCapturedDuringPlayback
+                        )
                     }
-                    let visualProfiles = await ProjectMediaVisionAnalyzer.cachedVisualProfiles(for: relevantAssets)
-                    context = EditingMentorContextBuilder.summary(
-                        project: projectSnapshot,
-                        focusFrame: focusFrame,
-                        contextMode: contextMode,
-                        selectedClipID: selectedClipID,
-                        selectedAssetID: selectedAssetID,
-                        selectedTitleID: selectedTitleID,
-                        selectedCaptionID: selectedCaptionID,
-                        visualProfiles: visualProfiles,
-                        visualFrameSamples: visualFrames,
-                        maximumCharacters: contextCharacterBudget,
-                        workspace: workspacePage.title,
-                        audioTrackMeterReadings: audioTrackMeterReadings,
-                        audioMetersCapturedDuringPlayback: audioMetersCapturedDuringPlayback
-                    )
                 } else {
                     context = "General editing guidance only. Current workspace: \(workspacePage.title). No project, clip, media, transcript, timeline, playhead, or saved visual analysis is available in this edition."
                 }
@@ -2306,7 +2333,7 @@ struct CreativeAssistantPanel: View {
                 let answer = try await provider.answerEditingMentorQuestion(
                     question,
                     projectContext: context,
-                    conversation: history,
+                    conversation: requestsFrameInspection ? [] : history,
                     model: model,
                     contextTokens: contextTokens,
                     responseStyle: responseStyle,
@@ -2362,6 +2389,7 @@ struct CreativeAssistantPanel: View {
         project: ProjectDocument,
         selectedClipID: UUID?,
         focusFrame: Int64,
+        question: String,
         textModel: String,
         textModelSupportsVision: Bool,
         textModelContextTokens: Int
@@ -2372,35 +2400,58 @@ struct CreativeAssistantPanel: View {
             return ([], nil)
         }
 
+        let requestsComparison = EditingMentorVisualRequest.needsSourceProgramComparison(for: question)
+        let usesPairedComparison = requestsComparison && textModelSupportsVision
         let sampledFrames: [ProjectVisualFrameSample]
         do {
-            sampledFrames = try await ProjectMediaVisionAnalyzer.mentorProgramFrames(
-                in: project,
-                selectedClipID: clip.id,
-                focusFrame: focusFrame
-            )
+            if usesPairedComparison {
+                sampledFrames = try await ProjectMediaVisionAnalyzer.mentorSourceAndProgramFrames(
+                    in: project,
+                    selectedClipID: clip.id,
+                    focusFrame: focusFrame
+                )
+            } else {
+                sampledFrames = try await ProjectMediaVisionAnalyzer.mentorProgramFrames(
+                    in: project,
+                    selectedClipID: clip.id,
+                    focusFrame: focusFrame
+                )
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             return ([], "Framewise could not render the selected timeline moment for visual inspection. This answer will use only text and saved project details.")
         }
         guard !sampledFrames.isEmpty else {
-            return ([], "Rendered Program frames were unavailable for the selected clip. This answer will use only text and saved project details.")
+            let limitation = usesPairedComparison
+                ? "Framewise could not obtain both the source and rendered Program still at the selected point. This answer will use only text and saved project details."
+                : "Rendered Program frames were unavailable for the selected clip. This answer will use only text and saved project details."
+            return ([], limitation)
         }
 
         if textModelSupportsVision {
             guard textModelContextTokens >= 4_096 else {
                 return ([], "The selected model's context window is too small to safely include both images and project notes. This answer will use text and saved project details only.")
             }
-            session.status = "Inspecting \(sampledFrames.count) rendered Program frames locally…"
-            return (sampledFrames, nil)
+            session.status = usesPairedComparison
+                ? "Comparing source and rendered Program frames locally…"
+                : "Inspecting \(sampledFrames.count) rendered Program frames locally…"
+            let comparisonNote = usesPairedComparison
+                ? await mentorComparisonMeasurementNote(for: sampledFrames)
+                : nil
+            return (sampledFrames, comparisonNote)
         }
+
+        let comparisonLimit = requestsComparison
+            ? "The selected chat model cannot compare image pixels directly. The visual helper can describe the rendered Program, but this request does not include a source/Program image pair."
+            : nil
 
         let visionModelName = session.selectedVisionModel
         guard !visionModelName.isEmpty,
               visionModelName != textModel,
               let visionModel = session.models.first(where: { $0.name == visionModelName && $0.supportsVision }) else {
-            return ([], "No selected vision-capable model is available, so this answer cannot inspect the clip's pictures. It will use transcript and project details only.")
+            let visualLimit = "No selected vision-capable model is available, so this answer cannot inspect the clip's pictures. It will use transcript and project details only."
+            return ([], [comparisonLimit, visualLimit].compactMap { $0 }.joined(separator: " "))
         }
 
         let projectToken = (try? ProjectEditorialContextBuilder.snapshotToken(for: project)) ?? UUID().uuidString
@@ -2415,7 +2466,7 @@ struct CreativeAssistantPanel: View {
         )
         let cache = ProjectVisualSuggestionCache()
         if let cacheKey, let cached = cache.load(for: cacheKey) {
-            return ([], mentorVisionNote(cached, frames: sampledFrames, assetName: asset.name))
+            return ([], [comparisonLimit, mentorVisionNote(cached, frames: sampledFrames, assetName: asset.name)].compactMap { $0 }.joined(separator: " "))
         }
 
         try Task.checkCancellation()
@@ -2436,7 +2487,7 @@ struct CreativeAssistantPanel: View {
             let sourceTimes = sampledFrames.filter { $0.origin == .source }.map(\.timestamp)
             suggestion.sampledSourceTimes = sourceTimes.isEmpty ? nil : sourceTimes
             if let cacheKey { try? cache.store(suggestion, for: cacheKey) }
-            return ([], mentorVisionNote(suggestion, frames: sampledFrames, assetName: asset.name))
+            return ([], [comparisonLimit, mentorVisionNote(suggestion, frames: sampledFrames, assetName: asset.name)].compactMap { $0 }.joined(separator: " "))
         } catch is CancellationError {
             try? await provider.unloadModel(named: visionModel.name)
             throw CancellationError()
@@ -2466,6 +2517,28 @@ struct CreativeAssistantPanel: View {
             suggestion.backgroundActivity.isEmpty ? nil : "Background: \(suggestion.backgroundActivity.joined(separator: ", "))"
         ].compactMap { $0 }.filter { !$0.isEmpty }
         return "Unverified local vision-model observations for \(URL(fileURLWithPath: assetName).lastPathComponent), from \(frameScope) \(times). Program images are composed by Framewise and include the visible timeline layers and supported picture effects. These are model suggestions, not ground truth, and they do not establish continuous motion or any sound: \(observations.joined(separator: "; "))"
+    }
+
+    private func mentorComparisonMeasurementNote(for frames: [ProjectVisualFrameSample]) async -> String? {
+        guard let source = frames.first(where: { $0.origin == .source }),
+              let program = frames.first(where: { $0.origin == .programOutput }),
+              source.timestamp.seconds.isFinite,
+              program.timestamp.seconds.isFinite else { return nil }
+
+        let sourceTime = formatTime(source.timestamp.seconds)
+        let programTime = formatTime(program.timestamp.seconds)
+        let statistics = await Task.detached(priority: .utility) { () -> (ProjectVisualLuminanceStatistics, ProjectVisualLuminanceStatistics)? in
+            guard let source = ProjectVisualFrameStatisticsAnalyzer.luminance(for: source),
+                  let program = ProjectVisualFrameStatisticsAnalyzer.luminance(for: program) else { return nil }
+            return (source, program)
+        }.value
+        let measuredComparison: String
+        if let (sourceStats, programStats) = statistics {
+            measuredComparison = "Framewise 64-bin luma-scope snapshot, measured after reducing each still to a maximum dimension of 256 px. Original source at \(sourceTime): \(sourceStats.mentorDescription). Rendered Program at \(programTime): \(programStats.mentorDescription). \(ProjectVisualLuminanceStatistics.pairedComparisonDescription(source: sourceStats, program: programStats))"
+        } else {
+            measuredComparison = "The paired source and Program stills are attached, but Framewise could not calculate their luma-scope summary."
+        }
+        return "\(measuredComparison) These global luma values are influenced by scene content, crop, overlays and captions. They do not measure white balance or prove that the grade is better; compare the attached images and treat warmth or naturalness as visual judgement."
     }
 
     @MainActor

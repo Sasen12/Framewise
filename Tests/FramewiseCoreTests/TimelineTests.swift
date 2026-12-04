@@ -1796,6 +1796,23 @@ struct TimelineTests {
         #expect(samples.contains { abs($0.timestamp.seconds - 2.48) < 0.02 })
         #expect(samples.allSatisfy { !$0.jpegData.isEmpty && $0.jpegData.count <= 1_500_000 })
 
+        let comparisonFrames = try await ProjectMediaVisionAnalyzer.mentorSourceAndProgramFrames(
+            in: project,
+            selectedClipID: project.clips[0].id,
+            focusFrame: 62,
+            maximumDimension: 640
+        )
+        #expect(comparisonFrames.count == 2)
+        #expect(comparisonFrames.map(\.origin) == [.source, .programOutput])
+        #expect(abs(comparisonFrames[0].timestamp.seconds - 0.48) < 0.02)
+        #expect(abs(comparisonFrames[1].timestamp.seconds - 2.48) < 0.02)
+        let sourceLuma = try #require(ProjectVisualFrameStatisticsAnalyzer.luminance(for: comparisonFrames[0]))
+        let programLuma = try #require(ProjectVisualFrameStatisticsAnalyzer.luminance(for: comparisonFrames[1]))
+        #expect((0...1).contains(sourceLuma.mean))
+        #expect((0...1).contains(programLuma.mean))
+        #expect((0...1).contains(programLuma.nearBlackPercent))
+        #expect((0...1).contains(programLuma.nearWhitePercent))
+
         let focusedSample = try #require(samples.first { abs($0.timestamp.seconds - 2.48) < 0.02 })
         let programSource = try #require(CGImageSourceCreateWithData(focusedSample.jpegData as CFData, nil))
         let programFrame = try #require(CGImageSourceCreateImageAtIndex(programSource, 0, nil))

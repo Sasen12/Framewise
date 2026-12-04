@@ -30,6 +30,154 @@ public struct ProjectVisualFrameSample: Hashable, Sendable {
     }
 }
 
+public struct ProjectVisualLuminanceStatistics: Sendable, Equatable {
+    public let mean: Double
+    public let fifthPercentile: Double
+    public let ninetyFifthPercentile: Double
+    public let nearBlackPercent: Double
+    public let nearWhitePercent: Double
+    public let nearBlackThreshold: Double
+    public let nearWhiteThreshold: Double
+
+    public var mentorDescription: String {
+        "mean luma \(percent(mean)); p05 luma \(percent(fifthPercentile)); p95 luma \(percent(ninetyFifthPercentile)); near-black pixel share below approximately \(percent(nearBlackThreshold)) luma \(percent(nearBlackPercent)); near-white pixel share above approximately \(percent(nearWhiteThreshold)) luma \(percent(nearWhitePercent))"
+    }
+
+    public static func pairedComparisonDescription(
+        source: ProjectVisualLuminanceStatistics,
+        program: ProjectVisualLuminanceStatistics
+    ) -> String {
+        func delta(_ programValue: Double, _ sourceValue: Double) -> String {
+            let value = (programValue - sourceValue) * 100
+            let sign = value > 0 ? "+" : ""
+            return "\(sign)\(value.formatted(.number.precision(.fractionLength(1)))) percentage points"
+        }
+
+        return "Signed Program-minus-source deltas: mean luma \(delta(program.mean, source.mean)); p05 luma level \(delta(program.fifthPercentile, source.fifthPercentile)); p95 luma level \(delta(program.ninetyFifthPercentile, source.ninetyFifthPercentile)); near-black pixel share \(delta(program.nearBlackPercent, source.nearBlackPercent)); near-white pixel share \(delta(program.nearWhitePercent, source.nearWhitePercent))."
+    }
+
+    private func percent(_ value: Double) -> String {
+        "\((value * 100).formatted(.number.precision(.fractionLength(1))))%"
+    }
+}
+
+/// Detects requests where seeing both the unmodified source and the finished
+/// timeline image is materially more useful than another Program-only sample.
+public enum EditingMentorVisualRequest {
+    /// Identifies questions where the image itself should be the primary
+    /// evidence. These requests use a frame-scoped context instead of adding
+    /// the selected clip's potentially long transcript to the same prompt.
+    public static func needsFrameGroundedContext(for question: String) -> Bool {
+        let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let cues = [
+            "what is happening", "what's happening", "what do you see", "describe this", "describe the shot",
+            "compare", "before and after", "which version looks better", "did i improve", "has this improved",
+            "how does this look", "what does this look", "what do you think of this clip", "what do you think of this shot",
+            "is this shot", "interview shot", "framing", "composition",
+            "lighting", "too dark", "too bright", "too warm", "too cool", "too contrasty", "colour", "color",
+            "grade", "contrast", "saturation", "crop", "sharp", "focus", "background", "visual", "picture",
+            "image", "frame", "on screen", "visible", "caption", "subtitle", "title overlay", "text overlay",
+            "lower third", "improve the image", "improve the composition", "what could improve", "what could be improved", "what would you change"
+        ]
+        return cues.contains(where: normalized.contains)
+    }
+
+    /// Overlay wording is relevant only when the user asks about on-screen
+    /// graphics. Callers must still treat these entries as timeline metadata,
+    /// not proof that a graphic is visible in the attached pixels.
+    public static func asksAboutTextOverlays(for question: String) -> Bool {
+        let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let cues = ["caption", "subtitle", "title", "lower third", "text overlay", "on-screen text", "on screen text", "words on screen"]
+        return cues.contains(where: normalized.contains)
+    }
+
+    public static func needsSourceProgramComparison(for question: String) -> Bool {
+        let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let cues = [
+            "compare", "before and after", "difference", "which looks better", "does this look better",
+            "did i improve", "has this improved", "too warm", "too cool", "too dark", "too bright",
+            "too contrasty", "color", "colour", "grade", "contrast", "saturation", "crop", "natural"
+        ]
+        return cues.contains(where: normalized.contains)
+    }
+
+    /// Frame-grounded questions need a selected video clip so the Mentor can
+    /// inspect the rendered Program instead of answering from text alone.
+    /// Keep the question in the editor until suitable picture evidence exists.
+    public static func frameInspectionPreflightNotice(
+        for question: String,
+        hasSelectedVideoClip: Bool
+    ) -> String? {
+        guard needsFrameGroundedContext(for: question), !hasSelectedVideoClip else { return nil }
+        let action = needsSourceProgramComparison(for: question)
+            ? "compare its original source with the rendered Program"
+            : "inspect its rendered Program frame"
+        return "Select a video clip on the timeline to \(action). Your question is still here, and the project has not changed."
+    }
+
+    /// Kept as a focused helper for callers and tests that handle only paired
+    /// source/Program comparisons.
+    public static func sourceProgramComparisonPreflightNotice(
+        for question: String,
+        hasSelectedVideoClip: Bool
+    ) -> String? {
+        guard needsSourceProgramComparison(for: question) else { return nil }
+        return frameInspectionPreflightNotice(for: question, hasSelectedVideoClip: hasSelectedVideoClip)
+    }
+}
+
+/// Reduces the same 64-bin luma histogram used by Framewise's scopes into
+/// bounded, approximate measurements for Mentor comparisons.
+public enum ProjectVisualFrameStatisticsAnalyzer {
+    public static func luminance(for sample: ProjectVisualFrameSample) -> ProjectVisualLuminanceStatistics? {
+        guard let source = CGImageSourceCreateWithData(sample.jpegData as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(
+                source,
+                0,
+                [
+                    kCGImageSourceCreateThumbnailFromImageAlways: true,
+                    kCGImageSourceThumbnailMaxPixelSize: 256,
+                    kCGImageSourceShouldCacheImmediately: true
+                ] as CFDictionary
+              ),
+              let scopes = FramewiseColorScopeAnalyzer.shared.analyze(frame: image, adjustment: ColorAdjustment()),
+              scopes.histogram.count == scopes.histogramBins,
+              scopes.histogramBins > 0 else { return nil }
+
+        let bins = scopes.histogram
+        let total = bins.reduce(0.0) { $0 + Double(max(0, $1)) }
+        guard total > 0 else { return nil }
+
+        let mean = bins.enumerated().reduce(0.0) { partial, entry in
+            let (index, count) = entry
+            return partial + ((Double(index) + 0.5) / Double(bins.count)) * Double(max(0, count))
+        } / total
+
+        func percentile(_ quantile: Double) -> Double {
+            let target = total * min(1, max(0, quantile))
+            var cumulative = 0.0
+            for (index, count) in bins.enumerated() {
+                cumulative += Double(max(0, count))
+                if cumulative >= target { return (Double(index) + 0.5) / Double(bins.count) }
+            }
+            return 1
+        }
+
+        let edgeBinCount = max(1, Int(ceil(Double(bins.count) * 0.03)))
+        let nearBlack = bins.prefix(edgeBinCount).reduce(0.0) { $0 + Double(max(0, $1)) } / total
+        let nearWhite = bins.suffix(edgeBinCount).reduce(0.0) { $0 + Double(max(0, $1)) } / total
+        return ProjectVisualLuminanceStatistics(
+            mean: mean,
+            fifthPercentile: percentile(0.05),
+            ninetyFifthPercentile: percentile(0.95),
+            nearBlackPercent: nearBlack,
+            nearWhitePercent: nearWhite,
+            nearBlackThreshold: Double(edgeBinCount) / Double(bins.count),
+            nearWhiteThreshold: 1 - Double(edgeBinCount) / Double(bins.count)
+        )
+    }
+}
+
 /// Samples a few small frames from each local video and classifies them with
 /// Apple's on-device Vision model. It never uploads frames or reads source audio.
 public enum ProjectMediaVisionAnalyzer {
@@ -193,6 +341,52 @@ public enum ProjectMediaVisionAnalyzer {
             }
             return samples.sorted { $0.timestamp.seconds < $1.timestamp.seconds }
         }.value
+    }
+
+    /// Returns one source image and one rendered Program image from the same
+    /// selected-clip position for an optional before/after comparison.
+    public static func mentorSourceAndProgramFrames(
+        in project: ProjectDocument,
+        selectedClipID: UUID,
+        focusFrame: Int64,
+        maximumDimension: Int = 960
+    ) async throws -> [ProjectVisualFrameSample] {
+        guard let clip = project.clips.first(where: { $0.id == selectedClipID }),
+              let asset = project.mediaAssets.first(where: { $0.id == clip.assetID }),
+              let track = project.tracks.first(where: { $0.id == clip.trackID }),
+              track.kind == .video, clip.enabled, !track.isHidden else { return [] }
+
+        let visibleStart = max(0, clip.timelineStartFrame)
+        let visibleEnd = min(project.durationFrames, clip.timelineEndFrame)
+        guard visibleEnd > visibleStart else { return [] }
+        let comparisonFrame = focusFrame >= visibleStart && focusFrame < visibleEnd
+            ? focusFrame
+            : visibleStart + (visibleEnd - visibleStart) / 2
+        let sourceTarget = clip.sourceIn.seconds
+            + Double(comparisonFrame - clip.timelineStartFrame) / project.frameRate.framesPerSecond
+
+        let sourceFrames = try await mentorSourceFrames(
+            for: clip,
+            asset: asset,
+            projectFrameRate: project.frameRate,
+            focusFrame: comparisonFrame
+        )
+        let programFrames = try await mentorProgramFrames(
+            in: project,
+            selectedClipID: selectedClipID,
+            focusFrame: comparisonFrame,
+            maximumDimension: maximumDimension
+        )
+        guard let source = sourceFrames.min(by: {
+                  abs($0.timestamp.seconds - sourceTarget) < abs($1.timestamp.seconds - sourceTarget)
+              }),
+              let program = programFrames.min(by: {
+                  abs($0.timestamp.seconds - project.frameRate.time(forFrame: comparisonFrame).seconds)
+                    < abs($1.timestamp.seconds - project.frameRate.time(forFrame: comparisonFrame).seconds)
+              }) else {
+            return []
+        }
+        return [source, program]
     }
 
     static func isWithinSourceSegment(

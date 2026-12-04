@@ -5,6 +5,123 @@ import Testing
 @Suite("Constrained local creative planning", .serialized)
 struct CreativePlanningTests {
     @Test
+    func mentorVisualIntentSelectsPairedFramesForImageComparisonsOnly() {
+        #expect(EditingMentorVisualRequest.needsSourceProgramComparison(for: "Compare the source and finished grade."))
+        #expect(EditingMentorVisualRequest.needsSourceProgramComparison(for: "Does this crop look better?"))
+        #expect(EditingMentorVisualRequest.needsSourceProgramComparison(for: "Is the image too cool?"))
+        #expect(!EditingMentorVisualRequest.needsSourceProgramComparison(for: "What are the people doing?"))
+        #expect(!EditingMentorVisualRequest.needsSourceProgramComparison(for: "How do I improve the pacing?"))
+    }
+
+    @Test
+    func mentorFrameIntentSeparatesVisualInspectionFromTextAndAudioQuestions() {
+        #expect(EditingMentorVisualRequest.needsFrameGroundedContext(for: "What is happening in this shot?"))
+        #expect(EditingMentorVisualRequest.needsFrameGroundedContext(for: "Is this framing good?"))
+        #expect(EditingMentorVisualRequest.needsFrameGroundedContext(for: "Does my caption appear on screen?"))
+        #expect(EditingMentorVisualRequest.needsFrameGroundedContext(for: "Compare the source and finished grade."))
+        #expect(EditingMentorVisualRequest.asksAboutTextOverlays(for: "Does my caption appear on screen?"))
+        #expect(!EditingMentorVisualRequest.asksAboutTextOverlays(for: "What is happening in this shot?"))
+        #expect(!EditingMentorVisualRequest.needsFrameGroundedContext(for: "How do I fade dialogue audio?"))
+        #expect(!EditingMentorVisualRequest.needsFrameGroundedContext(for: "What does he say in this clip?"))
+    }
+
+    @Test
+    func visualMentorContextOmitsTranscriptAndScopesOverlayMetadataToSampledProgramTime() {
+        var fixture = makeFixture()
+        fixture.project.captions.append(Caption(
+            trackID: fixture.project.captionTrack!.id,
+            startFrame: 1_000,
+            endFrame: 1_060,
+            text: "A later unrelated weekend caption."
+        ))
+        let sample = ProjectVisualFrameSample(
+            jpegData: Data([1, 2]),
+            timelineTime: RationalTime(value: 20, timescale: 25)
+        )
+
+        let sceneContext = EditingMentorContextBuilder.visualInspectionSummary(
+            project: fixture.project,
+            focusFrame: 20,
+            selectedClipID: fixture.videoID,
+            visualFrameSamples: [sample],
+            includeOverlayMetadata: false
+        )
+        #expect(sceneContext.contains("rendered Program at timeline time 00:00.80"))
+        #expect(sceneContext.contains("Selected timeline clip: interview.mov"))
+        #expect(!sceneContext.contains("We keep the story simple."))
+        #expect(!sceneContext.contains("A later unrelated weekend caption."))
+
+        let overlayContext = EditingMentorContextBuilder.visualInspectionSummary(
+            project: fixture.project,
+            focusFrame: 20,
+            selectedClipID: fixture.videoID,
+            visualFrameSamples: [sample],
+            includeOverlayMetadata: true
+        )
+        #expect(overlayContext.contains("Caption at 00:00.40: “We keep the story simple.”"))
+        #expect(!overlayContext.contains("A later unrelated weekend caption."))
+        #expect(overlayContext.contains("metadata only; this does not prove the pixels render them"))
+    }
+
+    @Test
+    func mentorComparisonPreflightKeepsTextOnlyRequestsFromPretendingToSeeFrames() {
+        let comparisonQuestion = "Compare the original source with the rendered Program."
+        let notice = EditingMentorVisualRequest.sourceProgramComparisonPreflightNotice(
+            for: comparisonQuestion,
+            hasSelectedVideoClip: false
+        )
+        #expect(notice?.contains("Select a video clip on the timeline") == true)
+        #expect(notice?.contains("Your question is still here") == true)
+        #expect(EditingMentorVisualRequest.sourceProgramComparisonPreflightNotice(
+            for: comparisonQuestion,
+            hasSelectedVideoClip: true
+        ) == nil)
+        #expect(EditingMentorVisualRequest.sourceProgramComparisonPreflightNotice(
+            for: "How can I improve the pacing?",
+            hasSelectedVideoClip: false
+        ) == nil)
+    }
+
+    @Test
+    func frameInspectionPreflightRequiresASelectedVideoClipForVisualQuestions() {
+        let notice = EditingMentorVisualRequest.frameInspectionPreflightNotice(
+            for: "What is happening in this shot?",
+            hasSelectedVideoClip: false
+        )
+        #expect(notice?.contains("inspect its rendered Program frame") == true)
+        #expect(notice?.contains("Your question is still here") == true)
+        #expect(EditingMentorVisualRequest.frameInspectionPreflightNotice(
+            for: "What is happening in this shot?",
+            hasSelectedVideoClip: true
+        ) == nil)
+        #expect(EditingMentorVisualRequest.frameInspectionPreflightNotice(
+            for: "How can I improve the pacing?",
+            hasSelectedVideoClip: false
+        ) == nil)
+    }
+
+    @Test
+    func mentorPairedLumaEvidenceUsesSignedDeltasAndDistinctMetricLabels() {
+        let source = ProjectVisualLuminanceStatistics(
+            mean: 0.40, fifthPercentile: 0.10, ninetyFifthPercentile: 0.80,
+            nearBlackPercent: 0.05, nearWhitePercent: 0.02,
+            nearBlackThreshold: 2.0 / 64, nearWhiteThreshold: 62.0 / 64
+        )
+        let program = ProjectVisualLuminanceStatistics(
+            mean: 0.50, fifthPercentile: 0.12, ninetyFifthPercentile: 0.75,
+            nearBlackPercent: 0.08, nearWhitePercent: 0.03,
+            nearBlackThreshold: 2.0 / 64, nearWhiteThreshold: 62.0 / 64
+        )
+
+        #expect(source.mentorDescription.contains("p05 luma 10.0%"))
+        #expect(source.mentorDescription.contains("near-black pixel share below approximately 3.1% luma 5.0%"))
+        let comparison = ProjectVisualLuminanceStatistics.pairedComparisonDescription(source: source, program: program)
+        #expect(comparison.contains("mean luma +10.0 percentage points"))
+        #expect(comparison.contains("p95 luma level -5.0 percentage points"))
+        #expect(comparison.contains("near-black pixel share +3.0 percentage points"))
+    }
+
+    @Test
     func mockProviderPlanCompilesToOneDeterministicProjectEdit() async throws {
         let fixture = makeFixture()
         let request = makeRequest(fixture: fixture)
@@ -214,7 +331,7 @@ struct CreativePlanningTests {
     }
 
     @Test
-    func mentorRequestLabelsRenderedProgramFramesWithTimelineTimes() async throws {
+    func mentorRequestLabelsPairedSourceAndProgramFramesAndDropsStaleVisualHistory() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockOllamaURLProtocol.self]
         let session = URLSession(configuration: configuration)
@@ -224,14 +341,13 @@ struct CreativePlanningTests {
             session: session
         )
         let frames = [
-            ProjectVisualFrameSample(jpegData: Data([1, 2]), timelineTime: RationalTime(value: 30, timescale: 25)),
-            ProjectVisualFrameSample(jpegData: Data([3, 4]), timelineTime: RationalTime(value: 60, timescale: 25)),
-            ProjectVisualFrameSample(jpegData: Data([5, 6]), timelineTime: RationalTime(value: 90, timescale: 25))
+            ProjectVisualFrameSample(jpegData: Data([1, 2]), sourceTime: RationalTime(value: 30, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: Data([3, 4]), timelineTime: RationalTime(value: 60, timescale: 25))
         ]
 
         let answer = try await provider.answerEditingMentorQuestion(
-            "Does the Program frame include my caption?",
-            projectContext: "A path-free project snapshot.",
+            "Did this grade improve the image?",
+            projectContext: "A path-free project snapshot.\n\nFramewise paired-scope note: original source mean luma 40%; Program mean luma 50%; signed Program-minus-source mean delta +10 percentage points.",
             conversation: [
                 LocalAIConversationMessage(role: .user, text: "What did the original source look like?"),
                 LocalAIConversationMessage(role: .assistant, text: "Based on three representative source frames provided, the man on the right is listening.")
@@ -244,6 +360,26 @@ struct CreativePlanningTests {
         )
 
         #expect(answer == "Use Command+B at the playhead.")
+
+        let programOnlyFrames = [
+            ProjectVisualFrameSample(jpegData: Data([1, 2]), timelineTime: RationalTime(value: 30, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: Data([3, 4]), timelineTime: RationalTime(value: 60, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: Data([5, 6]), timelineTime: RationalTime(value: 90, timescale: 25))
+        ]
+        let programAnswer = try await provider.answerEditingMentorQuestion(
+            "Does the Program frame include my caption?",
+            projectContext: "A path-free project snapshot.",
+            conversation: [
+                LocalAIConversationMessage(role: .user, text: "An older question mentions an unrelated weekend caption."),
+                LocalAIConversationMessage(role: .assistant, text: "A stale visual answer from another frame.")
+            ],
+            model: "mock-small",
+            contextTokens: 8_192,
+            responseStyle: .professional,
+            visualFrames: programOnlyFrames,
+            onPartialResponse: { _ in }
+        )
+        #expect(programAnswer == "Use Command+B at the playhead.")
     }
 
     @Test
@@ -490,28 +626,35 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
                   userMessage.contains("A path-free project snapshot."),
                   (!userMessage.contains("User's question:\nHow do I split a clip?")
                     || systemMessage.contains("Command+B splits the selected clip at the playhead")),
-                  (userMessage.contains("Visual evidence for this message: 3 original-source frame(s) are attached")
-                    && userMessage.contains("source times 1.20 s, 2.40 s, 3.60 s")
-                    || userMessage.contains("Visual evidence for this message: 3 rendered Program output frame(s) are attached")
-                    && userMessage.contains("timeline times 1.20 s, 2.40 s, 3.60 s")),
-                  messages.last?["images"] as? [String] == [
-                      Data([1, 2]).base64EncodedString(),
-                      Data([3, 4]).base64EncodedString(),
-                      Data([5, 6]).base64EncodedString()
-                  ] else {
+                  (userMessage.contains("image 1: original source at source time 1.20 s")
+                    && userMessage.contains("image 3: original source at source time 3.60 s")
+                    || userMessage.contains("image 1: rendered Program output at timeline time 1.20 s")
+                    && userMessage.contains("image 3: rendered Program output at timeline time 3.60 s")
+                    || userMessage.contains("image 1: original source at source time 1.20 s; image 2: rendered Program output at timeline time 2.40 s")),
+                  let images = messages.last?["images"] as? [String],
+                  images.count == (userMessage.contains("image 1: original source at source time 1.20 s; image 2: rendered Program output at timeline time 2.40 s") ? 2 : 3),
+                  images[0] == Data([1, 2]).base64EncodedString(),
+                  images[1] == Data([3, 4]).base64EncodedString(),
+                  images.count == 2 || images[2] == Data([5, 6]).base64EncodedString() else {
                 throw MockOllamaError.invalidRequest("malformed local mentor request")
             }
-        if let messages = body["messages"] as? [[String: Any]],
-           messages.last?["content"] as? String == "Current local project context (no source paths or source audio):\nA path-free project snapshot.\n\nVisual evidence for this message: 3 rendered Program output frame(s) are attached in chronological order at timeline times 1.20 s, 2.40 s, 3.60 s. Inspect these images directly. They are samples from Framewise's composed edit, not original-source frames, continuous footage, or audio.\n\nUser's question:\nDoes the Program frame include my caption?" {
-            guard messages.count == 3,
-                  messages[1]["role"] as? String == "user",
-                  messages[1]["content"] as? String == "What did the original source look like?",
-                  !messages.contains(where: { $0["role"] as? String == "assistant" }),
-                  let systemMessage = messages[0]["content"] as? String,
-                  systemMessage.contains("do not repeat or rely on a prior assistant's frame description") else {
-                throw MockOllamaError.invalidRequest("stale visual assistant history was included with current Program frames")
+            if userMessage.contains("image 1: original source at source time 1.20 s; image 2: rendered Program output at timeline time 2.40 s") {
+                guard messages.count == 2,
+                      !messages.contains(where: { ($0["content"] as? String)?.contains("What did the original source look like?") == true }),
+                      !messages.contains(where: { $0["role"] as? String == "assistant" }),
+                      systemMessage.contains("do not repeat or rely on a prior assistant's frame description"),
+                      systemMessage.contains("Never report text as visible unless you can read it in the attached pixels."),
+                      systemMessage.contains("Visual comparison measurement guidance"),
+                      userMessage.contains("signed Program-minus-source mean delta +10 percentage points") else {
+                    throw MockOllamaError.invalidRequest("stale visual assistant history was included with current Program frames")
+                }
             }
-        }
+            if userMessage.contains("Does the Program frame include my caption?") {
+                guard messages.count == 2,
+                      !messages.contains(where: { ($0["content"] as? String)?.contains("unrelated weekend caption") == true }) else {
+                    throw MockOllamaError.invalidRequest("prior conversation leaked into a frame-specific overlay question")
+                }
+            }
             return Data([
                 #"{"message":{"role":"assistant","content":"Use Command+B "},"done":false}"#,
                 #"{"message":{"role":"assistant","content":"at the playhead."},"done":false}"#,
