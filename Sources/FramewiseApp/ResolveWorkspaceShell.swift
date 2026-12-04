@@ -436,7 +436,11 @@ struct FramewiseStudioShell: View {
     }
 
     private var programMonitor: some View {
-        FramewiseProgramMonitor(store: store, placeholder: "Add a video clip to the timeline")
+        FramewiseProgramMonitor(
+            store: store,
+            placeholder: "Add a video clip to the timeline",
+            onImportMedia: onImportMedia
+        )
     }
 
     private var dockStatus: String {

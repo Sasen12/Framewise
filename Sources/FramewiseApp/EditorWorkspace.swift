@@ -1445,7 +1445,11 @@ struct EditorWorkspace: View {
     }
 
     private var programMonitor: some View {
-        FramewiseProgramMonitor(store: store, placeholder: "Add a clip to V1 to preview the timeline")
+        FramewiseProgramMonitor(
+            store: store,
+            placeholder: "Add a clip to V1 to preview the timeline",
+            onImportMedia: importMedia
+        )
     }
 }
 
@@ -2015,6 +2019,8 @@ struct MonitorPanel: View {
     var previewStatus = "Ready"
     var previewWarnings: [String] = []
     var onRetry: (() -> Void)? = nil
+    var emptyStateActionTitle: String? = nil
+    var onEmptyStateAction: (() -> Void)? = nil
     var videoAspectRatio: Double = 16.0 / 9.0
     var showsNativeControls = true
 
@@ -2160,6 +2166,19 @@ struct MonitorPanel: View {
                         VStack(spacing: 8) {
                             Image(systemName: "play.rectangle").font(.system(size: 30)).foregroundStyle(.gray)
                             Text(placeholder).font(.system(size: 11)).foregroundStyle(.secondary)
+                            if let emptyStateActionTitle, let onEmptyStateAction {
+                                Button(action: onEmptyStateAction) {
+                                    Label(
+                                        emptyStateActionTitle,
+                                        systemImage: emptyStateActionTitle.hasPrefix("Import")
+                                            ? "square.and.arrow.down"
+                                            : "plus"
+                                    )
+                                }
+                                .buttonStyle(.borderedProminent)
+                                .controlSize(.small)
+                                .padding(.top, 3)
+                            }
                         }
                     }
                 }
@@ -2174,12 +2193,43 @@ struct MonitorPanel: View {
 struct FramewiseProgramMonitor: View {
     @Bindable var store: EditorStore
     let placeholder: String
+    var onImportMedia: (() -> Void)? = nil
+
+    private var emptyStatePlaceholder: String {
+        if let asset = store.selectedAsset {
+            return asset.width > 0 && asset.height > 0
+                ? "Add the selected clip to start editing"
+                : "Add the selected audio to start editing"
+        }
+        if store.project.mediaAssets.isEmpty {
+            return onImportMedia == nil ? placeholder : "Import media to start editing"
+        }
+        return "Choose media in the Media Pool to start editing"
+    }
+
+    private var emptyStateActionTitle: String? {
+        if let asset = store.selectedAsset {
+            return asset.width > 0 && asset.height > 0
+                ? "Add Selected Clip to Timeline"
+                : "Add Selected Audio to Timeline"
+        }
+        if store.project.mediaAssets.isEmpty, onImportMedia != nil { return "Import Media…" }
+        return nil
+    }
+
+    private var emptyStateAction: (() -> Void)? {
+        if store.selectedAsset != nil {
+            return { store.addSelectedMediaToTimeline() }
+        }
+        if store.project.mediaAssets.isEmpty { return onImportMedia }
+        return nil
+    }
 
     var body: some View {
         MonitorPanel(
             player: store.programPlayer,
             hasMedia: !store.project.clips.isEmpty,
-            placeholder: placeholder,
+            placeholder: emptyStatePlaceholder,
             caption: store.visibleCaption,
             onSelectCaption: store.selectTranscriptCaption,
             titleOverlay: store.visibleTitle,
@@ -2187,6 +2237,8 @@ struct FramewiseProgramMonitor: View {
             previewStatus: store.programPreviewStatus,
             previewWarnings: store.programPreviewWarnings,
             onRetry: store.retryProgramPreview,
+            emptyStateActionTitle: emptyStateActionTitle,
+            onEmptyStateAction: emptyStateAction,
             videoAspectRatio: store.programAspectRatio,
             showsNativeControls: false
         )

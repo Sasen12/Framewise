@@ -130,6 +130,9 @@ final class EditorStore {
     @ObservationIgnored private var previewTask: Task<Void, Never>?
     @ObservationIgnored private var programLoadingTask: Task<Void, Never>?
     @ObservationIgnored private var programPreviewRequestToken: UUID?
+    @ObservationIgnored private var programPreviewSeekAnchorFrame: Int64?
+    @ObservationIgnored private var programPreviewSeekAnchorToken: UUID?
+    @ObservationIgnored private var programPreviewSeekAnchorRevision: UInt64 = 0
     @ObservationIgnored private var videoAdjustmentPreviewTask: Task<Void, Never>?
     @ObservationIgnored private var videoAdjustmentUndoSnapshot: ProjectDocument?
     @ObservationIgnored private var videoAdjustmentClipID: UUID?
@@ -345,10 +348,14 @@ final class EditorStore {
             forInterval: CMTime(seconds: TimelinePlaybackFollowPolicy.playheadUpdateInterval, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
-            guard let rational = try? RationalTime(time) else { return }
+            guard time.isValid else { return }
             Task { @MainActor [weak self] in
                 guard let self else { return }
-                playheadFrame = project.frameRate.frame(for: rational)
+                if let programPreviewSeekAnchorFrame {
+                    playheadFrame = programPreviewSeekAnchorFrame
+                } else if let currentTime = try? RationalTime(programPlayer.currentTime()) {
+                    playheadFrame = project.frameRate.frame(for: currentTime)
+                }
                 audioMeterReading = programPlayer.timeControlStatus == .playing
                     ? (previewAudioMeter?.snapshot() ?? .silence)
                     : .silence
@@ -2014,6 +2021,7 @@ final class EditorStore {
             status = "Select a timeline clip to split"
             return
         }
+        let splitFrame = playheadFrame
         do {
             let groupID = clip.linkedGroupID
             let linked = project.clips.filter { groupID != nil && $0.linkedGroupID == groupID }
@@ -2022,7 +2030,7 @@ final class EditorStore {
             var rightClips: [TimelineClip] = []
             let newGroupID = groupID.map { _ in UUID() }
             for linkedClip in toSplit {
-                var halves = try EditEngine.split(linkedClip, at: playheadFrame, frameRate: project.frameRate)
+                var halves = try EditEngine.split(linkedClip, at: splitFrame, frameRate: project.frameRate)
                 if groupID != nil {
                     halves.0.linkedGroupID = groupID
                     halves.1.linkedGroupID = newGroupID
@@ -2036,8 +2044,9 @@ final class EditorStore {
                 document.clips.append(contentsOf: leftClips + rightClips)
             }
             selectedClipID = rightClips.first(where: { $0.trackID == clip.trackID })?.id
+            playheadFrame = splitFrame
             rebuildProgramPreview()
-            status = "Split at frame \(playheadFrame)"
+            status = "Split at frame \(splitFrame)"
         } catch {
             present(error)
         }
@@ -2745,8 +2754,61 @@ final class EditorStore {
     }
 
     func seekProgram(to frame: Int64) {
-        let time = project.frameRate.time(forFrame: frame).cmTime
+        let targetFrame = min(project.durationFrames, max(0, frame))
+        if programPreviewSeekAnchorToken != nil {
+            programPreviewSeekAnchorFrame = targetFrame
+            programPreviewSeekAnchorRevision &+= 1
+        }
+        let time = project.frameRate.time(forFrame: targetFrame).cmTime
         programPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func restoreProgramPlayheadAfterPreviewRebuild(
+        anchorToken: UUID,
+        targetFrame: Int64,
+        revision: UInt64,
+        attempt: Int = 0
+    ) {
+        let boundedFrame = min(project.durationFrames, max(0, targetFrame))
+        playheadFrame = boundedFrame
+        let time = project.frameRate.time(forFrame: boundedFrame).cmTime
+        programPlayer.seek(to: time, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor [weak self] in
+                guard let self, self.programPreviewSeekAnchorToken == anchorToken else { return }
+                let latestRevision = self.programPreviewSeekAnchorRevision
+                let latestFrame = self.programPreviewSeekAnchorFrame ?? self.playheadFrame
+                if latestRevision != revision || latestFrame != boundedFrame {
+                    self.restoreProgramPlayheadAfterPreviewRebuild(
+                        anchorToken: anchorToken,
+                        targetFrame: latestFrame,
+                        revision: latestRevision
+                    )
+                    return
+                }
+                guard finished else {
+                    if attempt < 2 {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                            guard let self, self.programPreviewSeekAnchorToken == anchorToken else { return }
+                            self.restoreProgramPlayheadAfterPreviewRebuild(
+                                anchorToken: anchorToken,
+                                targetFrame: self.programPreviewSeekAnchorFrame ?? boundedFrame,
+                                revision: self.programPreviewSeekAnchorRevision,
+                                attempt: attempt + 1
+                            )
+                        }
+                    } else {
+                        self.playheadFrame = boundedFrame
+                        self.programPreviewSeekAnchorFrame = nil
+                        self.programPreviewSeekAnchorToken = nil
+                        self.status = "Preview could not seek to frame \(boundedFrame)"
+                    }
+                    return
+                }
+                self.playheadFrame = boundedFrame
+                self.programPreviewSeekAnchorFrame = nil
+                self.programPreviewSeekAnchorToken = nil
+            }
+        }
     }
 
     func export(to url: URL) async {
@@ -3182,6 +3244,8 @@ final class EditorStore {
         programPreviewWarnings = []
         guard !project.clips.isEmpty else {
             programPreviewRequestToken = nil
+            programPreviewSeekAnchorFrame = nil
+            programPreviewSeekAnchorToken = nil
             programPlayer.pause()
             programPlayer.replaceCurrentItem(with: nil)
             programItemStatusObservation = nil
@@ -3229,7 +3293,15 @@ final class EditorStore {
                             programLoadingTask?.cancel()
                             programLoadingTask = nil
                             programPreviewStatus = "Ready"
-                            seekProgram(to: playheadFrame)
+                            if let anchorToken = programPreviewSeekAnchorToken {
+                                restoreProgramPlayheadAfterPreviewRebuild(
+                                    anchorToken: anchorToken,
+                                    targetFrame: programPreviewSeekAnchorFrame ?? playheadFrame,
+                                    revision: programPreviewSeekAnchorRevision
+                                )
+                            } else {
+                                seekProgram(to: playheadFrame)
+                            }
                             prepareSourceAndWaveforms()
                         case AVPlayerItem.Status.failed.rawValue:
                             programLoadingTask?.cancel()
@@ -3241,6 +3313,12 @@ final class EditorStore {
                         }
                     }
                 }
+                // Capture after composition work finishes, so playback or manual
+                // scrubbing during the build remains the desired preview position.
+                let seekAnchorToken = UUID()
+                programPreviewSeekAnchorFrame = playheadFrame
+                programPreviewSeekAnchorToken = seekAnchorToken
+                programPreviewSeekAnchorRevision &+= 1
                 programPlayer.pause()
                 programPlayer.replaceCurrentItem(with: item)
                 programPreviewStatus = "Preparing"
