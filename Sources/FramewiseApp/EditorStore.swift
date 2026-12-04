@@ -48,19 +48,27 @@ final class EditorStore {
         case closeProject
     }
 
-    private(set) var project = ProjectDocument()
+    private(set) var project = ProjectDocument() {
+        didSet { timelineRenderRevision &+= 1 }
+    }
+    /// Changes only when timeline presentation data changes. Playback time is
+    /// intentionally excluded so the native timeline host is not rebuilt at
+    /// the playhead observer cadence.
+    private(set) var timelineRenderRevision: UInt64 = 0
     private(set) var entitlement: FramewiseEntitlement
     private(set) var isInWorkspace = false
     private(set) var projectURL: URL?
     private(set) var hasUnsavedChanges = false
     private(set) var selectedAssetID: UUID?
-    private(set) var selectedClipID: UUID?
-    private(set) var selectedTitleID: UUID?
-    private(set) var selectedCaptionID: UUID?
-    private(set) var selectedTimelineMarkerID: UUID?
+    private(set) var selectedClipID: UUID? { didSet { timelineRenderRevision &+= 1 } }
+    private(set) var selectedTitleID: UUID? { didSet { timelineRenderRevision &+= 1 } }
+    private(set) var selectedCaptionID: UUID? { didSet { timelineRenderRevision &+= 1 } }
+    private(set) var selectedTimelineMarkerID: UUID? { didSet { timelineRenderRevision &+= 1 } }
     private(set) var transcriptAssemblySelection: Set<UUID> = []
     private(set) var transcriptAssemblyOrder: [UUID] = []
-    private(set) var waveformPeaks: [UUID: [Float]] = [:]
+    private(set) var waveformPeaks: [UUID: [Float]] = [:] {
+        didSet { timelineRenderRevision &+= 1 }
+    }
     private(set) var normalizingClipID: UUID?
     private(set) var audioMeterReading = AudioMeterReading.silence
     private(set) var audioTrackMeterReadings: [UUID: AudioMeterReading] = [:]
@@ -290,10 +298,13 @@ final class EditorStore {
     }
     var programAspectRatio: Double {
         let visibleVideoTrackIDs = Set(project.tracks.filter { $0.kind == .video && !$0.isHidden }.map(\.id))
-        let orderedVideoClips = project.clips
-            .filter { $0.enabled && visibleVideoTrackIDs.contains($0.trackID) }
-            .sorted(by: { $0.timelineStartFrame < $1.timelineStartFrame })
-        guard let clip = orderedVideoClips.first,
+        var firstVisibleClip: TimelineClip?
+        for clip in project.clips where clip.enabled && visibleVideoTrackIDs.contains(clip.trackID) {
+            if firstVisibleClip == nil || clip.timelineStartFrame < firstVisibleClip!.timelineStartFrame {
+                firstVisibleClip = clip
+            }
+        }
+        guard let clip = firstVisibleClip,
               let asset = project.mediaAssets.first(where: { $0.id == clip.assetID }),
               asset.height > 0 else { return 16.0 / 9.0 }
         return Double(asset.width) / Double(asset.height)
@@ -331,7 +342,7 @@ final class EditorStore {
             errorMessage = "A previous recovery checkpoint could not be opened: \(message)"
         }
         timeObserverToken = programPlayer.addPeriodicTimeObserver(
-            forInterval: CMTime(value: 1, timescale: 25),
+            forInterval: CMTime(seconds: TimelinePlaybackFollowPolicy.playheadUpdateInterval, preferredTimescale: 600),
             queue: .main
         ) { [weak self] time in
             guard let rational = try? RationalTime(time) else { return }

@@ -23,6 +23,81 @@ public struct ProjectVisualFrameSample: Hashable, Sendable {
 public enum ProjectMediaVisionAnalyzer {
     private static let observationCache = ProjectMediaVisionObservationCache()
 
+    /// Samples at most three small frames from the selected clip's original
+    /// source range. The current playhead is included when it falls inside the
+    /// selected clip. These are source frames before timeline grading, effects,
+    /// transitions, overlays, or audio mixing.
+    public static func mentorSourceFrames(
+        for clip: TimelineClip,
+        asset: MediaAsset,
+        projectFrameRate: FrameRate,
+        focusFrame: Int64
+    ) async throws -> [ProjectVisualFrameSample] {
+        let rate = projectFrameRate.framesPerSecond
+        let startSeconds = clip.sourceIn.seconds
+        let clipDuration = Double(clip.durationFrames) / rate
+        guard rate > 0, startSeconds.isFinite, startSeconds >= 0,
+              clipDuration.isFinite, clipDuration > 0.08,
+              asset.duration.seconds.isFinite, asset.duration.seconds > startSeconds,
+              FileManager.default.isReadableFile(atPath: asset.path) else { return [] }
+
+        return try await Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            let sourceEnd = min(asset.duration.seconds, startSeconds + clipDuration)
+            guard sourceEnd - startSeconds > 0.04 else { return [] }
+
+            let focusIsInsideClip = focusFrame >= clip.timelineStartFrame && focusFrame < clip.timelineEndFrame
+            let focusFraction = focusIsInsideClip
+                ? Double(focusFrame - clip.timelineStartFrame) / Double(max(1, clip.durationFrames))
+                : 0.5
+            var fractions: [Double] = []
+            for fraction in [0.14, min(0.99, max(0, focusFraction)), 0.86].sorted() {
+                if let last = fractions.last, abs(last - fraction) < 0.08 { continue }
+                fractions.append(fraction)
+            }
+
+            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
+            generator.appliesPreferredTrackTransform = true
+            generator.maximumSize = CGSize(width: 512, height: 512)
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+            let sourceFrameRate = asset.nominalFrameRate.isFinite && asset.nominalFrameRate > 0
+                ? asset.nominalFrameRate
+                : rate
+
+            var samples: [ProjectVisualFrameSample] = []
+            for fraction in fractions.prefix(3) {
+                try Task.checkCancellation()
+                let requestedSeconds = startSeconds + (sourceEnd - startSeconds) * fraction
+                let frameAlignedSeconds = (requestedSeconds * sourceFrameRate).rounded() / sourceFrameRate
+                let safeSeconds = min(sourceEnd - 0.02, max(startSeconds, frameAlignedSeconds))
+                var actualTime = CMTime.invalid
+                guard let image = try? generator.copyCGImage(
+                    at: CMTime(seconds: safeSeconds, preferredTimescale: 600),
+                    actualTime: &actualTime
+                ), let sourceTime = try? RationalTime(actualTime),
+                   sourceTime.seconds >= startSeconds,
+                   sourceTime.seconds < sourceEnd else { continue }
+
+                let data = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(
+                    data,
+                    UTType.jpeg.identifier as CFString,
+                    1,
+                    nil
+                ) else { continue }
+                CGImageDestinationAddImage(
+                    destination,
+                    image,
+                    [kCGImageDestinationLossyCompressionQuality: 0.52] as CFDictionary
+                )
+                guard CGImageDestinationFinalize(destination), data.length <= 1_500_000 else { continue }
+                samples.append(ProjectVisualFrameSample(jpegData: data as Data, sourceTime: sourceTime))
+            }
+            return samples.sorted { $0.sourceTime.seconds < $1.sourceTime.seconds }
+        }.value
+    }
+
     static func isWithinSourceSegment(
         _ sourceTime: RationalTime,
         segment: ProjectEditorialFootageSegment,

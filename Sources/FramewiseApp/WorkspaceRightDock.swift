@@ -11,6 +11,7 @@ struct WorkspaceRightDock: View {
 
     @Bindable var store: EditorStore
     @Bindable var session: CreativeAssistantSession
+    let workspacePage: EditorWorkspacePage
     @Binding var showInspector: Bool
     @Binding var showAssistant: Bool
     let usesCompactTabs: Bool
@@ -96,7 +97,7 @@ struct WorkspaceRightDock: View {
     }
 
     private var assistantPanel: some View {
-        CreativeAssistantPanel(store: store, session: session) {
+        CreativeAssistantPanel(store: store, session: session, workspacePage: workspacePage) {
             showAssistant = false
         }
         .frame(maxHeight: .infinity)

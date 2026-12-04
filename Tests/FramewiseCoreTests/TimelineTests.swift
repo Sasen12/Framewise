@@ -1661,6 +1661,44 @@ struct TimelineTests {
         try EditEngine.validate(assembled)
     }
 
+    @Test
+    func mentorSourceFrameSamplingStaysInsideSelectedClipAndIncludesCurrentPlayhead() async throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "FramewiseMentorFrames-\(UUID().uuidString).mov")
+        defer { try? FileManager.default.removeItem(at: url) }
+        try await makeTinyVideoFile(at: url)
+
+        var project = ProjectDocument(name: "Mentor frame sample", frameRate: .fps25)
+        let videoTrack = try #require(project.videoTrack)
+        let asset = MediaAsset(
+            name: "Sample.mov",
+            path: url.path,
+            duration: RationalTime(value: 1, timescale: 1),
+            width: 64,
+            height: 36,
+            nominalFrameRate: 25
+        )
+        project.mediaAssets = [asset]
+        let clip = TimelineClip(
+            assetID: asset.id,
+            trackID: videoTrack.id,
+            timelineStartFrame: 50,
+            durationFrames: 25
+        )
+
+        let samples = try await ProjectMediaVisionAnalyzer.mentorSourceFrames(
+            for: clip,
+            asset: asset,
+            projectFrameRate: project.frameRate,
+            focusFrame: 62
+        )
+
+        #expect(samples.count == 3)
+        #expect(samples.map { $0.sourceTime.seconds } == samples.map { $0.sourceTime.seconds }.sorted())
+        #expect(samples.allSatisfy { $0.sourceTime.seconds >= 0 && $0.sourceTime.seconds < 1 })
+        #expect(samples.contains { abs($0.sourceTime.seconds - 0.48) < 0.02 })
+        #expect(samples.allSatisfy { !$0.jpegData.isEmpty && $0.jpegData.count <= 1_500_000 })
+    }
+
     private func makeTinyVideoFile(at url: URL) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [

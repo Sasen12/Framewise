@@ -193,6 +193,11 @@ struct CreativePlanningTests {
             session: session
         )
         let recorder = MentorStreamChunkRecorder()
+        let frames = [
+            ProjectVisualFrameSample(jpegData: Data([1, 2]), sourceTime: RationalTime(value: 30, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: Data([3, 4]), sourceTime: RationalTime(value: 60, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: Data([5, 6]), sourceTime: RationalTime(value: 90, timescale: 25))
+        ]
 
         let answer = try await provider.answerEditingMentorQuestion(
             "How do I split a clip?",
@@ -200,6 +205,7 @@ struct CreativePlanningTests {
             model: "mock-small",
             contextTokens: 4_096,
             responseStyle: .professional,
+            visualFrames: frames,
             onPartialResponse: { chunk in await recorder.append(chunk) }
         )
 
@@ -449,7 +455,14 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
                   systemMessage.contains("Verified Framewise help"),
                   systemMessage.contains("Command+B splits the selected clip at the playhead"),
                   let userMessage = messages[1]["content"] as? String,
-                  userMessage.contains("A path-free project snapshot.") else {
+                  userMessage.contains("A path-free project snapshot."),
+                  userMessage.contains("Visual evidence: 3 representative original-source frame(s) are attached"),
+                  userMessage.contains("source times 1.20 s, 2.40 s, 3.60 s"),
+                  messages[1]["images"] as? [String] == [
+                      Data([1, 2]).base64EncodedString(),
+                      Data([3, 4]).base64EncodedString(),
+                      Data([5, 6]).base64EncodedString()
+                  ] else {
                 throw MockOllamaError.invalidRequest("malformed local mentor request")
             }
             return Data([

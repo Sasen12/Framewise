@@ -586,7 +586,11 @@ public struct ProjectDocument: Codable, Identifiable, Sendable {
     }
 
     public var titles: [TitleOverlay]?
-    public var durationFrames: Int64 { max(clips.map(\.timelineEndFrame).max() ?? 0, titles?.map(\.endFrame).max() ?? 0) }
+    public var durationFrames: Int64 {
+        let clipEnd = clips.reduce(Int64(0)) { max($0, $1.timelineEndFrame) }
+        let titleEnd = (titles ?? []).reduce(Int64(0)) { max($0, $1.endFrame) }
+        return max(clipEnd, titleEnd)
+    }
     public var videoTrack: TimelineTrack? { tracks.first(where: { $0.kind == .video }) }
     public var audioTrack: TimelineTrack? { tracks.first(where: { $0.kind == .audio }) }
     public var titleTrack: TimelineTrack? { tracks.first(where: { $0.kind == .titles }) }

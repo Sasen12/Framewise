@@ -139,10 +139,8 @@ struct FramewiseApp: App {
                         )
                         .keyboardShortcut("2", modifiers: [.command, .option])
                     }
-                    if activeWorkspacePage == .edit {
-                        Toggle("AI Mentor", isOn: $showAssistant)
-                            .keyboardShortcut("3", modifiers: [.command, .option])
-                    }
+                    Toggle("AI Mentor", isOn: $showAssistant)
+                        .keyboardShortcut("3", modifiers: [.command, .option])
                     Divider()
                     Picker("Viewer", selection: $viewerLayout) {
                         Text("Source").tag("source")

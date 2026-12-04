@@ -38,14 +38,28 @@ struct FramewiseStudioShell: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Group {
-                switch page {
-                case .media: mediaWorkbench
-                case .cut: cutWorkbench
-                case .edit: editWorkbench
-                case .color: colorWorkbench
-                case .audio: audioWorkbench
-                case .deliver: deliverWorkbench
+            HStack(spacing: 0) {
+                Group {
+                    switch page {
+                    case .media: mediaWorkbench
+                    case .cut: cutWorkbench
+                    case .edit: editWorkbench
+                    case .color: colorWorkbench
+                    case .audio: audioWorkbench
+                    case .deliver: deliverWorkbench
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+                if page != .edit && showAssistant {
+                    WorkspaceResizeHandle(axis: .horizontal, initialValue: CGFloat(assistantPanelWidth)) {
+                        assistantPanelWidth = Double(min(470, max(255, $0)))
+                    }
+                    CreativeAssistantPanel(store: store, session: assistantSession, workspacePage: page) {
+                        showAssistant = false
+                    }
+                    .frame(width: CGFloat(assistantPanelWidth))
+                    .frame(maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -262,6 +276,7 @@ struct FramewiseStudioShell: View {
                         WorkspaceRightDock(
                             store: store,
                             session: assistantSession,
+                            workspacePage: page,
                             showInspector: $showInspector,
                             showAssistant: $showAssistant,
                             usesCompactTabs: compactDock,
@@ -421,20 +436,7 @@ struct FramewiseStudioShell: View {
     }
 
     private var programMonitor: some View {
-        MonitorPanel(
-            player: store.programPlayer,
-            hasMedia: !store.project.clips.isEmpty,
-            placeholder: "Add a video clip to the timeline",
-            caption: store.visibleCaption,
-            onSelectCaption: store.selectTranscriptCaption,
-            titleOverlay: store.visibleTitle,
-            captionStyle: store.project.captionStyle ?? CaptionStyle(),
-            previewStatus: store.programPreviewStatus,
-            previewWarnings: store.programPreviewWarnings,
-            onRetry: store.retryProgramPreview,
-            videoAspectRatio: store.programAspectRatio,
-            showsNativeControls: false
-        )
+        FramewiseProgramMonitor(store: store, placeholder: "Add a video clip to the timeline")
     }
 
     private var dockStatus: String {
@@ -487,6 +489,23 @@ struct FramewiseStudioShell: View {
                     .accessibilityLabel("\(item.title) workspace")
                     .accessibilityValue(page == item ? "Current workspace" : "Available")
                 }
+            }
+
+            if page != .edit {
+                Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1, height: 25)
+                Button { showAssistant.toggle() } label: {
+                    Image(systemName: showAssistant ? "bubble.left.and.bubble.right.fill" : "bubble.left.and.bubble.right")
+                        .font(.system(size: 14, weight: showAssistant ? .semibold : .regular))
+                        .foregroundStyle(showAssistant ? Color.white : Color.white.opacity(0.56))
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                        .overlay(alignment: .bottom) {
+                            Rectangle().fill(showAssistant ? FramewiseStudioPalette.accent : .clear).frame(height: 2)
+                        }
+                }
+                .buttonStyle(.plain)
+                .help(showAssistant ? "Hide Editing Mentor" : "Show Editing Mentor")
+                .accessibilityLabel(showAssistant ? "Hide Editing Mentor" : "Show Editing Mentor")
             }
 
             Spacer(minLength: 10)
@@ -590,8 +609,10 @@ private struct ResolveTransportBar: View {
     }
 
     var body: some View {
+        let currentTime = current
+        let totalDuration = duration
         HStack(spacing: 9) {
-            Text(framewiseTime(current))
+            Text(framewiseTime(currentTime))
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .monospacedDigit()
                 .frame(width: 78, alignment: .leading)
@@ -609,11 +630,11 @@ private struct ResolveTransportBar: View {
                 .help("Next frame · →")
             Button { seek(by: 15) } label: { Image(systemName: "goforward.15") }
                 .help("Forward 15 seconds")
-            Slider(value: Binding(get: { current }, set: seek(to:)), in: 0...max(duration, 0.001))
+            Slider(value: Binding(get: { currentTime }, set: seek(to:)), in: 0...max(totalDuration, 0.001))
                 .controlSize(.mini)
                 .tint(FramewiseStudioPalette.accent)
                 .accessibilityLabel(isSource ? "Scrub source clip" : "Scrub timeline")
-            Text(framewiseTime(duration))
+            Text(framewiseTime(totalDuration))
                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                 .monospacedDigit()
                 .frame(width: 78, alignment: .trailing)

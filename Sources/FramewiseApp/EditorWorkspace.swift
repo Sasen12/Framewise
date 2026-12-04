@@ -1,6 +1,7 @@
 import AVKit
 import AppKit
 import FramewiseCore
+import QuartzCore
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -1087,6 +1088,7 @@ struct EditorWorkspace: View {
                     WorkspaceRightDock(
                         store: store,
                         session: creativeAssistantSession,
+                        workspacePage: workspacePage,
                         showInspector: $showInspector,
                         showAssistant: $showAssistant,
                         usesCompactTabs: compactRightDock,
@@ -1140,18 +1142,6 @@ struct EditorWorkspace: View {
     private func showProgramForTimelineSelection() {
         guard viewerLayout != .program else { return }
         viewerLayoutRawValue = ViewerLayoutMode.program.rawValue
-    }
-
-    private func seekViewer(by offset: Double, sourceMode: Bool) {
-        let framesPerSecond = max(store.project.frameRate.framesPerSecond, 1)
-        if sourceMode {
-            let duration = max(0, store.selectedAsset?.duration.seconds ?? 0)
-            store.setSourcePlayhead(seconds: min(duration, max(0, store.sourcePlayheadSeconds + offset)))
-        } else {
-            let duration = max(0, Double(store.project.durationFrames) / framesPerSecond)
-            let current = Double(store.playheadFrame) / framesPerSecond
-            store.setPlayhead(seconds: min(duration, max(0, current + offset)))
-        }
     }
 
     private func viewerWorkspace(dividerWidth: CGFloat) -> some View {
@@ -1323,95 +1313,7 @@ struct EditorWorkspace: View {
     }
 
     private var viewerTransport: some View {
-        let sourceMode = viewerLayout == .source
-        let sourceDuration = max(store.selectedAsset?.duration.seconds ?? 0, 1)
-        let transportAvailable = sourceMode ? store.selectedAsset != nil : store.project.durationFrames > 0
-        let currentSeconds = sourceMode
-            ? store.sourcePlayheadSeconds
-            : Double(store.playheadFrame) / store.project.frameRate.framesPerSecond
-
-        return HStack(spacing: 10) {
-            Text(formatTime(currentSeconds))
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.primary)
-                .frame(minWidth: 76, alignment: .leading)
-
-            Spacer(minLength: 4)
-
-            Button { seekViewer(by: -15, sourceMode: sourceMode) } label: {
-                Image(systemName: "gobackward.15")
-            }
-            .disabled(!transportAvailable)
-            .accessibilityLabel("Skip back 15 seconds")
-            .help("Skip back 15 seconds")
-            Button {
-                if sourceMode { store.stepSourcePlayhead(byFrames: -1) }
-                else { store.stepPlayhead(byFrames: -1) }
-            } label: { Image(systemName: "backward.frame.fill") }
-                .disabled(!transportAvailable)
-                .accessibilityLabel(sourceMode ? "Previous source frame" : "Previous timeline frame")
-                .help(sourceMode ? "Previous source frame · Left Arrow" : "Previous timeline frame · Left Arrow")
-            Button {
-                if sourceMode { store.toggleSourcePlayback() }
-                else { store.toggleProgramPlayback() }
-            } label: {
-                Image(systemName: (sourceMode ? store.sourcePlayer.timeControlStatus : store.programPlayer.timeControlStatus) == .playing ? "pause.fill" : "play.fill")
-                    .font(.system(size: 13, weight: .semibold))
-                    .frame(width: 26, height: 22)
-            }
-            .disabled(!transportAvailable)
-            .help(sourceMode ? "Play or pause source · Space" : "Play or pause · Space")
-            Button {
-                if sourceMode { store.stepSourcePlayhead(byFrames: 1) }
-                else { store.stepPlayhead(byFrames: 1) }
-            } label: { Image(systemName: "forward.frame.fill") }
-                .disabled(!transportAvailable)
-                .accessibilityLabel(sourceMode ? "Next source frame" : "Next timeline frame")
-                .help(sourceMode ? "Next source frame · Right Arrow" : "Next timeline frame · Right Arrow")
-            Button { seekViewer(by: 15, sourceMode: sourceMode) } label: {
-                Image(systemName: "goforward.15")
-            }
-            .disabled(!transportAvailable)
-            .accessibilityLabel("Skip forward 15 seconds")
-            .help("Skip forward 15 seconds")
-
-            Spacer(minLength: 4)
-
-            Slider(value: Binding(
-                get: {
-                    sourceMode
-                        ? store.sourcePlayheadSeconds
-                        : Double(store.playheadFrame) / store.project.frameRate.framesPerSecond
-                },
-                set: { seconds in
-                    if sourceMode { store.setSourcePlayhead(seconds: seconds) }
-                    else { store.setPlayhead(seconds: seconds) }
-                }
-            ), in: 0...(sourceMode ? sourceDuration : max(Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond, 1)), onEditingChanged: { isEditing in
-                if !sourceMode { store.isProgramPlayheadScrubbing = isEditing }
-            })
-                .frame(maxWidth: 220)
-                .disabled(sourceMode && store.selectedAsset == nil)
-                .accessibilityLabel(sourceMode ? "Scrub the source clip" : "Scrub the project playhead")
-                .help(sourceMode ? "Scrub the source clip" : "Scrub the project playhead")
-
-            Text(formatTime(sourceMode ? (store.selectedAsset?.duration.seconds ?? 0) : Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond))
-                .font(.system(size: 10, design: .monospaced))
-                .monospacedDigit()
-                .foregroundStyle(.secondary)
-                .frame(minWidth: 76, alignment: .trailing)
-
-            if !sourceMode {
-                AudioMeterView(reading: store.audioMeterReading)
-                    .padding(.leading, 6)
-            }
-        }
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(.bar)
+        EditorViewerTransport(store: store, sourceMode: viewerLayout == .source)
     }
 
     private var statusBar: some View {
@@ -1543,20 +1445,7 @@ struct EditorWorkspace: View {
     }
 
     private var programMonitor: some View {
-        MonitorPanel(
-            player: store.programPlayer,
-            hasMedia: !store.project.clips.isEmpty,
-            placeholder: "Add a clip to V1 to preview the timeline",
-            caption: store.visibleCaption,
-            onSelectCaption: store.selectTranscriptCaption,
-            titleOverlay: store.visibleTitle,
-            captionStyle: store.project.captionStyle ?? CaptionStyle(),
-            previewStatus: store.programPreviewStatus,
-            previewWarnings: store.programPreviewWarnings,
-            onRetry: store.retryProgramPreview,
-            videoAspectRatio: store.programAspectRatio,
-            showsNativeControls: false
-        )
+        FramewiseProgramMonitor(store: store, placeholder: "Add a clip to V1 to preview the timeline")
     }
 }
 
@@ -2280,6 +2169,135 @@ struct MonitorPanel: View {
     }
 }
 
+/// Keeps playhead-driven caption changes inside the viewer subtree. Parents can
+/// compose this view without reading `playheadFrame` during workspace layout.
+struct FramewiseProgramMonitor: View {
+    @Bindable var store: EditorStore
+    let placeholder: String
+
+    var body: some View {
+        MonitorPanel(
+            player: store.programPlayer,
+            hasMedia: !store.project.clips.isEmpty,
+            placeholder: placeholder,
+            caption: store.visibleCaption,
+            onSelectCaption: store.selectTranscriptCaption,
+            titleOverlay: store.visibleTitle,
+            captionStyle: store.project.captionStyle ?? CaptionStyle(),
+            previewStatus: store.programPreviewStatus,
+            previewWarnings: store.programPreviewWarnings,
+            onRetry: store.retryProgramPreview,
+            videoAspectRatio: store.programAspectRatio,
+            showsNativeControls: false
+        )
+    }
+}
+
+/// Owns the fast-changing playback time and meter bindings so a playing clip
+/// does not invalidate the editor's full workspace composition.
+private struct EditorViewerTransport: View {
+    @Bindable var store: EditorStore
+    let sourceMode: Bool
+
+    private var framesPerSecond: Double { max(store.project.frameRate.framesPerSecond, 1) }
+    private var duration: Double {
+        sourceMode
+            ? max(store.selectedAsset?.duration.seconds ?? 0, 1)
+            : max(Double(store.project.durationFrames) / framesPerSecond, 1)
+    }
+    private var currentSeconds: Double {
+        sourceMode ? store.sourcePlayheadSeconds : Double(store.playheadFrame) / framesPerSecond
+    }
+    private var isPlaying: Bool {
+        (sourceMode ? store.sourcePlayer : store.programPlayer).timeControlStatus == .playing
+    }
+    private var transportAvailable: Bool {
+        sourceMode ? store.selectedAsset != nil : store.project.durationFrames > 0
+    }
+
+    var body: some View {
+        let playheadSeconds = currentSeconds
+        let totalDuration = duration
+        HStack(spacing: 10) {
+            Text(formatTime(playheadSeconds))
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.primary)
+                .frame(minWidth: 76, alignment: .leading)
+
+            Spacer(minLength: 4)
+
+            Button { seek(by: -15) } label: { Image(systemName: "gobackward.15") }
+                .disabled(!transportAvailable)
+                .accessibilityLabel("Skip back 15 seconds")
+                .help("Skip back 15 seconds")
+            Button {
+                if sourceMode { store.stepSourcePlayhead(byFrames: -1) }
+                else { store.stepPlayhead(byFrames: -1) }
+            } label: { Image(systemName: "backward.frame.fill") }
+                .disabled(!transportAvailable)
+                .accessibilityLabel(sourceMode ? "Previous source frame" : "Previous timeline frame")
+                .help(sourceMode ? "Previous source frame · Left Arrow" : "Previous timeline frame · Left Arrow")
+            Button {
+                if sourceMode { store.toggleSourcePlayback() }
+                else { store.toggleProgramPlayback() }
+            } label: {
+                Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    .font(.system(size: 13, weight: .semibold))
+                    .frame(width: 26, height: 22)
+            }
+            .disabled(!transportAvailable)
+            .help(sourceMode ? "Play or pause source · Space" : "Play or pause · Space")
+            Button {
+                if sourceMode { store.stepSourcePlayhead(byFrames: 1) }
+                else { store.stepPlayhead(byFrames: 1) }
+            } label: { Image(systemName: "forward.frame.fill") }
+                .disabled(!transportAvailable)
+                .accessibilityLabel(sourceMode ? "Next source frame" : "Next timeline frame")
+                .help(sourceMode ? "Next source frame · Right Arrow" : "Next timeline frame · Right Arrow")
+            Button { seek(by: 15) } label: { Image(systemName: "goforward.15") }
+                .disabled(!transportAvailable)
+                .accessibilityLabel("Skip forward 15 seconds")
+                .help("Skip forward 15 seconds")
+
+            Spacer(minLength: 4)
+
+            Slider(value: Binding(get: { playheadSeconds }, set: seek(to:)), in: 0...totalDuration, onEditingChanged: { isEditing in
+                if !sourceMode { store.isProgramPlayheadScrubbing = isEditing }
+            })
+                .frame(maxWidth: 220)
+                .disabled(sourceMode && store.selectedAsset == nil)
+                .accessibilityLabel(sourceMode ? "Scrub the source clip" : "Scrub the project playhead")
+                .help(sourceMode ? "Scrub the source clip" : "Scrub the project playhead")
+
+            Text(formatTime(totalDuration))
+                .font(.system(size: 10, design: .monospaced))
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .frame(minWidth: 76, alignment: .trailing)
+
+            if !sourceMode {
+                AudioMeterView(reading: store.audioMeterReading)
+                    .padding(.leading, 6)
+            }
+        }
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(.bar)
+    }
+
+    private func seek(by offset: Double) {
+        seek(to: min(duration, max(0, currentSeconds + offset)))
+    }
+
+    private func seek(to seconds: Double) {
+        if sourceMode { store.setSourcePlayhead(seconds: seconds) }
+        else { store.setPlayhead(seconds: seconds) }
+    }
+}
+
 func previewColor(_ color: RGBAColor) -> Color {
     Color(.sRGB, red: color.red, green: color.green, blue: color.blue, opacity: color.alpha)
 }
@@ -2313,6 +2331,297 @@ private struct NativePlayerView: NSViewRepresentable {
     }
 }
 
+/// Hosts the timeline content in a native scroll view. Smooth playback follow
+/// moves the clip view at display refresh using AVPlayer's playback clock.
+/// Playback-only changes update a lightweight AppKit playhead overlay and never
+/// replace the hosted clips, filmstrips or waveforms.
+private struct TimelineNativeContentSignature: Equatable {
+    let revision: UInt64
+    let contentWidth: CGFloat
+    let contentHeight: CGFloat
+    let pixelsPerSecond: Double
+    let trackHeight: CGFloat
+    let trackIDs: [UUID]
+    let trackFrames: [UUID: CGRect]
+    let snappingEnabled: Bool
+    let editingTool: TimelineEditTool
+    let isExpanded: Bool
+}
+
+@MainActor
+private struct TimelineNativeHorizontalScrollView<Content: View>: NSViewRepresentable {
+    let content: Content
+    let contentSignature: TimelineNativeContentSignature
+    let contentWidth: CGFloat
+    let contentHeight: CGFloat
+    let viewportWidth: CGFloat
+    let pixelsPerSecond: Double
+    let rulerHeight: CGFloat
+    let mode: TimelineScrollMode
+    let isScrubbing: Bool
+    let player: AVPlayer
+    let controller: TimelinePlaybackScrollController
+
+    func makeCoordinator() -> Coordinator {
+        let coordinator = Coordinator()
+        coordinator.controller = controller
+        return coordinator
+    }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scrollView = NSScrollView()
+        scrollView.drawsBackground = false
+        scrollView.backgroundColor = .clear
+        scrollView.borderType = .noBorder
+        scrollView.hasHorizontalScroller = false
+        scrollView.hasVerticalScroller = false
+        scrollView.horizontalScrollElasticity = .none
+        scrollView.verticalScrollElasticity = .none
+
+        let hostingView = NSHostingView(rootView: hostedContent)
+        hostingView.sizingOptions = []
+        hostingView.frame = NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight)
+        scrollView.documentView = hostingView
+        context.coordinator.hostingView = hostingView
+        context.coordinator.contentSignature = contentSignature
+
+        let playheadOverlay = TimelinePlayheadOverlayView(frame: scrollView.contentView.frame)
+        playheadOverlay.autoresizingMask = [.width, .height]
+        scrollView.addSubview(playheadOverlay, positioned: .above, relativeTo: scrollView.contentView)
+        context.coordinator.playheadOverlay = playheadOverlay
+
+        controller.attach(to: scrollView, player: player, overlay: playheadOverlay)
+        controller.configure(
+            contentWidth: contentWidth,
+            viewportWidth: viewportWidth,
+            pixelsPerSecond: pixelsPerSecond,
+            mode: mode,
+            isScrubbing: isScrubbing,
+            rulerHeight: rulerHeight
+        )
+        return scrollView
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        if context.coordinator.contentSignature != contentSignature {
+            context.coordinator.hostingView?.rootView = hostedContent
+            context.coordinator.contentSignature = contentSignature
+        }
+        let hostingFrame = NSRect(x: 0, y: 0, width: contentWidth, height: contentHeight)
+        if context.coordinator.hostingView?.frame != hostingFrame {
+            context.coordinator.hostingView?.frame = hostingFrame
+        }
+        controller.attach(to: scrollView, player: player, overlay: context.coordinator.playheadOverlay)
+        controller.configure(
+            contentWidth: contentWidth,
+            viewportWidth: viewportWidth,
+            pixelsPerSecond: pixelsPerSecond,
+            mode: mode,
+            isScrubbing: isScrubbing,
+            rulerHeight: rulerHeight
+        )
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.hostingView = nil
+        coordinator.playheadOverlay?.removeFromSuperview()
+        coordinator.playheadOverlay = nil
+        coordinator.controller?.detach(from: scrollView)
+    }
+
+    private var hostedContent: AnyView {
+        AnyView(content.frame(width: contentWidth, height: contentHeight, alignment: .topLeading))
+    }
+
+    final class Coordinator {
+        var hostingView: NSHostingView<AnyView>?
+        var playheadOverlay: TimelinePlayheadOverlayView?
+        var contentSignature: TimelineNativeContentSignature?
+        weak var controller: TimelinePlaybackScrollController?
+    }
+}
+
+/// A tiny AppKit overlay keeps the moving playhead out of the SwiftUI clip
+/// hierarchy. It is redrawn in a viewport-sized layer, not across the timeline.
+@MainActor
+private final class TimelinePlayheadOverlayView: NSView {
+    private var viewportX: CGFloat = -.greatestFiniteMagnitude
+    private var rulerHeight: CGFloat = 25
+
+    override var isFlipped: Bool { true }
+
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    func update(contentX: Double, scrollOffset: Double, rulerHeight: CGFloat) {
+        let nextX = CGFloat(contentX - scrollOffset)
+        guard nextX.isFinite else { return }
+        guard abs(nextX - viewportX) >= 0.08 || self.rulerHeight != rulerHeight else { return }
+        viewportX = nextX
+        self.rulerHeight = rulerHeight
+        needsDisplay = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard viewportX >= -1, viewportX <= bounds.width + 1 else { return }
+        NSColor.systemRed.setFill()
+        NSBezierPath(rect: NSRect(x: viewportX - 0.7, y: rulerHeight - 2, width: 1.4, height: max(0, bounds.height - rulerHeight + 2))).fill()
+        let head = NSBezierPath()
+        head.move(to: NSPoint(x: viewportX - 5, y: 0))
+        head.line(to: NSPoint(x: viewportX + 5, y: 0))
+        head.line(to: NSPoint(x: viewportX, y: 8))
+        head.close()
+        head.fill()
+    }
+}
+
+@MainActor
+private final class TimelinePlaybackScrollController: NSObject {
+    private weak var scrollView: NSScrollView?
+    private weak var player: AVPlayer?
+    private weak var overlay: TimelinePlayheadOverlayView?
+    private var displayLink: CADisplayLink?
+    private var playerStatusObservation: NSKeyValueObservation?
+    private var boundsObserver: NSObjectProtocol?
+    private var contentWidth = 0.0
+    private var viewportWidth = 0.0
+    private var pixelsPerSecond = 18.0
+    private var mode = TimelineScrollMode.pageScroll
+    private var isScrubbing = false
+    private var rulerHeight = 25.0
+    private var lastPlayheadSeconds = 0.0
+
+    func attach(to scrollView: NSScrollView, player: AVPlayer, overlay: TimelinePlayheadOverlayView?) {
+        if self.scrollView === scrollView, self.player === player {
+            self.overlay = overlay
+            return
+        }
+        detach(from: self.scrollView)
+        self.scrollView = scrollView
+        self.player = player
+        self.overlay = overlay
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        boundsObserver = NotificationCenter.default.addObserver(
+            forName: NSView.boundsDidChangeNotification,
+            object: scrollView.contentView,
+            queue: .main
+        ) { [weak self] _ in
+            // The notification queue is explicitly main. Updating the tiny
+            // AppKit playhead overlay synchronously avoids enqueueing another
+            // main-actor task for every display-link scroll tick.
+            MainActor.assumeIsolated { self?.updateOverlay() }
+        }
+
+        let displayLink = scrollView.displayLink(target: self, selector: #selector(displayLinkDidRefresh(_:)))
+        displayLink.add(to: .main, forMode: .common)
+        displayLink.isPaused = true
+        self.displayLink = displayLink
+
+        playerStatusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+            DispatchQueue.main.async { [weak self, weak player] in
+                guard let self, let player else { return }
+                self.refreshDisplayLinkState(isPlaying: player.timeControlStatus == .playing)
+            }
+        }
+    }
+
+    func configure(
+        contentWidth: CGFloat,
+        viewportWidth: CGFloat,
+        pixelsPerSecond: Double,
+        mode: TimelineScrollMode,
+        isScrubbing: Bool,
+        rulerHeight: CGFloat
+    ) {
+        self.contentWidth = Double(contentWidth)
+        self.viewportWidth = Double(viewportWidth)
+        self.pixelsPerSecond = pixelsPerSecond
+        self.mode = mode
+        self.isScrubbing = isScrubbing
+        self.rulerHeight = Double(rulerHeight)
+        refreshDisplayLinkState(isPlaying: player?.timeControlStatus == .playing)
+    }
+
+    var currentOffset: Double {
+        Double(scrollView?.contentView.bounds.origin.x ?? 0)
+    }
+
+    func scrollToStart() {
+        scroll(to: 0)
+    }
+
+    func scrollPlayheadToLeading(_ contentX: Double) {
+        scroll(to: contentX)
+    }
+
+    func detach(from scrollView: NSScrollView?) {
+        guard self.scrollView === scrollView || scrollView == nil else { return }
+        displayLink?.invalidate()
+        displayLink = nil
+        playerStatusObservation?.invalidate()
+        playerStatusObservation = nil
+        if let boundsObserver { NotificationCenter.default.removeObserver(boundsObserver) }
+        boundsObserver = nil
+        self.scrollView = nil
+        player = nil
+        overlay = nil
+    }
+
+    private func refreshDisplayLinkState(isPlaying: Bool) {
+        // All modes use the display link for the playhead marker. Only Smooth
+        // Scroll moves the timeline viewport on every refresh.
+        displayLink?.isPaused = isScrubbing || !isPlaying
+    }
+
+    func setPlayhead(seconds: Double, rulerHeight: CGFloat) {
+        guard seconds.isFinite else { return }
+        lastPlayheadSeconds = max(0, seconds)
+        self.rulerHeight = Double(rulerHeight)
+        updateOverlay()
+    }
+
+    private func scroll(to contentX: Double) {
+        guard let scrollView else { return }
+        let targetOffset = min(max(0, contentX), max(0, contentWidth - viewportWidth))
+        let clipView = scrollView.contentView
+        clipView.scroll(to: NSPoint(x: targetOffset, y: clipView.bounds.origin.y))
+        scrollView.reflectScrolledClipView(clipView)
+        updateOverlay()
+    }
+
+    @objc private func displayLinkDidRefresh(_ displayLink: CADisplayLink) {
+        guard !isScrubbing, let player, player.timeControlStatus == .playing else {
+            displayLink.isPaused = true
+            return
+        }
+
+        let seconds = player.currentTime().seconds
+        guard seconds.isFinite else { return }
+        lastPlayheadSeconds = max(0, seconds)
+        if mode == .smoothScroll, let scrollView {
+            let targetOffset = TimelinePlaybackFollowPolicy.smoothFollowOffset(
+                playheadSeconds: seconds,
+                pixelsPerSecond: pixelsPerSecond,
+                viewportWidth: viewportWidth,
+                contentWidth: contentWidth
+            )
+            let clipView = scrollView.contentView
+            if abs(Double(clipView.bounds.origin.x) - targetOffset) >= 0.05 {
+                clipView.scroll(to: NSPoint(x: targetOffset, y: clipView.bounds.origin.y))
+            }
+        }
+        updateOverlay()
+    }
+
+    private func updateOverlay() {
+        let offset = Double(scrollView?.contentView.bounds.origin.x ?? 0)
+        overlay?.update(
+            contentX: lastPlayheadSeconds * pixelsPerSecond,
+            scrollOffset: offset,
+            rulerHeight: CGFloat(rulerHeight)
+        )
+    }
+}
+
 private extension TimelineScrollMode {
     var toolbarTitle: String {
         switch self {
@@ -2331,18 +2640,7 @@ private extension TimelineScrollMode {
     }
 }
 
-@MainActor
-private final class TimelineAutoScrollThrottle {
-    private var lastSmoothFollowTime = 0.0
-
-    func shouldSmoothFollow(at time: Double) -> Bool {
-        guard time - lastSmoothFollowTime >= 0.10 else { return false }
-        lastSmoothFollowTime = time
-        return true
-    }
-}
-
-private enum TimelineEditTool: String {
+private enum TimelineEditTool: String, Equatable {
     case select
     case trim
     case blade
@@ -2579,10 +2877,9 @@ struct TimelinePanel: View {
     @AppStorage("Framewise.Timeline.scrollMode") private var scrollModeRawValue = TimelineScrollMode.pageScroll.rawValue
     @State private var trackFrames: [UUID: CGRect] = [:]
     @State private var timelineViewportWidth = 0.0
-    @State private var timelineScrollOffset = 0.0
     @State private var fitRequestID = 0
     @State private var editingTool = TimelineEditTool.select
-    @State private var autoScrollThrottle = TimelineAutoScrollThrottle()
+    @State private var playbackScrollController = TimelinePlaybackScrollController()
     @FocusState private var timelineHasKeyboardFocus: Bool
 
     private var framesPerSecond: Double { store.project.frameRate.framesPerSecond }
@@ -2637,7 +2934,8 @@ struct TimelinePanel: View {
                 let visibleTrackHeight = fittedTrackHeight
                 let activeScrollMode = TimelineScrollMode(rawValue: scrollModeRawValue) ?? .pageScroll
                 let horizontalViewportWidth = max(180, geometry.size.width - trackRailWidth)
-                let playheadContentX = max(0, Double(store.playheadFrame) / framesPerSecond * pixelsPerSecond)
+                let rulerHeight: CGFloat = isExpanded ? 36 : 25
+                let timelineContentHeight = rulerHeight + 2 + visibleTrackHeight * trackCount
                 ScrollView(.vertical) {
                     HStack(alignment: .top, spacing: 0) {
                         VStack(spacing: 0) {
@@ -2657,6 +2955,14 @@ struct TimelinePanel: View {
                                     isExpanded: isExpanded
                                 )
                                 .frame(height: visibleTrackHeight)
+                                .background {
+                                    GeometryReader { rowGeometry in
+                                        Color.clear.preference(
+                                            key: TimelineTrackFramePreferenceKey.self,
+                                            value: [track.id: rowGeometry.frame(in: .global)]
+                                        )
+                                    }
+                                }
                             }
                         }
                         // Resolve uses a compact, fixed track-control rail beside the time ruler.
@@ -2664,166 +2970,50 @@ struct TimelinePanel: View {
                         .background(Color(nsColor: .controlBackgroundColor).opacity(0.32))
                         .overlay(alignment: .trailing) { Rectangle().fill(.white.opacity(0.08)).frame(width: 1) }
 
-                        ScrollViewReader { scrollProxy in
-                            ScrollView(.horizontal) {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    TimelineRuler(
-                                        store: store,
-                                        framesPerSecond: framesPerSecond,
-                                        pixelsPerSecond: pixelsPerSecond,
-                                        durationSeconds: durationSeconds,
-                                        contentWidth: timelineWidth,
-                                        height: isExpanded ? 36 : 25
-                                    )
-                                    .frame(width: timelineWidth, height: isExpanded ? 36 : 25)
-                                    .id("timeline-start")
-
-                                    // Measure a fixed content origin so manually
-                                    // scrolling does not depend on the moving
-                                    // playhead marker's layout update timing.
-                                    Color.clear
-                                        .frame(width: 1, height: 1)
-                                        .background {
-                                            GeometryReader { originGeometry in
-                                                Color.clear.preference(
-                                                    key: TimelineScrollOriginPreferenceKey.self,
-                                                    value: originGeometry.frame(in: .named("FramewiseTimelineScrollViewport")).minX
-                                                )
-                                            }
-                                        }
-                                        .allowsHitTesting(false)
-
-                                    // This is a real one-point row in the scroll
-                                    // content, not an offset overlay. Its target
-                                    // follows the playhead for page/smooth moves.
-                                    HStack(spacing: 0) {
-                                        Color.clear.frame(width: playheadContentX)
-                                        Color.clear
-                                            .frame(width: 1, height: 1)
-                                            .id("timeline-playhead-follow")
-                                    }
-                                    .frame(width: timelineWidth, height: 1, alignment: .leading)
-                                    .allowsHitTesting(false)
-
-                                    ForEach(orderedTracks) { track in
-                                        TimelineTrackRow(
-                                            track: track,
-                                            clips: store.project.clips.filter { $0.trackID == track.id },
-                                            captions: track.kind == .captions ? store.project.captions : [],
-                                            titles: track.kind == .titles ? (store.project.titles ?? []).filter { $0.trackID == track.id } : [],
-                                            assets: store.project.mediaAssets,
-                                            waveformPeaks: store.waveformPeaks,
-                                            selectedClipID: store.selectedClipID,
-                                            selectedTitleID: store.selectedTitleID,
-                                            selectedCaptionID: store.selectedCaptionID,
-                                            frameRate: framesPerSecond,
-                                            pixelsPerSecond: pixelsPerSecond,
-                                            trackHeight: visibleTrackHeight,
-                                            isExpanded: isExpanded,
-                                            contentWidth: timelineWidth,
-                                            playheadFrame: store.playheadFrame,
-                                            snappingEnabled: snappingEnabled,
-                                            editingTool: editingTool,
-                                            trackFrames: trackFrames,
-                                            onSelect: { store.selectClip($0) },
-                                            onBladeSplit: { clip, frame in
-                                                store.selectClip(clip)
-                                                store.setPlayhead(seconds: Double(frame) / framesPerSecond)
-                                                store.splitSelectedClip()
-                                            },
-                                            onSelectCaption: { store.selectTranscriptCaption($0.id) },
-                                            onTrim: store.trimClip,
-                                            onSelectTitle: store.selectTitle,
-                                            onMoveTitle: store.moveTitle,
-                                            onResizeTitle: store.resizeTitle,
-                                            onDeleteTitle: { title in
-                                                store.selectTitle(title)
-                                                store.deleteSelectedTitle()
-                                            },
-                                            onMoveClip: { clipID, delta, destinationTrackID in
-                                                guard let clip = store.project.clips.first(where: { $0.id == clipID }),
-                                                      delta != 0 || destinationTrackID != clip.trackID else { return }
-                                                store.moveClip(
-                                                    clipID,
-                                                    by: delta,
-                                                    toTrackID: destinationTrackID,
-                                                    snapping: snappingEnabled,
-                                                    toleranceFrames: Int64((7 / pixelsPerSecond * framesPerSecond).rounded())
-                                                )
-                                            },
-                                            onDeleteClip: { clip in
-                                                store.selectClip(clip)
-                                                store.deleteSelectedClip()
-                                            },
-                                            onDropAsset: { assetID, frame in
-                                                store.addMediaToTimeline(assetID: assetID, trackID: track.id, at: frame)
-                                            },
-                                            onDropClip: { clipID, proposedStartFrame in
-                                                guard let clip = store.project.clips.first(where: { $0.id == clipID }) else { return }
-                                                store.moveClip(
-                                                    clipID,
-                                                    by: proposedStartFrame - clip.timelineStartFrame,
-                                                    toTrackID: track.id,
-                                                    snapping: snappingEnabled,
-                                                    toleranceFrames: Int64((7 / pixelsPerSecond * framesPerSecond).rounded())
-                                                )
-                                            }
-                                        )
-                                        .background {
-                                            GeometryReader { rowGeometry in
-                                                Color.clear.preference(
-                                                    key: TimelineTrackFramePreferenceKey.self,
-                                                    value: [track.id: rowGeometry.frame(in: .global)]
-                                                )
-                                            }
-                                            .allowsHitTesting(false)
-                                        }
-                                    }
-                                }
-                                .padding(.trailing, 12)
-                            }
-                            .coordinateSpace(name: "FramewiseTimelineScrollViewport")
-                            .frame(width: horizontalViewportWidth, alignment: .leading)
-                            .scrollIndicators(.hidden)
+                        TimelineNativeHorizontalScrollView(
+                            content: timelineContent(
+                                timelineWidth: timelineWidth,
+                                trackHeight: visibleTrackHeight,
+                                isExpanded: isExpanded
+                            ),
+                            contentSignature: TimelineNativeContentSignature(
+                                revision: store.timelineRenderRevision,
+                                contentWidth: CGFloat(timelineWidth + 12),
+                                contentHeight: timelineContentHeight,
+                                pixelsPerSecond: pixelsPerSecond,
+                                trackHeight: visibleTrackHeight,
+                                trackIDs: orderedTracks.map(\.id),
+                                trackFrames: trackFrames,
+                                snappingEnabled: snappingEnabled,
+                                editingTool: editingTool,
+                                isExpanded: isExpanded
+                            ),
+                            contentWidth: CGFloat(timelineWidth + 12),
+                            contentHeight: timelineContentHeight,
+                            viewportWidth: horizontalViewportWidth,
+                            pixelsPerSecond: pixelsPerSecond,
+                            rulerHeight: rulerHeight,
+                            mode: activeScrollMode,
+                            isScrubbing: store.isProgramPlayheadScrubbing,
+                            player: store.programPlayer,
+                            controller: playbackScrollController
+                        )
+                            .frame(width: horizontalViewportWidth, height: timelineContentHeight, alignment: .leading)
                             .onChange(of: fitRequestID) { _, _ in
-                                scrollProxy.scrollTo("timeline-start", anchor: .leading)
+                                playbackScrollController.scrollToStart()
                             }
-                            .onPreferenceChange(TimelineScrollOriginPreferenceKey.self) { originX in
-                                guard originX.isFinite else { return }
-                                timelineScrollOffset = max(0, -Double(originX))
-                            }
-                            .onChange(of: store.playheadFrame) { previousFrame, frame in
-                                guard TimelinePlaybackFollowPolicy.isContinuousPlayback(
-                                    frame: frame,
-                                    previousFrame: previousFrame,
+                            .overlay {
+                                TimelinePlaybackFollowObserver(
+                                    store: store,
                                     framesPerSecond: framesPerSecond,
-                                    isPlaying: store.programPlayer.timeControlStatus == .playing,
-                                    isScrubbing: store.isProgramPlayheadScrubbing
-                                ) else { return }
-
-                                let contentX = Double(frame) / framesPerSecond * pixelsPerSecond
-                                let playheadX = contentX - timelineScrollOffset
-                                let action = activeScrollMode.followAction(
-                                    playheadX: playheadX,
+                                    pixelsPerSecond: pixelsPerSecond,
                                     viewportWidth: Double(horizontalViewportWidth),
-                                    isPlaybackAdvance: true
+                                    rulerHeight: rulerHeight,
+                                    mode: activeScrollMode,
+                                    controller: playbackScrollController
                                 )
-                                switch action {
-                                case .none:
-                                    break
-                                case .page:
-                                    scrollProxy.scrollTo("timeline-playhead-follow", anchor: .leading)
-                                case .smooth:
-                                    guard autoScrollThrottle.shouldSmoothFollow(at: ProcessInfo.processInfo.systemUptime) else { return }
-                                    withAnimation(.linear(duration: 0.10)) {
-                                        scrollProxy.scrollTo(
-                                            "timeline-playhead-follow",
-                                            anchor: UnitPoint(x: 0.34, y: 0)
-                                        )
-                                    }
-                                }
+                                .frame(width: 0, height: 0)
                             }
-                        }
                     }
                     .frame(minWidth: geometry.size.width, alignment: .leading)
                     .padding(.vertical, 4)
@@ -2842,7 +3032,7 @@ struct TimelinePanel: View {
                     fitTimelineOnFirstOpenIfNeeded(availableWidth: availableWidth)
                 }
             }
-            timelineStatusStrip
+            TimelineStatusStrip(store: store, framesPerSecond: framesPerSecond)
         }
         .focusable()
         .focused($timelineHasKeyboardFocus)
@@ -2869,6 +3059,91 @@ struct TimelinePanel: View {
         UserDefaults.standard.set(true, forKey: key)
     }
 
+    private func timelineContent(
+        timelineWidth: Double,
+        trackHeight: CGFloat,
+        isExpanded: Bool
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            TimelineRuler(
+                store: store,
+                framesPerSecond: framesPerSecond,
+                pixelsPerSecond: pixelsPerSecond,
+                durationSeconds: durationSeconds,
+                contentWidth: timelineWidth,
+                height: isExpanded ? 36 : 25
+            )
+            .frame(width: timelineWidth, height: isExpanded ? 36 : 25)
+
+            ForEach(orderedTracks) { track in
+                TimelineTrackRow(
+                    track: track,
+                    clips: store.project.clips.filter { $0.trackID == track.id },
+                    captions: track.kind == .captions ? store.project.captions : [],
+                    titles: track.kind == .titles ? (store.project.titles ?? []).filter { $0.trackID == track.id } : [],
+                    assets: store.project.mediaAssets,
+                    waveformPeaks: store.waveformPeaks,
+                    selectedClipID: store.selectedClipID,
+                    selectedTitleID: store.selectedTitleID,
+                    selectedCaptionID: store.selectedCaptionID,
+                    frameRate: framesPerSecond,
+                    pixelsPerSecond: pixelsPerSecond,
+                    trackHeight: trackHeight,
+                    isExpanded: isExpanded,
+                    contentWidth: timelineWidth,
+                    snappingEnabled: snappingEnabled,
+                    editingTool: editingTool,
+                    trackFrames: trackFrames,
+                    currentPlayheadFrame: { store.playheadFrame },
+                    onSelect: { store.selectClip($0) },
+                    onBladeSplit: { clip, frame in
+                        store.selectClip(clip)
+                        store.setPlayhead(seconds: Double(frame) / framesPerSecond)
+                        store.splitSelectedClip()
+                    },
+                    onSelectCaption: { store.selectTranscriptCaption($0.id) },
+                    onTrim: store.trimClip,
+                    onSelectTitle: store.selectTitle,
+                    onMoveTitle: store.moveTitle,
+                    onResizeTitle: store.resizeTitle,
+                    onDeleteTitle: { title in
+                        store.selectTitle(title)
+                        store.deleteSelectedTitle()
+                    },
+                    onMoveClip: { clipID, delta, destinationTrackID in
+                        guard let clip = store.project.clips.first(where: { $0.id == clipID }) else { return }
+                        guard delta != 0 || destinationTrackID != clip.trackID else { return }
+                        store.moveClip(
+                            clipID,
+                            by: delta,
+                            toTrackID: destinationTrackID,
+                            snapping: snappingEnabled,
+                            toleranceFrames: Int64((7 / pixelsPerSecond * framesPerSecond).rounded())
+                        )
+                    },
+                    onDeleteClip: { clip in
+                        store.selectClip(clip)
+                        store.deleteSelectedClip()
+                    },
+                    onDropAsset: { assetID, frame in
+                        store.addMediaToTimeline(assetID: assetID, trackID: track.id, at: frame)
+                    },
+                    onDropClip: { clipID, proposedStartFrame in
+                        guard let clip = store.project.clips.first(where: { $0.id == clipID }) else { return }
+                        store.moveClip(
+                            clipID,
+                            by: proposedStartFrame - clip.timelineStartFrame,
+                            toTrackID: track.id,
+                            snapping: snappingEnabled,
+                            toleranceFrames: Int64((7 / pixelsPerSecond * framesPerSecond).rounded())
+                        )
+                    }
+                )
+            }
+        }
+        .padding(.trailing, 12)
+    }
+
     private func fitTimeline(availableWidth: Double) {
         let laneViewportWidth = max(180, availableWidth - Double(trackRailWidth) - 12)
         pixelsPerSecond = TimelineRulerScale.fittedPixelsPerSecond(
@@ -2878,18 +3153,28 @@ struct TimelinePanel: View {
         fitRequestID += 1
     }
 
-    private var timelineStatusStrip: some View {
+}
+
+private struct TimelineStatusStrip: View {
+    @Bindable var store: EditorStore
+    let framesPerSecond: Double
+
+    private var message: String {
+        if store.isBusy { return store.status }
+        if store.status.hasPrefix("Opened ") { return "Ready" }
+        if store.status.hasPrefix("Saved ") { return "Saved" }
+        if store.status.hasPrefix("Recovered ") { return "Recovered" }
+        return store.status.isEmpty ? "Ready" : store.status
+    }
+
+    var body: some View {
         HStack(spacing: 7) {
-            Circle()
-                .fill(store.isBusy ? Color.orange : Color.green)
-                .frame(width: 7, height: 7)
-            Text(timelineStatusMessage)
-                .lineLimit(1)
+            Circle().fill(store.isBusy ? Color.orange : Color.green).frame(width: 7, height: 7)
+            Text(message).lineLimit(1)
             Spacer(minLength: 10)
             Text("\(framesPerSecond.formatted(.number.precision(.fractionLength(0...3)))) fps")
             Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1, height: 13)
-            Text(formatTime(Double(store.playheadFrame) / framesPerSecond))
-                .monospacedDigit()
+            Text(formatTime(Double(store.playheadFrame) / framesPerSecond)).monospacedDigit()
         }
         .font(.system(size: 10, weight: .medium))
         .foregroundStyle(.secondary)
@@ -2898,17 +3183,48 @@ struct TimelinePanel: View {
         .background(FramewiseStudioPalette.chrome)
         .overlay(alignment: .top) { FramewiseStudioPalette.separator.frame(height: 1) }
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("Timeline status: \(timelineStatusMessage), \(framesPerSecond) frames per second, playhead at \(formatTime(Double(store.playheadFrame) / framesPerSecond))")
+        .accessibilityLabel("Timeline status: \(message), \(framesPerSecond) frames per second, playhead at \(formatTime(Double(store.playheadFrame) / framesPerSecond))")
     }
+}
 
-    private var timelineStatusMessage: String {
-        if store.isBusy { return store.status }
-        if store.status.hasPrefix("Opened ") { return "Ready" }
-        if store.status.hasPrefix("Saved ") { return "Saved" }
-        if store.status.hasPrefix("Recovered ") { return "Recovered" }
-        return store.status.isEmpty ? "Ready" : store.status
+private struct TimelinePlaybackFollowObserver: View {
+    @Bindable var store: EditorStore
+    let framesPerSecond: Double
+    let pixelsPerSecond: Double
+    let viewportWidth: Double
+    let rulerHeight: CGFloat
+    let mode: TimelineScrollMode
+    let controller: TimelinePlaybackScrollController
+
+    var body: some View {
+        Color.clear
+            .onChange(of: store.playheadFrame, initial: true) { previousFrame, frame in
+                controller.setPlayhead(
+                    seconds: Double(frame) / framesPerSecond,
+                    rulerHeight: rulerHeight
+                )
+                guard TimelinePlaybackFollowPolicy.isContinuousPlayback(
+                    frame: frame,
+                    previousFrame: previousFrame,
+                    framesPerSecond: framesPerSecond,
+                    isPlaying: store.programPlayer.timeControlStatus == .playing,
+                    isScrubbing: store.isProgramPlayheadScrubbing
+                ) else { return }
+
+                let contentX = Double(frame) / framesPerSecond * pixelsPerSecond
+                let playheadX = contentX - controller.currentOffset
+                switch mode.followAction(
+                    playheadX: playheadX,
+                    viewportWidth: viewportWidth,
+                    isPlaybackAdvance: true
+                ) {
+                case .none, .smooth:
+                    break
+                case .page:
+                    controller.scrollPlayheadToLeading(contentX)
+                }
+            }
     }
-
 }
 
 private struct TimelineTrackFramePreferenceKey: PreferenceKey {
@@ -2916,14 +3232,6 @@ private struct TimelineTrackFramePreferenceKey: PreferenceKey {
 
     static func reduce(value: inout [UUID: CGRect], nextValue: () -> [UUID: CGRect]) {
         value.merge(nextValue(), uniquingKeysWith: { _, new in new })
-    }
-}
-
-private struct TimelineScrollOriginPreferenceKey: PreferenceKey {
-    static let defaultValue = CGFloat.infinity
-
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = nextValue()
     }
 }
 
@@ -3057,14 +3365,6 @@ private struct TimelineRuler: View {
                 .offset(x: max(0, Double(marker.frame) / framesPerSecond * pixelsPerSecond - 7), y: 0)
             }
 
-            let playheadX = max(0, Double(store.playheadFrame) / framesPerSecond * pixelsPerSecond)
-            Path { path in
-                path.move(to: CGPoint(x: playheadX - 5, y: height - 13))
-                path.addLine(to: CGPoint(x: playheadX + 5, y: height - 13))
-                path.addLine(to: CGPoint(x: playheadX, y: height - 6))
-                path.closeSubpath()
-            }
-            .fill(Color.red)
         }
         .frame(width: contentWidth, height: height, alignment: .leading)
         .clipped()
@@ -3088,10 +3388,10 @@ private struct TimelineTrackRow: View {
     let trackHeight: CGFloat
     let isExpanded: Bool
     let contentWidth: Double
-    let playheadFrame: Int64
     let snappingEnabled: Bool
     let editingTool: TimelineEditTool
     let trackFrames: [UUID: CGRect]
+    let currentPlayheadFrame: () -> Int64
     let onSelect: (TimelineClip) -> Void
     let onBladeSplit: (TimelineClip, Int64) -> Void
     let onSelectCaption: (Caption) -> Void
@@ -3145,10 +3445,12 @@ private struct TimelineTrackRow: View {
                     onBladeSplit: { frame in onBladeSplit(clip, frame) },
                     onTrim: { edge, delta in onTrim(clip.id, edge, delta) },
                     trackName: track.name,
-                    playheadFrame: playheadFrame,
+                    currentPlayheadFrame: currentPlayheadFrame,
                     onDelete: { onDeleteClip(clip) },
                     onMove: { delta, location in
-                        let destinationTrackID = trackFrames.first(where: { $0.value.contains(location) })?.key ?? track.id
+                        let destinationTrackID = trackFrames.first(where: {
+                            location.y >= $0.value.minY && location.y < $0.value.maxY
+                        })?.key ?? track.id
                         onMoveClip(clip.id, delta, destinationTrackID)
                     }
                 )
@@ -3182,7 +3484,7 @@ private struct TimelineTrackRow: View {
                     title: title,
                     selected: title.id == selectedTitleID,
                     pixelsPerFrame: pixelsPerFrame,
-                    playheadFrame: playheadFrame,
+                    currentPlayheadFrame: currentPlayheadFrame,
                     height: clipHeight,
                     onSelect: { onSelectTitle(title) },
                     onResize: { edge, delta in onResizeTitle(title.id, edge, delta) },
@@ -3190,9 +3492,6 @@ private struct TimelineTrackRow: View {
                 )
                 .offset(x: max(0, Double(title.startFrame) * pixelsPerFrame), y: clipY)
             }
-            Rectangle().fill(.red.opacity(0.8)).frame(width: 1, height: trackHeight)
-                .offset(x: max(0, Double(playheadFrame) * pixelsPerFrame))
-                .allowsHitTesting(false)
         }
         .frame(width: contentWidth, height: trackHeight, alignment: .leading)
         .contentShape(Rectangle())
@@ -3222,7 +3521,7 @@ private struct TitleBlock: View {
     let title: TitleOverlay
     let selected: Bool
     let pixelsPerFrame: Double
-    let playheadFrame: Int64
+    let currentPlayheadFrame: () -> Int64
     let height: CGFloat
     let onSelect: () -> Void
     let onResize: (EditorStore.ClipTrimEdge, Int64) -> Void
@@ -3230,9 +3529,6 @@ private struct TitleBlock: View {
     @State private var dragGrabOffsetFrames: Int64 = 0
 
     private var width: Double { max(36, Double(title.endFrame - title.startFrame) * pixelsPerFrame) }
-    private var playheadIsInsideTitle: Bool {
-        playheadFrame > title.startFrame && playheadFrame < title.endFrame
-    }
     private func trimGesture(_ edge: EditorStore.ClipTrimEdge) -> some Gesture {
         DragGesture(minimumDistance: 1)
             .onEnded { value in
@@ -3269,9 +3565,10 @@ private struct TitleBlock: View {
         .contextMenu {
             Button("Select Title", action: onSelect)
             Button("Trim End to Playhead") {
-                onResize(.end, playheadFrame - title.endFrame)
+                let frame = currentPlayheadFrame()
+                guard frame > title.startFrame, frame < title.endFrame else { return }
+                onResize(.end, frame - title.endFrame)
             }
-            .disabled(!playheadIsInsideTitle)
             Divider()
             Button("Remove Title", role: .destructive, action: onDelete)
         }
@@ -3299,15 +3596,12 @@ private struct ClipBlock: View {
     let onBladeSplit: (Int64) -> Void
     let onTrim: (EditorStore.ClipTrimEdge, Int64) -> Void
     let trackName: String
-    let playheadFrame: Int64
+    let currentPlayheadFrame: () -> Int64
     let onDelete: () -> Void
     let onMove: (Int64, CGPoint) -> Void
     @State private var isHovered = false
 
     private var width: Double { max(25, Double(clip.durationFrames) * pixelsPerFrame) }
-    private var playheadIsInsideClip: Bool {
-        playheadFrame > clip.timelineStartFrame && playheadFrame < clip.timelineEndFrame
-    }
     // Keep short clips easy to move: fixed-size trim zones can consume most of
     // a clip at the default zoom and make an ordinary body drag look like a trim.
     private var trimHandleWidth: Double { min(7, max(3, width * 0.10)) }
@@ -3429,12 +3723,16 @@ private struct ClipBlock: View {
         .contextMenu {
             Button("Select Clip", action: onSelect)
             Divider()
-            Button("Split at Playhead") { onBladeSplit(playheadFrame) }
-                .disabled(!playheadIsInsideClip)
-            Button("Trim End to Playhead") {
-                onTrim(.end, playheadFrame - clip.timelineEndFrame)
+            Button("Split at Playhead") {
+                let frame = currentPlayheadFrame()
+                guard frame > clip.timelineStartFrame, frame < clip.timelineEndFrame else { return }
+                onBladeSplit(frame)
             }
-            .disabled(!playheadIsInsideClip)
+            Button("Trim End to Playhead") {
+                let frame = currentPlayheadFrame()
+                guard frame > clip.timelineStartFrame, frame < clip.timelineEndFrame else { return }
+                onTrim(.end, frame - clip.timelineEndFrame)
+            }
             Divider()
             Button("Delete Clip", role: .destructive, action: onDelete)
         }

@@ -58,6 +58,7 @@ final class CreativeAssistantSession {
     var models: [LocalAIModel] = []
     var selectedModel = ""
     var selectedVisionModel = ""
+    var hasRefreshedModels = false
     var isRefreshing = false
     var isGenerating = false
     var plan: CreativeEditPlan?
@@ -1152,6 +1153,7 @@ private struct StyleColorOption: Identifiable {
 struct CreativeAssistantPanel: View {
     @Bindable var store: EditorStore
     @Bindable var session: CreativeAssistantSession
+    let workspacePage: EditorWorkspacePage
     let onClose: () -> Void
 
     private let provider = OllamaCreativePlanProvider()
@@ -1274,7 +1276,7 @@ struct CreativeAssistantPanel: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Editing Mentor")
                         .font(.system(size: 13, weight: .semibold))
-                    Text("Local guidance · you stay in control")
+                    Text("Local guidance · \(workspacePage.title) · you stay in control")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                 }
@@ -1489,9 +1491,9 @@ struct CreativeAssistantPanel: View {
                             .help("Choose plain-language coaching or concise editor shorthand for Mentor answers")
                         }
 
-                        if session.mode == .edit {
-                            Picker("Visual review", selection: $session.selectedVisionModel) {
-                                Text("Apple Vision only").tag("")
+                        if session.mode == .edit || (session.mode == .ask && store.entitlement.allows(.projectAwareMentor)) {
+                            Picker(session.mode == .ask ? "Ask visual model" : "Visual review", selection: $session.selectedVisionModel) {
+                                Text(session.mode == .ask ? "Use selected model if vision-capable" : "Apple Vision only").tag("")
                                 ForEach(LocalAIModelMemoryPolicy.visionModelsAvailableOnThisMac(
                                     from: session.models,
                                     hardware: .current,
@@ -1501,7 +1503,9 @@ struct CreativeAssistantPanel: View {
                                 }
                             }
                             .disabled(session.isGenerating)
-                            .help("Optional three-frame analysis with an already installed local vision model. This never downloads a model.")
+                            .help(session.mode == .ask
+                                ? "Inspect up to three frames from the selected clip. Choose an installed vision model for separate local analysis, or let a vision-capable chat model inspect the frames directly. No models are downloaded."
+                                : "Optional three-frame analysis with an already installed local vision model. This never downloads a model.")
 
                             HStack(spacing: 8) {
                                 Picker("Edit quality", selection: $qualityPresetRawValue) {
@@ -1598,7 +1602,9 @@ struct CreativeAssistantPanel: View {
             .padding(10)
         }
         .background(Color(nsColor: .controlBackgroundColor).opacity(0.48))
-        .task { await refreshModels() }
+        .task {
+            if !session.hasRefreshedModels { await refreshModels() }
+        }
         .sheet(isPresented: $showsLocalAISetup) {
             LocalAISetupSheet { model in
                 guard let model else { return }
@@ -1692,7 +1698,11 @@ struct CreativeAssistantPanel: View {
                     let track = store.project.tracks.first(where: { $0.id == clip.trackID })?.name ?? "Timeline"
                     let start = store.project.frameRate.time(forFrame: clip.timelineStartFrame).seconds
                     let end = store.project.frameRate.time(forFrame: clip.timelineEndFrame).seconds
-                    Text("\(track) · \(formatTime(start))–\(formatTime(end))")
+                    Text("\(track) · range \(formatTime(start))–\(formatTime(end))")
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Text("Mentor focus · \(formatTime(store.project.frameRate.time(forFrame: store.playheadFrame).seconds))")
                         .font(.system(size: 9, design: .monospaced))
                         .foregroundStyle(.secondary)
                         .lineLimit(1)
@@ -1798,9 +1808,32 @@ struct CreativeAssistantPanel: View {
             Text("START WITH")
                 .font(.system(size: 9, weight: .semibold))
                 .foregroundStyle(.tertiary)
-            mentorSuggestion("Does this cut flow?", symbol: "arrow.left.and.right")
-            mentorSuggestion("What should I improve next?", symbol: "sparkles")
-            mentorSuggestion("How can I make this moment clearer?", symbol: "lightbulb")
+            switch workspacePage {
+            case .media:
+                mentorSuggestion("What should I check before using this footage?", symbol: "film")
+                mentorSuggestion("How should I organize clips before editing?", symbol: "square.grid.2x2")
+                mentorSuggestion("What can you tell from these saved media notes?", symbol: "text.magnifyingglass")
+            case .cut:
+                mentorSuggestion("Does this first assembly flow?", symbol: "arrow.left.and.right")
+                mentorSuggestion("What should I tighten next?", symbol: "scissors")
+                mentorSuggestion("Where might the story need more context?", symbol: "text.bubble")
+            case .edit:
+                mentorSuggestion("Does this cut flow?", symbol: "arrow.left.and.right")
+                mentorSuggestion("What should I improve next?", symbol: "sparkles")
+                mentorSuggestion("How can I make this moment clearer?", symbol: "lightbulb")
+            case .color:
+                mentorSuggestion("What do this clip’s color settings do?", symbol: "slider.horizontal.3")
+                mentorSuggestion("How do Lift, Gamma and Gain differ?", symbol: "circle.lefthalf.filled")
+                mentorSuggestion("What should I check before changing exposure?", symbol: "waveform.path")
+            case .audio:
+                mentorSuggestion("What do these mixer settings mean?", symbol: "slider.vertical.3")
+                mentorSuggestion("How can I make interview levels more consistent?", symbol: "waveform")
+                mentorSuggestion("How should I interpret the playback meters?", symbol: "meter")
+            case .deliver:
+                mentorSuggestion("What should I check before exporting?", symbol: "checklist")
+                mentorSuggestion("How can I avoid clipped audio in the final video?", symbol: "waveform")
+                mentorSuggestion("What should I review in the finished cut?", symbol: "eye")
+            }
         }
         .padding(.leading, 29)
     }
@@ -2098,6 +2131,7 @@ struct CreativeAssistantPanel: View {
         defer { session.isRefreshing = false }
         do {
             let found = try await provider.availableModels()
+            session.hasRefreshedModels = true
             session.models = found
             if !found.contains(where: { $0.name == session.selectedModel }) {
                 session.selectedModel = found.first(where: { $0.name == savedModel })?.name
@@ -2119,6 +2153,7 @@ struct CreativeAssistantPanel: View {
                     ? "\(found.count) local model\(found.count == 1 ? "" : "s") available. Choose one in AI model settings; manual editing is always available."
                     : "\(found.count) local model\(found.count == 1 ? "" : "s") found. Framewise recommends a size that leaves room for macOS and the edit."
         } catch {
+            session.hasRefreshedModels = true
             session.models = []
             session.selectedModel = ""
             modelSupportsThinking = false
@@ -2161,14 +2196,17 @@ struct CreativeAssistantPanel: View {
 
         let includesProjectContext = store.entitlement.allows(.projectAwareMentor)
         let projectSnapshot = includesProjectContext ? store.project : nil
-        let focusFrame = includesProjectContext
-            ? (session.scope == .clip ? store.selectedClip?.timelineStartFrame ?? store.playheadFrame : store.playheadFrame)
-            : 0
+        // Keep the selected clip as context, but ground advice in the actual
+        // playhead position rather than silently snapping focus to clip start.
+        let focusFrame = includesProjectContext ? store.playheadFrame : 0
         let contextMode = includesProjectContext ? session.scope.label : "General"
         let selectedClipID = includesProjectContext ? store.selectedClip?.id : nil
         let selectedAssetID = includesProjectContext ? store.selectedAsset?.id : nil
         let selectedTitleID = includesProjectContext ? store.selectedTitle?.id : nil
         let selectedCaptionID = includesProjectContext ? store.selectedCaption?.id : nil
+        let audioMetersCapturedDuringPlayback = includesProjectContext
+            && store.programPlayer.timeControlStatus == .playing
+        let audioTrackMeterReadings = audioMetersCapturedDuringPlayback ? store.audioTrackMeterReadings : [:]
         let history = session.mentorMessages.suffix(8).map { message in
             LocalAIConversationMessage(
                 role: message.role == .user ? .user : .assistant,
@@ -2202,9 +2240,44 @@ struct CreativeAssistantPanel: View {
                 }
             }
             do {
-                let context: String
+                let capabilities = (try? await provider.modelCapabilities(for: model)) ?? LocalAIModelCapabilities()
+                let contextTokens = options.budget(hardware: .current, modelCapabilities: capabilities).contextTokens
+                var visualFrames: [ProjectVisualFrameSample] = []
+                var visualNote: String?
                 if let projectSnapshot {
-                    let visualProfiles = await ProjectMediaVisionAnalyzer.cachedVisualProfiles(for: projectSnapshot.mediaAssets)
+                    session.status = "Preparing relevant local evidence…"
+                    let visualEvidence = try await prepareMentorVisualEvidence(
+                        project: projectSnapshot,
+                        selectedClipID: selectedClipID,
+                        focusFrame: focusFrame,
+                        textModel: model,
+                        textModelSupportsVision: capabilities.supportsVision == true,
+                        textModelContextTokens: contextTokens
+                    )
+                    visualFrames = visualEvidence.frames
+                    visualNote = visualEvidence.note
+                }
+
+                // Reserve context for attached image patches, the system prompt,
+                // and the question before allocating tokens to project evidence.
+                let imageTokenReserve = visualFrames.count * 768
+                let availableEvidenceCharacters = max(2_048, (contextTokens - 2_048 - imageTokenReserve) * 2)
+                let contextCharacterBudget = min(18_000, max(2_048, availableEvidenceCharacters - (visualNote?.count ?? 0)))
+                var context: String
+                if let projectSnapshot {
+                    let relevantAssets: [MediaAsset]
+                    if contextMode.caseInsensitiveCompare("clip") == .orderedSame,
+                       let selectedClipID,
+                       let selectedClip = projectSnapshot.clips.first(where: { $0.id == selectedClipID }) {
+                        let linkedIDs = selectedClip.linkedGroupID.map { groupID in
+                            projectSnapshot.clips.filter { $0.linkedGroupID == groupID }.map(\.assetID)
+                        } ?? []
+                        let assetIDs = Set([selectedClip.assetID] + linkedIDs)
+                        relevantAssets = projectSnapshot.mediaAssets.filter { assetIDs.contains($0.id) }
+                    } else {
+                        relevantAssets = projectSnapshot.mediaAssets
+                    }
+                    let visualProfiles = await ProjectMediaVisionAnalyzer.cachedVisualProfiles(for: relevantAssets)
                     context = EditingMentorContextBuilder.summary(
                         project: projectSnapshot,
                         focusFrame: focusFrame,
@@ -2213,14 +2286,23 @@ struct CreativeAssistantPanel: View {
                         selectedAssetID: selectedAssetID,
                         selectedTitleID: selectedTitleID,
                         selectedCaptionID: selectedCaptionID,
-                        visualProfiles: visualProfiles
+                        visualProfiles: visualProfiles,
+                        visualFrameSamples: visualFrames,
+                        maximumCharacters: contextCharacterBudget,
+                        workspace: workspacePage.title,
+                        audioTrackMeterReadings: audioTrackMeterReadings,
+                        audioMetersCapturedDuringPlayback: audioMetersCapturedDuringPlayback
                     )
                 } else {
-                    context = "General editing guidance only. No project, clip, media, transcript, timeline, playhead, or saved visual analysis is available in this edition."
+                    context = "General editing guidance only. Current workspace: \(workspacePage.title). No project, clip, media, transcript, timeline, playhead, or saved visual analysis is available in this edition."
                 }
-                let capabilities = (try? await provider.modelCapabilities(for: model)) ?? LocalAIModelCapabilities()
-                let contextTokens = options.budget(hardware: .current, modelCapabilities: capabilities).contextTokens
+                if let visualNote {
+                    context += "\n\n\(visualNote)"
+                }
                 try Task.checkCancellation()
+                session.status = visualFrames.isEmpty
+                    ? "Thinking with \(model)…"
+                    : "Reviewing \(visualFrames.count) representative frames with \(model)…"
                 let answer = try await provider.answerEditingMentorQuestion(
                     question,
                     projectContext: context,
@@ -2228,6 +2310,7 @@ struct CreativeAssistantPanel: View {
                     model: model,
                     contextTokens: contextTokens,
                     responseStyle: responseStyle,
+                    visualFrames: visualFrames,
                     onPartialResponse: { chunk in
                         await MainActor.run {
                             guard session.mentorGenerationID == requestID else { return }
@@ -2272,6 +2355,108 @@ struct CreativeAssistantPanel: View {
                 session.status = "The local answer could not be completed. Your timeline is unchanged."
             }
         }
+    }
+
+    @MainActor
+    private func prepareMentorVisualEvidence(
+        project: ProjectDocument,
+        selectedClipID: UUID?,
+        focusFrame: Int64,
+        textModel: String,
+        textModelSupportsVision: Bool,
+        textModelContextTokens: Int
+    ) async throws -> (frames: [ProjectVisualFrameSample], note: String?) {
+        guard let selectedClipID,
+              let clip = project.clips.first(where: { $0.id == selectedClipID }),
+              let asset = project.mediaAssets.first(where: { $0.id == clip.assetID }),
+              asset.width > 0, asset.height > 0 else {
+            return ([], nil)
+        }
+
+        let sampledFrames = try await ProjectMediaVisionAnalyzer.mentorSourceFrames(
+            for: clip,
+            asset: asset,
+            projectFrameRate: project.frameRate,
+            focusFrame: focusFrame
+        )
+        guard !sampledFrames.isEmpty else {
+            return ([], "Local visual inspection was unavailable for the selected clip. The advice below uses only the text and saved project details.")
+        }
+
+        if textModelSupportsVision {
+            guard textModelContextTokens >= 4_096 else {
+                return ([], "The selected model's context window is too small to safely include both images and project notes. This answer will use text and saved project details only.")
+            }
+            session.status = "Inspecting \(sampledFrames.count) source frames locally…"
+            return (sampledFrames, nil)
+        }
+
+        let visionModelName = session.selectedVisionModel
+        guard !visionModelName.isEmpty,
+              visionModelName != textModel,
+              let visionModel = session.models.first(where: { $0.name == visionModelName && $0.supportsVision }) else {
+            return ([], "No selected vision-capable model is available, so this answer cannot inspect the clip's pictures. It will use transcript and project details only.")
+        }
+
+        let segmentID = "MENTOR-\(clip.id.uuidString)-F\(max(0, focusFrame))"
+        let sourceStartFrame = project.frameRate.frame(for: clip.sourceIn)
+        let cacheKey = try? ProjectVisualSuggestionCacheKey(
+            mediaURL: asset.url,
+            segmentID: segmentID,
+            sourceStartFrame: sourceStartFrame,
+            durationFrames: clip.durationFrames,
+            modelName: visionModel.name,
+            analysisRevision: "mentor-selected-source-three-frame-v1"
+        )
+        let cache = ProjectVisualSuggestionCache()
+        if let cacheKey, let cached = cache.load(for: cacheKey) {
+            return ([], mentorVisionNote(cached, frames: sampledFrames, assetName: asset.name))
+        }
+
+        try Task.checkCancellation()
+        session.status = "Freeing model memory, then inspecting the selected clip locally…"
+        try? await provider.unloadModel(named: textModel)
+        guard LocalAIModelMemoryPolicy.canLoadModel(visionModel, on: .current, contextTokens: 2_048) else {
+            return ([], "The selected vision model does not fit the current free-memory budget. No footage was sent; the answer will use text and saved project details only.")
+        }
+
+        do {
+            session.status = "Inspecting \(sampledFrames.count) source frames with \(visionModel.name)…"
+            var suggestion = try await provider.describeVisualSegment(
+                segmentID: segmentID,
+                chronologicalFrames: sampledFrames.map(\.jpegData),
+                model: visionModel.name,
+                unloadAfterRequest: true
+            )
+            suggestion.sampledSourceTimes = sampledFrames.map(\.sourceTime)
+            if let cacheKey { try? cache.store(suggestion, for: cacheKey) }
+            return ([], mentorVisionNote(suggestion, frames: sampledFrames, assetName: asset.name))
+        } catch is CancellationError {
+            try? await provider.unloadModel(named: visionModel.name)
+            throw CancellationError()
+        } catch {
+            try? await provider.unloadModel(named: visionModel.name)
+            return ([], "The local vision check did not finish (\(error.localizedDescription)). The answer will use text and saved project details only.")
+        }
+    }
+
+    private func mentorVisionNote(
+        _ suggestion: ProjectVisualSuggestion,
+        frames: [ProjectVisualFrameSample],
+        assetName: String
+    ) -> String {
+        let times = frames.map { formatTime($0.sourceTime.seconds) }.joined(separator: ", ")
+        let observations = [
+            suggestion.summary,
+            suggestion.subjects.isEmpty ? nil : "Visible subjects: \(suggestion.subjects.joined(separator: ", "))",
+            suggestion.actions.isEmpty ? nil : "Possible visible actions: \(suggestion.actions.joined(separator: ", "))",
+            suggestion.shotComposition.isEmpty ? nil : "Composition: \(suggestion.shotComposition)",
+            suggestion.cameraMovement.isEmpty ? nil : "Camera movement: \(suggestion.cameraMovement)",
+            suggestion.lighting.isEmpty ? nil : "Apparent lighting: \(suggestion.lighting)",
+            suggestion.technicalQuality.isEmpty ? nil : "Visual quality: \(suggestion.technicalQuality)",
+            suggestion.backgroundActivity.isEmpty ? nil : "Background: \(suggestion.backgroundActivity.joined(separator: ", "))"
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        return "Unverified local vision-model observations for \(URL(fileURLWithPath: assetName).lastPathComponent), from original source samples at \(times) before timeline grading, effects, transitions, and overlays. These are model suggestions, not ground truth, and they do not establish the whole shot or any sound: \(observations.joined(separator: "; "))"
     }
 
     @MainActor
