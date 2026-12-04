@@ -100,16 +100,26 @@ struct EditorWorkspace: View {
         .alert(
             store.fcpxmlExportReport != nil
                 ? "FCPXML Export Complete"
-                : (store.recoveryCandidate == nil ? "Framewise" : "Recover previous session?"),
+                : (store.recoveryCandidate != nil
+                    ? "Recover previous session?"
+                    : (store.errorMessage != nil
+                        ? "Framewise"
+                        : (store.pendingFrameRateMismatch?.canMatch == true
+                            ? "Match project frame rate?"
+                            : "Frame rate mismatch"))),
             isPresented: Binding(
-                    get: {
-                    store.fcpxmlExportReport != nil || (store.errorMessage != nil && !showsExportSettings)
+                get: {
+                    store.fcpxmlExportReport != nil
                         || (store.recoveryCandidate != nil && !recoveryPromptDismissed)
+                        || (store.errorMessage != nil && !showsExportSettings)
+                        || store.pendingFrameRateMismatch != nil
                 },
                 set: {
                     if !$0 {
                         if store.fcpxmlExportReport != nil { store.dismissFCPXMLExportReport() }
-                        else { store.errorMessage = nil; recoveryPromptDismissed = true }
+                        else if store.recoveryCandidate != nil { recoveryPromptDismissed = true }
+                        else if store.errorMessage != nil { store.errorMessage = nil }
+                        else { store.dismissFrameRateMismatch() }
                     }
                 }
             )
@@ -119,16 +129,32 @@ struct EditorWorkspace: View {
             } else if store.recoveryCandidate != nil {
                 Button("Recover") { store.restoreRecovery(); recoveryPromptDismissed = true }
                 Button("Discard checkpoint", role: .destructive) { store.discardRecovery(); recoveryPromptDismissed = true }
-            } else {
+            } else if store.errorMessage != nil {
                 Button("OK", role: .cancel) { store.errorMessage = nil }
+            } else if let prompt = store.pendingFrameRateMismatch {
+                Button("Keep \(prompt.projectRate.displayName)", role: .cancel) {
+                    store.resolveFrameRateMismatch(matchSource: false)
+                }
+                if prompt.canMatch {
+                    Button("Match clip (\(prompt.sourceRate.displayName))") {
+                        store.resolveFrameRateMismatch(matchSource: true)
+                    }
+                }
             }
         } message: {
             if let report = store.fcpxmlExportReport {
                 Text(report.summary)
             } else if let candidate = store.recoveryCandidate, !recoveryPromptDismissed {
                 Text("Framewise found an automatically saved copy of \(candidate.name). You can recover it now and save it as a project file.")
-            } else {
+            } else if store.errorMessage != nil {
                 Text(store.errorMessage ?? "")
+            } else if let prompt = store.pendingFrameRateMismatch {
+                let comparison = "This clip is \(prompt.sourceRate.displayName). Your project is \(prompt.projectRate.displayName)."
+                if prompt.canMatch {
+                    Text("\(comparison) Choose whether to keep the project rate or match this clip. The footage stays in the Media Pool and is not added to the timeline.")
+                } else {
+                    Text("\(comparison) Framewise cannot safely match this rate yet, so the project rate will stay unchanged. The footage stays in the Media Pool and is not added to the timeline.")
+                }
             }
         }
         .confirmationDialog("Save changes before continuing?", isPresented: Binding(

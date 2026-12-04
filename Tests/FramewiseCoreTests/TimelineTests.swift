@@ -160,6 +160,178 @@ struct TimelineTests {
     }
 
     @Test
+    func sourceFrameRateDetectionPreservesExactRationalRates() {
+        let rate5994 = FrameRate.detectedSourceRate(
+            frameDuration: RationalTime(value: 1_001, timescale: 60_000),
+            nominalRate: 59.94
+        )
+        let rate60 = FrameRate.detectedSourceRate(
+            frameDuration: RationalTime(value: 1, timescale: 60),
+            nominalRate: 60
+        )
+        let rate120 = FrameRate.detectedSourceRate(
+            frameDuration: RationalTime(value: 1, timescale: 120),
+            nominalRate: 120
+        )
+
+        #expect(rate5994 == .fps5994)
+        #expect(rate60 == .fps60)
+        #expect(rate120 == .fps120)
+        #expect(rate5994?.isEquivalent(to: .fps60) == false)
+        #expect(!FrameRate(numerator: 5_994, denominator: 100).isEquivalent(to: .fps5994))
+        #expect(!FrameRate(numerator: 5_994, denominator: 100).isSupportedProjectRate)
+        #expect(rate5994?.isSupportedProjectRate == false)
+        #expect(rate60?.isSupportedProjectRate == false)
+        #expect(rate120?.isSupportedProjectRate == false)
+        #expect(FrameRate.detectedSourceRate(frameDuration: nil, nominalRate: 60) == nil)
+        #expect(FrameRate.detectedSourceRate(
+            frameDuration: RationalTime(value: 1_001, timescale: 60_000),
+            nominalRate: 60
+        ) == nil)
+
+        let unusualRate = FrameRate.detectedSourceRate(
+            frameDuration: RationalTime(value: 1, timescale: 40),
+            nominalRate: 40
+        )
+        #expect(unusualRate == FrameRate(numerator: 40))
+        #expect(unusualRate?.isSupportedProjectRate == false)
+    }
+
+    @Test
+    func firstVideoFrameRatePolicyIsOneTimeAndKeepsUnknownOrMatchingRatesQuiet() throws {
+        var project = ProjectDocument(name: "Rate choice")
+        let audio = MediaAsset(name: "audio.wav", path: "/tmp/audio.wav", duration: .zero)
+        let matching = MediaAsset(
+            name: "matching.mov", path: "/tmp/matching.mov", duration: .zero,
+            hasVideo: true, sourceFrameRate: .fps25
+        )
+        let mismatch = MediaAsset(
+            name: "camera.mov", path: "/tmp/camera.mov", duration: .zero,
+            hasVideo: true, sourceFrameRate: .fps60
+        )
+        let supportedMismatch = MediaAsset(
+            name: "camera-30.mov", path: "/tmp/camera-30.mov", duration: .zero,
+            hasVideo: true, sourceFrameRate: .fps30
+        )
+        let unknown = MediaAsset(name: "variable.mov", path: "/tmp/variable.mov", duration: .zero, hasVideo: true)
+        let unsupported = MediaAsset(
+            name: "unusual.mov", path: "/tmp/unusual.mov", duration: .zero,
+            hasVideo: true, sourceFrameRate: FrameRate(numerator: 40)
+        )
+
+        #expect(project.firstVideoFrameRateCheckCompleted == false)
+        #expect(!FrameRateImportPolicy.shouldEvaluateFirstVideo(audio, in: project))
+        #expect(FrameRateImportPolicy.shouldEvaluateFirstVideo(matching, in: project))
+        #expect(FrameRateImportPolicy.suggestion(for: matching, in: project) == nil)
+        #expect(FrameRateImportPolicy.suggestion(for: unknown, in: project) == nil)
+        let validSuggestion = try #require(FrameRateImportPolicy.suggestion(for: mismatch, in: project))
+        #expect(!validSuggestion.canMatch)
+        let supportedSuggestion = try #require(FrameRateImportPolicy.suggestion(for: supportedMismatch, in: project))
+        #expect(supportedSuggestion.canMatch)
+        let unsupportedSuggestion = try #require(FrameRateImportPolicy.suggestion(for: unsupported, in: project))
+        #expect(!unsupportedSuggestion.canMatch)
+
+        project.firstVideoFrameRateCheckCompleted = true
+        #expect(!FrameRateImportPolicy.shouldEvaluateFirstVideo(mismatch, in: project))
+        #expect(FrameRateImportPolicy.isUnedited(project))
+        project.clips.append(TimelineClip(
+            assetID: mismatch.id,
+            trackID: project.videoTrack!.id,
+            timelineStartFrame: 0,
+            durationFrames: 25
+        ))
+        #expect(!FrameRateImportPolicy.isUnedited(project))
+    }
+
+    @Test(arguments: [FrameRate.fps60, FrameRate.fps120])
+    func importerAndPreviewPreserveMatchedRates(_ rate: FrameRate) async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseRateMatch-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sourceURL = directory.appending(path: "source-\(Int(rate.framesPerSecond)).mov")
+        try await makeTinyVideoFile(at: sourceURL, width: 64, height: 36, frameRate: rate)
+
+        let imported = try await MediaImporter.inspect(sourceURL)
+        #expect(imported.hasVideo == true)
+        #expect(imported.sourceFrameRate?.isEquivalent(to: rate) == true)
+
+        var project = ProjectDocument(name: "Rate preview", frameRate: rate)
+        let track = try #require(project.videoTrack)
+        project.mediaAssets = [imported]
+        project.clips = [TimelineClip(
+            assetID: imported.id,
+            trackID: track.id,
+            timelineStartFrame: 0,
+            durationFrames: Int64(rate.framesPerSecond.rounded())
+        )]
+        let preview = try await VideoExporter.makePreviewComposition(project, maximumPreviewDimension: 64)
+        #expect(CMTimeCompare(preview.videoComposition.frameDuration, rate.time(forFrame: 1).cmTime) == 0)
+    }
+
+    @Test(arguments: [FrameRate.fps24, FrameRate.fps25, FrameRate.fps2997, FrameRate.fps30])
+    func quickTimeExportPreservesSupportedProjectRate(_ rate: FrameRate) async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseRateExport-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceURL = directory.appending(path: "source.mov")
+        let outputURL = directory.appending(path: "export.mov")
+        try await makeTinyVideoFile(at: sourceURL, width: 64, height: 36, frameRate: rate)
+        let imported = try await MediaImporter.inspect(sourceURL)
+        let project = ProjectDocument(
+            name: "Export rate verification",
+            frameRate: rate
+        )
+        var populated = project
+        populated.mediaAssets = [imported]
+        populated.clips = [TimelineClip(
+            assetID: imported.id,
+            trackID: try #require(populated.videoTrack).id,
+            timelineStartFrame: 0,
+            durationFrames: Int64(rate.framesPerSecond.rounded())
+        )]
+
+        try await VideoExporter.export(populated, to: outputURL)
+        let exported = try await MediaImporter.inspect(outputURL)
+        #expect(exported.sourceFrameRate?.isEquivalent(to: rate) == true)
+    }
+
+    @Test
+    func frameRateChoiceAndNewMediaMetadataRemainProjectCompatible() throws {
+        var project = ProjectDocument(name: "Matched rate", frameRate: .fps120)
+        project.firstVideoFrameRateCheckCompleted = true
+        let video = MediaAsset(
+            name: "120fps.mov", path: "/tmp/120fps.mov", duration: RationalTime(value: 1, timescale: 1),
+            hasVideo: true, width: 3_840, height: 2_160, nominalFrameRate: 120, sourceFrameRate: .fps120
+        )
+        project.mediaAssets = [video]
+        let directory = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appending(path: "Matched.frameproj")
+        try ProjectRepository.save(project, to: file)
+        let loaded = try ProjectRepository.load(from: file)
+
+        #expect(loaded.frameRate == .fps120)
+        #expect(loaded.firstVideoFrameRateCheckCompleted == true)
+        #expect(loaded.mediaAssets.first?.hasVideo == true)
+        #expect(loaded.mediaAssets.first?.sourceFrameRate == .fps120)
+
+        var oldProjectObject = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(ProjectDocument())) as? [String: Any])
+        oldProjectObject.removeValue(forKey: "firstVideoFrameRateCheckCompleted")
+        let oldProject = try JSONDecoder().decode(ProjectDocument.self, from: JSONSerialization.data(withJSONObject: oldProjectObject))
+        #expect(oldProject.firstVideoFrameRateCheckCompleted == nil)
+
+        var oldAssetObject = try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(video)) as? [String: Any])
+        oldAssetObject.removeValue(forKey: "hasVideo")
+        oldAssetObject.removeValue(forKey: "sourceFrameRate")
+        let oldAsset = try JSONDecoder().decode(MediaAsset.self, from: JSONSerialization.data(withJSONObject: oldAssetObject))
+        #expect(oldAsset.hasVideo == nil)
+        #expect(oldAsset.sourceFrameRate == nil)
+    }
+
+    @Test
     func splitPreservesTimelineAndSourceContinuity() throws {
         let assetID = UUID()
         let trackID = UUID()
@@ -1843,7 +2015,12 @@ struct TimelineTests {
         #expect(differingPixelCount(gradedFrame, ungradedFrame) > 500, "Program still should include the saved color grade.")
     }
 
-    private func makeTinyVideoFile(at url: URL, width: Int = 64, height: Int = 36) async throws {
+    private func makeTinyVideoFile(
+        at url: URL,
+        width: Int = 64,
+        height: Int = 36,
+        frameRate: FrameRate = .fps25
+    ) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -1866,7 +2043,8 @@ struct TimelineTests {
         guard let pool = adaptor.pixelBufferPool else {
             throw writer.error ?? NSError(domain: "FramewiseTimelineTests", code: 3)
         }
-        for frame in 0..<25 {
+        let frameCount = Int(frameRate.framesPerSecond.rounded())
+        for frame in 0..<frameCount {
             while !input.isReadyForMoreMediaData {
                 try await Task.sleep(for: .milliseconds(2))
             }
@@ -1890,7 +2068,11 @@ struct TimelineTests {
                 }
             }
             CVPixelBufferUnlockBaseAddress(buffer, [])
-            guard adaptor.append(buffer, withPresentationTime: CMTime(value: Int64(frame), timescale: 25)) else {
+            let presentationTime = CMTime(
+                value: Int64(frame) * Int64(frameRate.denominator),
+                timescale: frameRate.numerator
+            )
+            guard adaptor.append(buffer, withPresentationTime: presentationTime) else {
                 throw writer.error ?? NSError(domain: "FramewiseTimelineTests", code: 4)
             }
         }

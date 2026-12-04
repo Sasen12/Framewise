@@ -43,14 +43,27 @@ public enum MediaImporter {
         }
         let size = try await videoTrack?.load(.naturalSize) ?? .zero
         let rate = try await videoTrack?.load(.nominalFrameRate) ?? 0
+        let frameDuration: RationalTime?
+        if let videoTrack {
+            let duration = try? await videoTrack.load(.minFrameDuration)
+            frameDuration = duration.flatMap { try? RationalTime($0) }
+        } else {
+            frameDuration = nil
+        }
+        let sourceFrameRate = FrameRate.detectedSourceRate(
+            frameDuration: frameDuration,
+            nominalRate: Double(rate)
+        )
         let values = try? url.resourceValues(forKeys: [.fileSizeKey])
         return MediaAsset(
             name: url.lastPathComponent,
             path: url.path,
             duration: try RationalTime(duration),
+            hasVideo: videoTrack != nil,
             width: Int(abs(size.width)),
             height: Int(abs(size.height)),
             nominalFrameRate: Double(rate),
+            sourceFrameRate: sourceFrameRate,
             fileSize: values?.fileSize.map(Int64.init)
         )
     }

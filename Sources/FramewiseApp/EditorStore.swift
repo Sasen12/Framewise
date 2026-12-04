@@ -58,6 +58,7 @@ final class EditorStore {
     private(set) var entitlement: FramewiseEntitlement
     private(set) var isInWorkspace = false
     private(set) var projectURL: URL?
+    private(set) var pendingFrameRateMismatch: FrameRateMismatchSuggestion?
     private(set) var hasUnsavedChanges = false
     private(set) var selectedAssetID: UUID?
     private(set) var selectedClipID: UUID? { didSet { timelineRenderRevision &+= 1 } }
@@ -540,7 +541,15 @@ final class EditorStore {
             }
             do {
                 let media = try await MediaImporter.inspect(url)
+                let shouldCheckFirstVideoRate = FrameRateImportPolicy.shouldEvaluateFirstVideo(media, in: project)
+                let rateSuggestion = shouldCheckFirstVideoRate ? FrameRateImportPolicy.suggestion(for: media, in: project) : nil
+                if shouldCheckFirstVideoRate {
+                    // Persist this in the undo snapshot so undoing an import cannot
+                    // cause the same first-video prompt to appear again.
+                    project.firstVideoFrameRateCheckCompleted = true
+                }
                 commit { $0.mediaAssets.append(media) }
+                if let rateSuggestion { pendingFrameRateMismatch = rateSuggestion }
                 selectedAssetID = media.id
                 selectedClipID = nil
                 selectedTitleID = nil
@@ -552,6 +561,28 @@ final class EditorStore {
                 present(error)
             }
         }
+    }
+
+    func resolveFrameRateMismatch(matchSource: Bool) {
+        guard let prompt = pendingFrameRateMismatch else { return }
+        pendingFrameRateMismatch = nil
+        guard matchSource else {
+            status = "Kept project at \(prompt.projectRate.displayName)"
+            return
+        }
+        guard prompt.canMatch,
+              project.id == prompt.projectID,
+              FrameRateImportPolicy.isUnedited(project) else {
+            status = "Project frame rate was not changed because the sequence is no longer empty"
+            return
+        }
+        commit { $0.frameRate = prompt.sourceRate }
+        rebuildProgramPreview()
+        status = "Project matched to \(prompt.sourceRate.displayName)"
+    }
+
+    func dismissFrameRateMismatch() {
+        pendingFrameRateMismatch = nil
     }
 
     func relinkMedia(_ media: MediaAsset, to url: URL) async {

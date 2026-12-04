@@ -48,16 +48,65 @@ public struct FrameRate: Codable, Hashable, Sendable {
 
     public init(numerator: Int32, denominator: Int32 = 1) {
         precondition(numerator > 0 && denominator > 0, "Frame rate must be positive.")
-        self.numerator = numerator
-        self.denominator = denominator
+        let divisor = Self.gcd(numerator, denominator)
+        self.numerator = numerator / divisor
+        self.denominator = denominator / divisor
     }
 
+    public static let fps23976 = FrameRate(numerator: 24_000, denominator: 1_001)
     public static let fps24 = FrameRate(numerator: 24)
     public static let fps25 = FrameRate(numerator: 25)
     public static let fps30 = FrameRate(numerator: 30)
     public static let fps2997 = FrameRate(numerator: 30_000, denominator: 1_001)
+    public static let fps48 = FrameRate(numerator: 48)
+    public static let fps50 = FrameRate(numerator: 50)
+    public static let fps5994 = FrameRate(numerator: 60_000, denominator: 1_001)
+    public static let fps60 = FrameRate(numerator: 60)
+    public static let fps100 = FrameRate(numerator: 100)
+    public static let fps11988 = FrameRate(numerator: 120_000, denominator: 1_001)
+    public static let fps120 = FrameRate(numerator: 120)
+
+    /// Project rates currently exposed in setup and verified through the QuickTime export path.
+    /// Higher-rate preview compositions work, but AVAssetExportSession currently emits fewer
+    /// frames than requested for 60/120 fps sequences, so those rates must not be offered here.
+    public static let supportedProjectRates = [fps24, fps25, fps2997, fps30]
 
     public var framesPerSecond: Double { Double(numerator) / Double(denominator) }
+
+    public var displayName: String {
+        let value = framesPerSecond
+        let rounded = value.rounded()
+        let precision = abs(value - rounded) < 0.000_001 ? 0 : 3
+        return "\(value.formatted(.number.precision(.fractionLength(0...precision)))) fps"
+    }
+
+    public func isEquivalent(to other: FrameRate) -> Bool {
+        Int64(numerator) * Int64(other.denominator) == Int64(other.numerator) * Int64(denominator)
+    }
+
+    /// Derives a frame rate only when AVFoundation's exact frame duration agrees with
+    /// the track's nominal rate. Invalid, variable, or inconsistent metadata stays unknown.
+    public static func detectedSourceRate(frameDuration: RationalTime?, nominalRate: Double) -> FrameRate? {
+        guard let frameDuration,
+              frameDuration.value > 0,
+              frameDuration.timescale > 0,
+              nominalRate.isFinite,
+              nominalRate > 0 else { return nil }
+
+        let divisor = gcd(UInt64(frameDuration.timescale), UInt64(frameDuration.value))
+        let rateNumerator = UInt64(frameDuration.timescale) / divisor
+        let rateDenominator = UInt64(frameDuration.value) / divisor
+        guard rateNumerator > 0, rateDenominator > 0,
+              rateNumerator <= UInt64(Int32.max), rateDenominator <= UInt64(Int32.max) else { return nil }
+        let exactRate = FrameRate(numerator: Int32(rateNumerator), denominator: Int32(rateDenominator))
+        guard (1...240).contains(exactRate.framesPerSecond),
+              abs(exactRate.framesPerSecond - nominalRate) <= max(0.002, nominalRate * 0.0001) else { return nil }
+        return exactRate
+    }
+
+    public var isSupportedProjectRate: Bool {
+        Self.supportedProjectRates.contains { isEquivalent(to: $0) }
+    }
 
     public func time(forFrame frame: Int64) -> RationalTime {
         RationalTime(value: frame * Int64(denominator), timescale: numerator)
@@ -68,29 +117,89 @@ public struct FrameRate: Codable, Hashable, Sendable {
         let integral = CMTimeConvertScale(scaled, timescale: 1, method: .roundHalfAwayFromZero)
         return integral.value
     }
+
+    private static func gcd(_ lhs: Int32, _ rhs: Int32) -> Int32 {
+        var a = lhs
+        var b = rhs
+        while b != 0 { (a, b) = (b, a % b) }
+        return max(a, 1)
+    }
+
+    private static func gcd(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
+        var a = lhs
+        var b = rhs
+        while b != 0 { (a, b) = (b, a % b) }
+        return max(a, 1)
+    }
+}
+
+public struct FrameRateMismatchSuggestion: Identifiable, Hashable, Sendable {
+    public let projectID: UUID
+    public let projectRate: FrameRate
+    public let sourceRate: FrameRate
+
+    public var id: UUID { projectID }
+    public var canMatch: Bool { sourceRate.isSupportedProjectRate }
+
+    public init(projectID: UUID, projectRate: FrameRate, sourceRate: FrameRate) {
+        self.projectID = projectID
+        self.projectRate = projectRate
+        self.sourceRate = sourceRate
+    }
+}
+
+public enum FrameRateImportPolicy {
+    public static func shouldEvaluateFirstVideo(_ asset: MediaAsset, in project: ProjectDocument) -> Bool {
+        asset.hasVideo == true && project.firstVideoFrameRateCheckCompleted == false
+    }
+
+    public static func isUnedited(_ project: ProjectDocument) -> Bool {
+        project.clips.isEmpty
+            && (project.titles ?? []).isEmpty
+            && project.captions.isEmpty
+            && (project.markers ?? []).isEmpty
+    }
+
+    public static func suggestion(for asset: MediaAsset, in project: ProjectDocument) -> FrameRateMismatchSuggestion? {
+        guard isUnedited(project),
+              let sourceRate = asset.sourceFrameRate,
+              !sourceRate.isEquivalent(to: project.frameRate) else { return nil }
+        return FrameRateMismatchSuggestion(
+            projectID: project.id,
+            projectRate: project.frameRate,
+            sourceRate: sourceRate
+        )
+    }
 }
 
 public struct MediaAsset: Codable, Identifiable, Hashable, Sendable {
     public var id: UUID
     public var name: String
     public var path: String
+    public var hasVideo: Bool?
     public var duration: RationalTime
     public var width: Int
     public var height: Int
     public var nominalFrameRate: Double
+    /// Exact rational cadence when AVFoundation can validate it; nil for unknown or variable-rate media.
+    public var sourceFrameRate: FrameRate?
     public var fileSize: Int64?
 
     public init(
         id: UUID = UUID(), name: String, path: String, duration: RationalTime,
-        width: Int = 0, height: Int = 0, nominalFrameRate: Double = 0, fileSize: Int64? = nil
+        hasVideo: Bool = false,
+        width: Int = 0, height: Int = 0, nominalFrameRate: Double = 0,
+        sourceFrameRate: FrameRate? = nil, fileSize: Int64? = nil
     ) {
         self.id = id
         self.name = name
         self.path = path
+        self.hasVideo = hasVideo
         self.duration = duration
         self.width = width
         self.height = height
         self.nominalFrameRate = nominalFrameRate
+        self.sourceFrameRate = sourceFrameRate
         self.fileSize = fileSize
     }
 
@@ -561,6 +670,8 @@ public struct ProjectDocument: Codable, Identifiable, Sendable {
     public var markers: [TimelineMarker]?
     /// Optional for projects written before a dedicated master output control existed.
     public var masterAudioGainDB: Double?
+    /// Nil means this project predates the one-time first-video rate check.
+    public var firstVideoFrameRateCheckCompleted: Bool?
 
     public init(name: String = "Untitled Project", frameRate: FrameRate = .fps25) {
         let now = Date()
@@ -583,6 +694,7 @@ public struct ProjectDocument: Codable, Identifiable, Sendable {
         self.captionStyle = CaptionStyle()
         self.markers = []
         self.masterAudioGainDB = 0
+        self.firstVideoFrameRateCheckCompleted = false
     }
 
     public var titles: [TitleOverlay]?
