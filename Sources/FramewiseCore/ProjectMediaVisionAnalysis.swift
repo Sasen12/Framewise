@@ -274,9 +274,13 @@ public enum EditingMentorVisualRequest {
     /// rather than representative frames from the middle of one clip.
     public static func needsCutBoundaryInspection(for question: String) -> Bool {
         let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        let audioOnlyCues = ["audio transition", "audio crossfade", "music transition", "sound transition", "fade between songs"]
-        let visualEditCues = ["cut", "shot", "video", "picture", "visual", "continuity", "edit point"]
-        if audioOnlyCues.contains(where: normalized.contains), !visualEditCues.contains(where: normalized.contains) {
+        let audioOnlyCues = [
+            "audio transition", "audio crossfade", "music transition", "sound transition", "fade between songs",
+            "audio at this cut", "sound at this cut", "dialogue at this cut", "music at this cut",
+            "does this cut sound", "does the cut sound", "audio fade at the cut", "sound fade at the cut"
+        ]
+        let visualEvidenceCues = ["shot", "video", "picture", "visual", "continuity", "image", "frame", "b-roll"]
+        if audioOnlyCues.contains(where: normalized.contains), !visualEvidenceCues.contains(where: normalized.contains) {
             return false
         }
         let cues = [

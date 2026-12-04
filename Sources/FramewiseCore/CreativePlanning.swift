@@ -118,6 +118,30 @@ public enum CreativePlanContextBuilder {
 /// Builds the path-free, text-only snapshot used by the read-only editing mentor.
 /// It describes settings that are actually stored in the project and never implies
 /// that source frames were visually inspected.
+public enum EditingMentorAudioRequest {
+    /// Audio-focused Ask requests receive saved measurements and current
+    /// playback meter data only; this does not attach or analyze raw audio.
+    public static func needsGroundedAudioContext(for question: String) -> Bool {
+        let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let words = Set(normalized.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        let audioWords: Set<String> = [
+            "audio", "sound", "dialogue", "music", "voice", "speech", "volume", "loud", "louder", "loudly",
+            "quiet", "quieter", "silence", "loudness", "lufs", "dbfs", "clipping", "clipped", "waveform",
+            "meter", "mix", "mixer", "pan", "equalizer", "compressor", "compression", "crossfade", "fader",
+            "normalization", "normalize", "listen", "hear", "stereo", "mono", "echo", "reverb", "hiss",
+            "buzz", "feedback", "distortion", "bass", "treble", "rms", "peak", "ducking", "sidechain"
+        ]
+        if !words.isDisjoint(with: audioWords) { return true }
+        let phrases = [
+            "true peak", "peak level", "channel balance", "dialogue level", "audio level", "level consistency",
+            "background noise", "background hiss", "background hum", "noise reduction", "audio fade", "sound design",
+            "music bed", "audio transition", "audio quality", "sound quality", "voice clarity", "dialogue clarity",
+            "make the voice clearer", "make dialogue clearer", "room echo", "podcast audio", "left channel", "right channel"
+        ]
+        return phrases.contains(where: normalized.contains)
+    }
+}
+
 public enum EditingMentorContextBuilder {
     public static func summary(
         project: ProjectDocument,
@@ -480,6 +504,106 @@ public enum EditingMentorContextBuilder {
         } else {
             lines.append("No live playback-meter measurement is available for this request.")
         }
+
+        let complete = lines.joined(separator: "\n")
+        return boundedSummary(lines: lines, complete: complete, maximumCharacters: maximumCharacters)
+    }
+
+    /// Gives audio-focused advice the editor's already-saved source-range
+    /// loudness measurements and, only during playback, current per-track
+    /// preview meters. It intentionally performs no new analysis or decoding.
+    public static func audioInspectionSummary(
+        project: ProjectDocument,
+        focusFrame: Int64,
+        selectedClipID: UUID?,
+        audioTrackMeterReadings: [UUID: AudioMeterReading] = [:],
+        audioMetersCapturedDuringPlayback: Bool = false,
+        maximumCharacters: Int = 3_500,
+        workspace: String = "Edit"
+    ) -> String {
+        let fps = max(1, project.frameRate.framesPerSecond)
+        let focus = max(0, focusFrame)
+        let radius = Int64((fps * 30).rounded())
+        let rangeStart = max(0, focus - radius)
+        let rangeEnd = focus + radius
+        let trackByID = Dictionary(project.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let selected = selectedClipID.flatMap { id in project.clips.first(where: { $0.id == id }) }
+        let selectedGroup = selected?.linkedGroupID
+        let selectedAudioIDs = Set(project.clips.compactMap { clip -> UUID? in
+            guard trackByID[clip.trackID]?.kind == .audio else { return nil }
+            if clip.id == selectedClipID { return clip.id }
+            if let selectedGroup, clip.linkedGroupID == selectedGroup { return clip.id }
+            return nil
+        })
+        let nearbyAudio = project.clips
+            .filter { clip in
+                trackByID[clip.trackID]?.kind == .audio
+                    && (selectedAudioIDs.contains(clip.id)
+                        || (clip.timelineStartFrame <= rangeEnd && clip.timelineEndFrame >= rangeStart))
+            }
+            .sorted { first, second in
+                let firstIsSelected = selectedAudioIDs.contains(first.id)
+                let secondIsSelected = selectedAudioIDs.contains(second.id)
+                if firstIsSelected != secondIsSelected { return firstIsSelected }
+                return first.timelineStartFrame < second.timelineStartFrame
+            }
+        let shownAudio = Array(nearbyAudio.prefix(12))
+
+        var lines = [
+            "Project: \(String(project.name.prefix(120))).",
+            "Current workspace: \(String(workspace.prefix(24))); focus: \(time(Double(focus) / fps)).",
+            "Audio-grounded context only. No raw audio, speech recognizer output, or spectral analysis is attached; do not claim to hear the edit.",
+            "Saved clip loudness values are integrated LUFS from the source range used the last time Analyze & Normalize ran, before clip and track processing. The project does not retain that analyzed range separately, so the value may be stale after trimming. It is not export loudness or true peak."
+        ]
+
+        if let selected {
+            let assetName = sourceName(project.mediaAssets.first(where: { $0.id == selected.assetID })?.name)
+            let trackName = trackByID[selected.trackID]?.name ?? "unknown track"
+            lines.append("Selected timeline clip: \(assetName) on \(trackName), \(time(Double(selected.timelineStartFrame) / fps))–\(time(Double(selected.timelineEndFrame) / fps)).")
+        } else {
+            lines.append("No timeline clip is selected; showing audio clips near the current playhead.")
+        }
+
+        lines.append("Nearby audio clips (up to 12):")
+        for clip in shownAudio {
+            let assetName = sourceName(project.mediaAssets.first(where: { $0.id == clip.assetID })?.name)
+            guard let track = trackByID[clip.trackID] else { continue }
+            let clipGain = clip.audioGain.map { gain -> String in
+                guard gain > 0 else { return "−∞ dB" }
+                return "\((20 * log10(gain)).formatted(.number.precision(.fractionLength(1)))) dB"
+            } ?? "0.0 dB (default unity)"
+            let lufs = clip.integratedLoudnessLUFS.map { "source-range LUFS \($0.formatted(.number.precision(.fractionLength(1))))" } ?? "no saved source-range LUFS measurement"
+            let normalization = clip.audioNormalizationGainDB.map { "normalization gain \($0.formatted(.number.precision(.fractionLength(1)))) dB" } ?? "no saved normalization gain"
+            let target = clip.normalizationTargetLUFS.map { ", target \($0.formatted(.number.precision(.fractionLength(1)))) LUFS" } ?? ""
+            let pan = abs(track.audioPan) < 0.01
+                ? "center"
+                : "\(track.audioPan < 0 ? "L" : "R")\(Int((abs(track.audioPan) * 100).rounded()))%"
+            let fades = [
+                clip.audioFadeInFrames.map { "fade in \(time(Double($0) / fps))" },
+                clip.audioFadeOutFrames.map { "fade out \(time(Double($0) / fps))" }
+            ].compactMap { $0 }.joined(separator: ", ")
+            let fadeNote = fades.isEmpty ? "" : ", \(fades)"
+            lines.append("- \(assetName) on \(track.name), timeline \(time(Double(clip.timelineStartFrame) / fps))–\(time(Double(clip.timelineEndFrame) / fps)): \(lufs); \(normalization)\(target); clip gain \(clipGain); track gain \(track.audioGainDB.formatted(.number.precision(.fractionLength(1)))) dB; pan \(pan); EQ low/mid/high \(track.audioLowEQDB.formatted(.number.precision(.fractionLength(1))))/\(track.audioMidEQDB.formatted(.number.precision(.fractionLength(1))))/\(track.audioHighEQDB.formatted(.number.precision(.fractionLength(1)))) dB; compressor \(track.audioCompressorRatio.formatted(.number.precision(.fractionLength(1)))):1 at \(track.audioCompressorThresholdDB.formatted(.number.precision(.fractionLength(1)))) dB\(fadeNote)\(track.isMuted ? "; muted" : "")\(track.isSoloed ? "; soloed" : "").")
+        }
+        if nearbyAudio.isEmpty { lines.append("- No timeline audio clips are present near the focus.") }
+        if nearbyAudio.count > shownAudio.count { lines.append("- \(nearbyAudio.count - shownAudio.count) additional nearby audio clips omitted.") }
+
+        if audioMetersCapturedDuringPlayback {
+            lines.append("Live per-track preview meters captured when the question was sent; these are point-in-time mix levels, not isolated clip levels or export true peak:")
+            var meterCount = 0
+            for track in project.tracks where track.kind == .audio {
+                guard let meter = audioTrackMeterReadings[track.id] else { continue }
+                meterCount += 1
+                let clipWarning = meter.leftPeakDBFS >= 0 || meter.rightPeakDBFS >= 0
+                    ? "; sample peak reached digital full scale (not a true-peak result)"
+                    : ""
+                lines.append("- \(track.name): L/R peak \(meter.leftPeakDBFS.formatted(.number.precision(.fractionLength(1))))/\(meter.rightPeakDBFS.formatted(.number.precision(.fractionLength(1)))) dBFS; L/R RMS \(meter.leftRMSDBFS.formatted(.number.precision(.fractionLength(1))))/\(meter.rightRMSDBFS.formatted(.number.precision(.fractionLength(1)))) dBFS; \(meter.channelCount) channels\(clipWarning).")
+            }
+            if meterCount == 0 { lines.append("- Playback was active, but no per-track meter readings were available at capture time.") }
+        } else {
+            lines.append("No live meter snapshot was captured; playback was not active when the question was sent or readings were unavailable.")
+        }
+        lines.append("No waveform-derived quiet regions, frequency distribution, or continuous audio review was run for this request.")
 
         let complete = lines.joined(separator: "\n")
         return boundedSummary(lines: lines, complete: complete, maximumCharacters: maximumCharacters)

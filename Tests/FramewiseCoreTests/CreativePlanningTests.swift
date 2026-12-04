@@ -33,6 +33,21 @@ struct CreativePlanningTests {
         #expect(!EditingMentorVisualRequest.needsCutBoundaryInspection(for: "Can you cut two seconds from the end?"))
         #expect(!EditingMentorVisualRequest.needsCutBoundaryInspection(for: "How do I fade dialogue audio?"))
         #expect(!EditingMentorVisualRequest.needsCutBoundaryInspection(for: "How do I smooth an audio transition between songs?"))
+        #expect(!EditingMentorVisualRequest.needsCutBoundaryInspection(for: "Does this cut sound smooth?"))
+        #expect(!EditingMentorVisualRequest.needsFrameGroundedContext(for: "Does this cut sound smooth?"))
+        #expect(EditingMentorAudioRequest.needsGroundedAudioContext(for: "Does this cut sound smooth?"))
+        #expect(EditingMentorVisualRequest.needsCutBoundaryInspection(for: "Does the audio transition between these shots feel smooth?"))
+    }
+
+    @Test
+    func mentorAudioIntentSelectsSavedAudioEvidenceWithoutTreatingTranscriptQuestionsAsListening() {
+        #expect(EditingMentorAudioRequest.needsGroundedAudioContext(for: "Is the dialogue too quiet compared with the music?"))
+        #expect(EditingMentorAudioRequest.needsGroundedAudioContext(for: "Should I normalize this clip to -16 LUFS?"))
+        #expect(EditingMentorAudioRequest.needsGroundedAudioContext(for: "Are the audio levels clipping?"))
+        #expect(EditingMentorAudioRequest.needsGroundedAudioContext(for: "Can you make this voice clearer?"))
+        #expect(EditingMentorAudioRequest.needsGroundedAudioContext(for: "Is there room echo or background hiss?"))
+        #expect(!EditingMentorAudioRequest.needsGroundedAudioContext(for: "What does he say in this clip?"))
+        #expect(!EditingMentorAudioRequest.needsGroundedAudioContext(for: "What is happening in this shot?"))
     }
 
     @Test
@@ -205,6 +220,75 @@ struct CreativePlanningTests {
         #expect(context.contains("Live preview meter snapshots captured during playback"))
         #expect(context.contains("-3.0 / -4.0 dBFS"))
         #expect(context.contains("not isolated to this cut"))
+    }
+
+    @Test
+    func audioInspectionContextUsesSavedLoudnessAndMixerEvidenceWithExplicitLimits() throws {
+        var fixture = makeFixture()
+        let audioIndex = try #require(fixture.project.clips.firstIndex(where: { $0.id == fixture.audioID }))
+        fixture.project.clips[audioIndex].audioGain = pow(10, -6.0 / 20)
+        fixture.project.clips[audioIndex].integratedLoudnessLUFS = -20.4
+        fixture.project.clips[audioIndex].audioNormalizationGainDB = 1.5
+        fixture.project.clips[audioIndex].normalizationTargetLUFS = -16
+        fixture.project.clips[audioIndex].audioFadeOutFrames = 25
+        let audioTrack = try #require(fixture.project.tracks.first(where: { $0.id == fixture.project.clips[audioIndex].trackID }))
+        let trackIndex = try #require(fixture.project.tracks.firstIndex(where: { $0.id == audioTrack.id }))
+        fixture.project.tracks[trackIndex].audioGainDB = -2
+        fixture.project.tracks[trackIndex].audioPan = -0.25
+        fixture.project.tracks[trackIndex].audioLowEQDB = 1
+        fixture.project.tracks[trackIndex].audioMidEQDB = -2
+        fixture.project.tracks[trackIndex].audioHighEQDB = 0.5
+        fixture.project.tracks[trackIndex].audioCompressorRatio = 3
+        fixture.project.tracks[trackIndex].audioCompressorThresholdDB = -18
+        fixture.project.tracks[trackIndex].isSoloed = true
+        let meter = AudioMeterReading(
+            leftPeakDBFS: -1.2, rightPeakDBFS: -2.1,
+            leftRMSDBFS: -14.0, rightRMSDBFS: -15.0,
+            channelCount: 2
+        )
+
+        let context = EditingMentorContextBuilder.audioInspectionSummary(
+            project: fixture.project,
+            focusFrame: 20,
+            selectedClipID: fixture.videoID,
+            audioTrackMeterReadings: [audioTrack.id: meter],
+            audioMetersCapturedDuringPlayback: true
+        )
+
+        #expect(context.contains("Audio-grounded context only"))
+        #expect(context.contains("No raw audio"))
+        #expect(context.contains("source-range LUFS -20.4"))
+        #expect(context.contains("before clip and track processing"))
+        #expect(context.contains("value may be stale after trimming"))
+        #expect(context.contains("normalization gain 1.5 dB, target -16.0 LUFS"))
+        #expect(context.contains("clip gain -6.0 dB"))
+        #expect(context.contains("track gain -2.0 dB"))
+        #expect(context.contains("pan L25%"))
+        #expect(context.contains("EQ low/mid/high 1.0/-2.0/0.5 dB"))
+        #expect(context.contains("compressor 3.0:1 at -18.0 dB"))
+        #expect(context.contains("fade out 00:01.00"))
+        #expect(context.contains("Live per-track preview meters captured when the question was sent"))
+        #expect(context.contains("not isolated clip levels or export true peak"))
+        #expect(context.contains("No waveform-derived quiet regions, frequency distribution, or continuous audio review"))
+        #expect(!context.contains("/private/source/"))
+        #expect(context.count <= 3_500)
+
+        var crowdedFixture = fixture
+        let extraAudio = (0..<13).map { _ in
+            TimelineClip(
+                assetID: crowdedFixture.assetID,
+                trackID: audioTrack.id,
+                timelineStartFrame: 0,
+                durationFrames: 250
+            )
+        }
+        crowdedFixture.project.clips.insert(contentsOf: extraAudio, at: 0)
+        let crowdedContext = EditingMentorContextBuilder.audioInspectionSummary(
+            project: crowdedFixture.project,
+            focusFrame: 20,
+            selectedClipID: crowdedFixture.videoID
+        )
+        #expect(crowdedContext.contains("source-range LUFS -20.4"))
     }
 
     @Test

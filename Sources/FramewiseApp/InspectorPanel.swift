@@ -2234,6 +2234,9 @@ struct CreativeAssistantPanel: View {
         let selectedCaptionID = includesProjectContext ? store.selectedCaption?.id : nil
         let requestsFrameInspection = includesProjectContext
             && EditingMentorVisualRequest.needsFrameGroundedContext(for: question)
+        let requestsAudioInspection = includesProjectContext
+            && EditingMentorAudioRequest.needsGroundedAudioContext(for: question)
+        let requestsGroundedEvidence = requestsFrameInspection || requestsCutInspection || requestsAudioInspection
         let audioMetersCapturedDuringPlayback = includesProjectContext
             && store.programPlayer.timeControlStatus == .playing
         let audioTrackMeterReadings = audioMetersCapturedDuringPlayback ? store.audioTrackMeterReadings : [:]
@@ -2259,7 +2262,7 @@ struct CreativeAssistantPanel: View {
         session.draft = ""
         session.isGenerating = true
         session.status = includesProjectContext
-            ? "Checking saved footage notes, then thinking locally…"
+            ? (requestsAudioInspection ? "Checking saved audio measurements and mixer settings…" : "Checking saved footage notes, then thinking locally…")
             : "Preparing a general editing answer locally…"
         session.mentorTask = Task { @MainActor in
             defer {
@@ -2295,6 +2298,8 @@ struct CreativeAssistantPanel: View {
                 let imageTokenReserve = visualFrames.count * 768
                 let availableEvidenceCharacters = max(2_048, (contextTokens - 2_048 - imageTokenReserve) * 2)
                 let contextCharacterBudget = min(18_000, max(2_048, availableEvidenceCharacters - (visualNote?.count ?? 0)))
+                let combinedAudioContextBudget = min(1_800, max(900, contextCharacterBudget / 3))
+                let combinedPrimaryContextBudget = max(1_024, contextCharacterBudget - combinedAudioContextBudget)
                 var context: String
                 if let projectSnapshot {
                     if requestsCutInspection, let selectedClipID, let cutBoundary {
@@ -2306,9 +2311,22 @@ struct CreativeAssistantPanel: View {
                             visualFrameSamples: visualFrames,
                             audioTrackMeterReadings: audioTrackMeterReadings,
                             audioMetersCapturedDuringPlayback: audioMetersCapturedDuringPlayback,
-                            maximumCharacters: min(4_000, contextCharacterBudget),
+                            maximumCharacters: requestsAudioInspection
+                                ? min(4_000, combinedPrimaryContextBudget)
+                                : min(4_000, contextCharacterBudget),
                             workspace: workspacePage.title
                         )
+                        if requestsAudioInspection {
+                            context += "\n\n" + EditingMentorContextBuilder.audioInspectionSummary(
+                                project: projectSnapshot,
+                                focusFrame: focusFrame,
+                                selectedClipID: selectedClipID,
+                                audioTrackMeterReadings: audioTrackMeterReadings,
+                                audioMetersCapturedDuringPlayback: audioMetersCapturedDuringPlayback,
+                                maximumCharacters: combinedAudioContextBudget,
+                                workspace: workspacePage.title
+                            )
+                        }
                     } else if requestsFrameInspection {
                         context = EditingMentorContextBuilder.visualInspectionSummary(
                             project: projectSnapshot,
@@ -2316,7 +2334,30 @@ struct CreativeAssistantPanel: View {
                             selectedClipID: selectedClipID,
                             visualFrameSamples: visualFrames,
                             includeOverlayMetadata: EditingMentorVisualRequest.asksAboutTextOverlays(for: question),
-                            maximumCharacters: min(4_000, contextCharacterBudget),
+                            maximumCharacters: requestsAudioInspection
+                                ? min(4_000, combinedPrimaryContextBudget)
+                                : min(4_000, contextCharacterBudget),
+                            workspace: workspacePage.title
+                        )
+                        if requestsAudioInspection {
+                            context += "\n\n" + EditingMentorContextBuilder.audioInspectionSummary(
+                                project: projectSnapshot,
+                                focusFrame: focusFrame,
+                                selectedClipID: selectedClipID,
+                                audioTrackMeterReadings: audioTrackMeterReadings,
+                                audioMetersCapturedDuringPlayback: audioMetersCapturedDuringPlayback,
+                                maximumCharacters: combinedAudioContextBudget,
+                                workspace: workspacePage.title
+                            )
+                        }
+                    } else if requestsAudioInspection {
+                        context = EditingMentorContextBuilder.audioInspectionSummary(
+                            project: projectSnapshot,
+                            focusFrame: focusFrame,
+                            selectedClipID: selectedClipID,
+                            audioTrackMeterReadings: audioTrackMeterReadings,
+                            audioMetersCapturedDuringPlayback: audioMetersCapturedDuringPlayback,
+                            maximumCharacters: min(3_500, contextCharacterBudget),
                             workspace: workspacePage.title
                         )
                     } else {
@@ -2362,7 +2403,7 @@ struct CreativeAssistantPanel: View {
                 let answer = try await provider.answerEditingMentorQuestion(
                     question,
                     projectContext: context,
-                    conversation: requestsFrameInspection ? [] : history,
+                    conversation: requestsGroundedEvidence ? [] : history,
                     model: model,
                     contextTokens: contextTokens,
                     responseStyle: responseStyle,
