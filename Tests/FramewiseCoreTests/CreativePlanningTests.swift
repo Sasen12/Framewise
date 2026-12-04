@@ -2,7 +2,7 @@ import Foundation
 @testable import FramewiseCore
 import Testing
 
-@Suite("Constrained local creative planning")
+@Suite("Constrained local creative planning", .serialized)
 struct CreativePlanningTests {
     @Test
     func mockProviderPlanCompilesToOneDeterministicProjectEdit() async throws {
@@ -214,6 +214,39 @@ struct CreativePlanningTests {
     }
 
     @Test
+    func mentorRequestLabelsRenderedProgramFramesWithTimelineTimes() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockOllamaURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(
+            baseURL: URL(string: "http://127.0.0.1:11434")!,
+            session: session
+        )
+        let frames = [
+            ProjectVisualFrameSample(jpegData: Data([1, 2]), timelineTime: RationalTime(value: 30, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: Data([3, 4]), timelineTime: RationalTime(value: 60, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: Data([5, 6]), timelineTime: RationalTime(value: 90, timescale: 25))
+        ]
+
+        let answer = try await provider.answerEditingMentorQuestion(
+            "Does the Program frame include my caption?",
+            projectContext: "A path-free project snapshot.",
+            conversation: [
+                LocalAIConversationMessage(role: .user, text: "What did the original source look like?"),
+                LocalAIConversationMessage(role: .assistant, text: "Based on three representative source frames provided, the man on the right is listening.")
+            ],
+            model: "mock-small",
+            contextTokens: 8_192,
+            responseStyle: .professional,
+            visualFrames: frames,
+            onPartialResponse: { _ in }
+        )
+
+        #expect(answer == "Use Command+B at the playhead.")
+    }
+
+    @Test
     func mentorHelpRetrievesRelevantVerifiedControlsAndKnownLimits() {
         let splitHelp = EditingMentorKnowledge.verifiedHelp(for: "How do I split a clip?") ?? ""
         #expect(splitHelp.contains("Command+B splits the selected clip at the playhead"))
@@ -321,7 +354,7 @@ struct CreativePlanningTests {
         #expect(summary.contains("Opening thought"))
         #expect(summary.contains("Cached Apple Vision labels"))
         #expect(summary.contains("workshop (72%)"))
-        #expect(summary.contains("No sampled frame pixels are included"))
+        #expect(summary.contains("No frame images are attached"))
         #expect(summary.count <= 18_000)
         #expect(!summary.contains("/private/source/"))
     }
@@ -449,22 +482,36 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
         guard body["model"] as? String == "mock-small" else { throw MockOllamaError.invalidRequest("unexpected model") }
         if body["stream"] as? Bool == true {
             guard body["keep_alive"] as? String == "2m",
-                  let messages = body["messages"] as? [[String: Any]], messages.count == 2,
+                  let messages = body["messages"] as? [[String: Any]], messages.count >= 2,
                   let systemMessage = messages[0]["content"] as? String,
                   systemMessage.contains("Use standard post-production vocabulary"),
                   systemMessage.contains("Verified Framewise help"),
-                  systemMessage.contains("Command+B splits the selected clip at the playhead"),
-                  let userMessage = messages[1]["content"] as? String,
+                  let userMessage = messages.last?["content"] as? String,
                   userMessage.contains("A path-free project snapshot."),
-                  userMessage.contains("Visual evidence: 3 representative original-source frame(s) are attached"),
-                  userMessage.contains("source times 1.20 s, 2.40 s, 3.60 s"),
-                  messages[1]["images"] as? [String] == [
+                  (!userMessage.contains("User's question:\nHow do I split a clip?")
+                    || systemMessage.contains("Command+B splits the selected clip at the playhead")),
+                  (userMessage.contains("Visual evidence for this message: 3 original-source frame(s) are attached")
+                    && userMessage.contains("source times 1.20 s, 2.40 s, 3.60 s")
+                    || userMessage.contains("Visual evidence for this message: 3 rendered Program output frame(s) are attached")
+                    && userMessage.contains("timeline times 1.20 s, 2.40 s, 3.60 s")),
+                  messages.last?["images"] as? [String] == [
                       Data([1, 2]).base64EncodedString(),
                       Data([3, 4]).base64EncodedString(),
                       Data([5, 6]).base64EncodedString()
                   ] else {
                 throw MockOllamaError.invalidRequest("malformed local mentor request")
             }
+        if let messages = body["messages"] as? [[String: Any]],
+           messages.last?["content"] as? String == "Current local project context (no source paths or source audio):\nA path-free project snapshot.\n\nVisual evidence for this message: 3 rendered Program output frame(s) are attached in chronological order at timeline times 1.20 s, 2.40 s, 3.60 s. Inspect these images directly. They are samples from Framewise's composed edit, not original-source frames, continuous footage, or audio.\n\nUser's question:\nDoes the Program frame include my caption?" {
+            guard messages.count == 3,
+                  messages[1]["role"] as? String == "user",
+                  messages[1]["content"] as? String == "What did the original source look like?",
+                  !messages.contains(where: { $0["role"] as? String == "assistant" }),
+                  let systemMessage = messages[0]["content"] as? String,
+                  systemMessage.contains("do not repeat or rely on a prior assistant's frame description") else {
+                throw MockOllamaError.invalidRequest("stale visual assistant history was included with current Program frames")
+            }
+        }
             return Data([
                 #"{"message":{"role":"assistant","content":"Use Command+B "},"done":false}"#,
                 #"{"message":{"role":"assistant","content":"at the playhead."},"done":false}"#,

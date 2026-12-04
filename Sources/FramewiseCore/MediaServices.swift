@@ -113,10 +113,12 @@ public enum VideoExporter {
     public static func makePreviewComposition(
         _ project: ProjectDocument,
         includeAudioMeter: Bool = false,
+        includeAudio: Bool = true,
         includeCoreAnimationOverlays: Bool = false,
         maximumPreviewDimension: Int? = nil,
         allowUnavailableMediaLayers: Bool = false,
-        applyColorAdjustments: Bool = true
+        applyColorAdjustments: Bool = true,
+        rasterizeOverlaysInVideoCompositor: Bool = false
     ) async throws -> TimelineComposition {
         try EditEngine.validate(project)
         let trackByID = Dictionary(uniqueKeysWithValues: project.tracks.map { ($0.id, $0) })
@@ -210,11 +212,11 @@ public enum VideoExporter {
 
         let soloedAudioTrackIDs = Set(project.tracks.filter { $0.kind == .audio && $0.isSoloed }.map(\.id))
         let hasSoloedAudioTrack = !soloedAudioTrackIDs.isEmpty
-        let audioClips = project.clips.filter { clip in
+        let audioClips = includeAudio ? project.clips.filter { clip in
             guard clip.enabled, let track = trackByID[clip.trackID] else { return false }
             return track.kind == .audio && !track.isMuted
                 && (!hasSoloedAudioTrack || soloedAudioTrackIDs.contains(track.id))
-        }
+        } : []
         for clip in audioClips {
             do {
                 if let audioLayer = try await insertAudio(clip, from: project, into: composition) {
@@ -229,7 +231,7 @@ public enum VideoExporter {
 
         // Schema-1 projects placed source audio inside each video clip. Keep that behavior
         // for older/unlinked clips; newly-created clips use linked audio-lane clips instead.
-        for clip in videoLayers.map(\.clip) where clip.linkedGroupID == nil && !hasSoloedAudioTrack {
+        for clip in videoLayers.map(\.clip) where includeAudio && clip.linkedGroupID == nil && !hasSoloedAudioTrack {
             do {
                 if let audioLayer = try await insertAudio(clip, from: project, into: composition, optional: true) {
                     audioLayers.append(audioLayer)
@@ -258,7 +260,8 @@ public enum VideoExporter {
             titles: project.titles ?? [],
             hiddenTitleTrackIDs: Set(project.tracks.filter { $0.kind == .titles && $0.isHidden }.map(\.id)),
             includeCoreAnimationOverlays: includeCoreAnimationOverlays,
-            applyColorAdjustments: applyColorAdjustments
+            applyColorAdjustments: applyColorAdjustments,
+            rasterizeOverlaysInVideoCompositor: rasterizeOverlaysInVideoCompositor
         )
         var audioMix: AVMutableAudioMix?
         var audioMeterState: AudioMeterState?
@@ -432,7 +435,8 @@ public enum VideoExporter {
         titles: [TitleOverlay],
         hiddenTitleTrackIDs: Set<UUID>,
         includeCoreAnimationOverlays: Bool,
-        applyColorAdjustments: Bool
+        applyColorAdjustments: Bool,
+        rasterizeOverlaysInVideoCompositor: Bool
     ) -> AVVideoComposition {
         let mutable = AVMutableVideoComposition()
         mutable.renderSize = renderSize
@@ -446,10 +450,14 @@ public enum VideoExporter {
         let boundaries = Set([Int64(0), durationFrames] + effectBoundaries)
             .filter { $0 >= 0 && $0 <= durationFrames }
             .sorted()
-        let usesColorCompositor = applyColorAdjustments && layers.contains { $0.clip.colorAdjustment != nil }
         let visibleCaptions = SRTParser.clipped(captions, to: durationFrames)
         let visibleTitles = titles.filter { !hiddenTitleTrackIDs.contains($0.trackID) }
-        let framewiseOverlays = usesColorCompositor && includeCoreAnimationOverlays
+        let hasVisibleOverlays = !visibleCaptions.isEmpty || !visibleTitles.isEmpty
+        let usesColorCompositor = applyColorAdjustments && layers.contains { $0.clip.colorAdjustment != nil }
+        let usesFramewiseCompositor = usesColorCompositor || (
+            rasterizeOverlaysInVideoCompositor && includeCoreAnimationOverlays && hasVisibleOverlays
+        )
+        let framewiseOverlays = usesFramewiseCompositor && includeCoreAnimationOverlays
             ? makeFramewiseOverlays(captions: visibleCaptions, captionStyle: captionStyle, titles: visibleTitles, renderSize: renderSize)
             : []
         var instructions: [AVVideoCompositionInstructionProtocol] = []
@@ -467,7 +475,7 @@ public enum VideoExporter {
                 start: frameRate.time(forFrame: start).cmTime,
                 duration: frameRate.time(forFrame: end - start).cmTime
             )
-            if usesColorCompositor {
+            if usesFramewiseCompositor {
                 let renderLayers = active.reversed().map { layer in
                     let adjustment = layer.clip.videoAdjustment ?? VideoAdjustment()
                     return FramewiseRenderLayer(
@@ -518,11 +526,11 @@ public enum VideoExporter {
             }
         }
         mutable.instructions = instructions
-        if usesColorCompositor {
+        if usesFramewiseCompositor {
             mutable.customVideoCompositorClass = FramewiseVideoCompositor.self
         }
         guard includeCoreAnimationOverlays, (!visibleCaptions.isEmpty || !visibleTitles.isEmpty) else { return mutable }
-        if usesColorCompositor { return mutable }
+        if usesFramewiseCompositor { return mutable }
         let animationParent = CALayer()
         animationParent.frame = CGRect(origin: .zero, size: renderSize)
         let videoLayer = CALayer()

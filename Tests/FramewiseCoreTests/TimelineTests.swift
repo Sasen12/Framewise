@@ -4,6 +4,7 @@ import AVFAudio
 import CoreImage
 import CoreMedia
 import CoreVideo
+import ImageIO
 @testable import FramewiseCore
 import Testing
 
@@ -840,6 +841,32 @@ struct TimelineTests {
             colorSpace: CGColorSpaceCreateDeviceRGB()
         )
         return pixel
+    }
+
+    private func differingPixelCount(_ lhs: CGImage, _ rhs: CGImage) -> Int {
+        guard lhs.width == rhs.width, lhs.height == rhs.height else { return .max }
+        let rowBytes = lhs.width * 4
+        var left = [UInt8](repeating: 0, count: rowBytes * lhs.height)
+        var right = [UInt8](repeating: 0, count: rowBytes * rhs.height)
+        let bounds = CGRect(x: 0, y: 0, width: lhs.width, height: lhs.height)
+        let context = CIContext(options: [.cacheIntermediates: false])
+        context.render(
+            CIImage(cgImage: lhs), toBitmap: &left, rowBytes: rowBytes, bounds: bounds,
+            format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        context.render(
+            CIImage(cgImage: rhs), toBitmap: &right, rowBytes: rowBytes, bounds: bounds,
+            format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB()
+        )
+        var changed = 0
+        for index in stride(from: 0, to: left.count, by: 4) {
+            if abs(Int(left[index]) - Int(right[index])) > 12
+                || abs(Int(left[index + 1]) - Int(right[index + 1])) > 12
+                || abs(Int(left[index + 2]) - Int(right[index + 2])) > 12 {
+                changed += 1
+            }
+        }
+        return changed
     }
 
     @Test
@@ -1693,25 +1720,125 @@ struct TimelineTests {
         )
 
         #expect(samples.count == 3)
-        #expect(samples.map { $0.sourceTime.seconds } == samples.map { $0.sourceTime.seconds }.sorted())
-        #expect(samples.allSatisfy { $0.sourceTime.seconds >= 0 && $0.sourceTime.seconds < 1 })
-        #expect(samples.contains { abs($0.sourceTime.seconds - 0.48) < 0.02 })
+        #expect(samples.allSatisfy { $0.origin == .source })
+        #expect(samples.map { $0.timestamp.seconds } == samples.map { $0.timestamp.seconds }.sorted())
+        #expect(samples.allSatisfy { $0.timestamp.seconds >= 0 && $0.timestamp.seconds < 1 })
+        #expect(samples.contains { abs($0.timestamp.seconds - 0.48) < 0.02 })
         #expect(samples.allSatisfy { !$0.jpegData.isEmpty && $0.jpegData.count <= 1_500_000 })
     }
 
-    private func makeTinyVideoFile(at url: URL) async throws {
+    @Test
+    func mentorProgramFramesIncludeComposedTimelineLayersAndEffects() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseMentorProgramFrames-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appending(path: "sample.mov")
+        try await makeTinyVideoFile(at: url, width: 640, height: 360)
+
+        var project = ProjectDocument(name: "Mentor Program frames", frameRate: .fps25)
+        let videoTrack = try #require(project.videoTrack)
+        let titleTrack = try #require(project.titleTrack)
+        let captionTrack = try #require(project.captionTrack)
+        let asset = MediaAsset(
+            name: "Sample.mov",
+            path: url.path,
+            duration: RationalTime(value: 1, timescale: 1),
+            width: 640,
+            height: 360,
+            nominalFrameRate: 25
+        )
+        project.mediaAssets = [asset]
+        project.clips = [TimelineClip(
+            assetID: asset.id,
+            trackID: videoTrack.id,
+            timelineStartFrame: 50,
+            durationFrames: 25,
+            videoAdjustment: VideoAdjustment(scale: 0.9, opacity: 0.9),
+            colorAdjustment: ColorAdjustment(exposureEV: 1.2)
+        )]
+        project.titles = [TitleOverlay(
+            trackID: titleTrack.id,
+            startFrame: 50,
+            endFrame: 75,
+            text: "PROGRAM TITLE",
+            fontScale: 0.11,
+            foreground: .white,
+            background: RGBAColor(red: 0.8, green: 0.05, blue: 0.05, alpha: 0.95),
+            horizontalMarginFraction: 0.05,
+            verticalPositionFraction: 0.5
+        )]
+        project.captions = [Caption(
+            trackID: captionTrack.id,
+            startFrame: 50,
+            endFrame: 75,
+            text: "PROGRAM CAPTION"
+        )]
+        project.captionStyle = CaptionStyle(
+            fontScale: 0.11,
+            foreground: .white,
+            background: RGBAColor(red: 0, green: 0, blue: 0, alpha: 0.9),
+            horizontalMarginFraction: 0.05,
+            bottomMarginFraction: 0.05
+        )
+
+        let samples = try await ProjectMediaVisionAnalyzer.mentorProgramFrames(
+            in: project,
+            selectedClipID: project.clips[0].id,
+            focusFrame: 62,
+            maximumDimension: 640
+        )
+
+        #expect(samples.count == 3)
+        #expect(samples.allSatisfy { $0.origin == .programOutput })
+        #expect(samples.map { $0.timestamp.seconds } == samples.map { $0.timestamp.seconds }.sorted())
+        #expect(samples.allSatisfy { $0.timestamp.seconds >= 2 && $0.timestamp.seconds < 3 })
+        #expect(samples.contains { abs($0.timestamp.seconds - 2.48) < 0.02 })
+        #expect(samples.allSatisfy { !$0.jpegData.isEmpty && $0.jpegData.count <= 1_500_000 })
+
+        let focusedSample = try #require(samples.first { abs($0.timestamp.seconds - 2.48) < 0.02 })
+        let programSource = try #require(CGImageSourceCreateWithData(focusedSample.jpegData as CFData, nil))
+        let programFrame = try #require(CGImageSourceCreateImageAtIndex(programSource, 0, nil))
+
+        var withoutText = project
+        withoutText.captions = []
+        withoutText.titles = []
+        let noTextComposition = try await VideoExporter.makePreviewComposition(
+            withoutText,
+            includeAudio: false,
+            includeCoreAnimationOverlays: false,
+            maximumPreviewDimension: 640
+        )
+        let noTextGenerator = AVAssetImageGenerator(asset: noTextComposition.asset)
+        noTextGenerator.videoComposition = noTextComposition.videoComposition
+        let gradedFrame = try noTextGenerator.copyCGImage(at: CMTime(value: 62, timescale: 25), actualTime: nil)
+        #expect(differingPixelCount(programFrame, gradedFrame) > 500, "Program still should include title/caption overlays.")
+
+        withoutText.clips[0].colorAdjustment = nil
+        let ungradedComposition = try await VideoExporter.makePreviewComposition(
+            withoutText,
+            includeAudio: false,
+            maximumPreviewDimension: 640
+        )
+        let ungradedGenerator = AVAssetImageGenerator(asset: ungradedComposition.asset)
+        ungradedGenerator.videoComposition = ungradedComposition.videoComposition
+        let ungradedFrame = try ungradedGenerator.copyCGImage(at: CMTime(value: 62, timescale: 25), actualTime: nil)
+        #expect(differingPixelCount(gradedFrame, ungradedFrame) > 500, "Program still should include the saved color grade.")
+    }
+
+    private func makeTinyVideoFile(at url: URL, width: Int = 64, height: Int = 36) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: 64,
-            AVVideoHeightKey: 36
+            AVVideoWidthKey: width,
+            AVVideoHeightKey: height
         ])
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: input,
             sourcePixelBufferAttributes: [
                 kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-                kCVPixelBufferWidthKey as String: 64,
-                kCVPixelBufferHeightKey as String: 36
+                kCVPixelBufferWidthKey as String: width,
+                kCVPixelBufferHeightKey as String: height
             ]
         )
         guard writer.canAdd(input) else { throw writer.error ?? NSError(domain: "FramewiseTimelineTests", code: 1) }
@@ -1735,8 +1862,8 @@ struct TimelineTests {
             if let baseAddress = CVPixelBufferGetBaseAddress(buffer) {
                 let bytes = baseAddress.assumingMemoryBound(to: UInt8.self)
                 let bytesPerRow = CVPixelBufferGetBytesPerRow(buffer)
-                for y in 0..<36 {
-                    for x in 0..<64 {
+                for y in 0..<height {
+                    for x in 0..<width {
                         let offset = y * bytesPerRow + x * 4
                         bytes[offset] = 40
                         bytes[offset + 1] = 130

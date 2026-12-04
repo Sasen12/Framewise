@@ -2368,26 +2368,31 @@ struct CreativeAssistantPanel: View {
     ) async throws -> (frames: [ProjectVisualFrameSample], note: String?) {
         guard let selectedClipID,
               let clip = project.clips.first(where: { $0.id == selectedClipID }),
-              let asset = project.mediaAssets.first(where: { $0.id == clip.assetID }),
-              asset.width > 0, asset.height > 0 else {
+              let asset = project.mediaAssets.first(where: { $0.id == clip.assetID }) else {
             return ([], nil)
         }
 
-        let sampledFrames = try await ProjectMediaVisionAnalyzer.mentorSourceFrames(
-            for: clip,
-            asset: asset,
-            projectFrameRate: project.frameRate,
-            focusFrame: focusFrame
-        )
+        let sampledFrames: [ProjectVisualFrameSample]
+        do {
+            sampledFrames = try await ProjectMediaVisionAnalyzer.mentorProgramFrames(
+                in: project,
+                selectedClipID: clip.id,
+                focusFrame: focusFrame
+            )
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            return ([], "Framewise could not render the selected timeline moment for visual inspection. This answer will use only text and saved project details.")
+        }
         guard !sampledFrames.isEmpty else {
-            return ([], "Local visual inspection was unavailable for the selected clip. The advice below uses only the text and saved project details.")
+            return ([], "Rendered Program frames were unavailable for the selected clip. This answer will use only text and saved project details.")
         }
 
         if textModelSupportsVision {
             guard textModelContextTokens >= 4_096 else {
                 return ([], "The selected model's context window is too small to safely include both images and project notes. This answer will use text and saved project details only.")
             }
-            session.status = "Inspecting \(sampledFrames.count) source frames locally…"
+            session.status = "Inspecting \(sampledFrames.count) rendered Program frames locally…"
             return (sampledFrames, nil)
         }
 
@@ -2398,15 +2403,15 @@ struct CreativeAssistantPanel: View {
             return ([], "No selected vision-capable model is available, so this answer cannot inspect the clip's pictures. It will use transcript and project details only.")
         }
 
-        let segmentID = "MENTOR-\(clip.id.uuidString)-F\(max(0, focusFrame))"
-        let sourceStartFrame = project.frameRate.frame(for: clip.sourceIn)
+        let projectToken = (try? ProjectEditorialContextBuilder.snapshotToken(for: project)) ?? UUID().uuidString
+        let segmentID = "MENTOR-PROGRAM-\(clip.id.uuidString)-F\(max(0, focusFrame))-P\(projectToken.prefix(24))"
         let cacheKey = try? ProjectVisualSuggestionCacheKey(
             mediaURL: asset.url,
             segmentID: segmentID,
-            sourceStartFrame: sourceStartFrame,
+            sourceStartFrame: clip.timelineStartFrame,
             durationFrames: clip.durationFrames,
             modelName: visionModel.name,
-            analysisRevision: "mentor-selected-source-three-frame-v1"
+            analysisRevision: "mentor-selected-program-three-frame-v1"
         )
         let cache = ProjectVisualSuggestionCache()
         if let cacheKey, let cached = cache.load(for: cacheKey) {
@@ -2421,14 +2426,15 @@ struct CreativeAssistantPanel: View {
         }
 
         do {
-            session.status = "Inspecting \(sampledFrames.count) source frames with \(visionModel.name)…"
+            session.status = "Inspecting \(sampledFrames.count) rendered Program frames with \(visionModel.name)…"
             var suggestion = try await provider.describeVisualSegment(
                 segmentID: segmentID,
                 chronologicalFrames: sampledFrames.map(\.jpegData),
                 model: visionModel.name,
                 unloadAfterRequest: true
             )
-            suggestion.sampledSourceTimes = sampledFrames.map(\.sourceTime)
+            let sourceTimes = sampledFrames.filter { $0.origin == .source }.map(\.timestamp)
+            suggestion.sampledSourceTimes = sourceTimes.isEmpty ? nil : sourceTimes
             if let cacheKey { try? cache.store(suggestion, for: cacheKey) }
             return ([], mentorVisionNote(suggestion, frames: sampledFrames, assetName: asset.name))
         } catch is CancellationError {
@@ -2445,7 +2451,10 @@ struct CreativeAssistantPanel: View {
         frames: [ProjectVisualFrameSample],
         assetName: String
     ) -> String {
-        let times = frames.map { formatTime($0.sourceTime.seconds) }.joined(separator: ", ")
+        let times = frames.map { formatTime($0.timestamp.seconds) }.joined(separator: ", ")
+        let frameScope = frames.first?.origin == .programOutput
+            ? "rendered Program output at timeline times"
+            : "original source at source times"
         let observations = [
             suggestion.summary,
             suggestion.subjects.isEmpty ? nil : "Visible subjects: \(suggestion.subjects.joined(separator: ", "))",
@@ -2456,7 +2465,7 @@ struct CreativeAssistantPanel: View {
             suggestion.technicalQuality.isEmpty ? nil : "Visual quality: \(suggestion.technicalQuality)",
             suggestion.backgroundActivity.isEmpty ? nil : "Background: \(suggestion.backgroundActivity.joined(separator: ", "))"
         ].compactMap { $0 }.filter { !$0.isEmpty }
-        return "Unverified local vision-model observations for \(URL(fileURLWithPath: assetName).lastPathComponent), from original source samples at \(times) before timeline grading, effects, transitions, and overlays. These are model suggestions, not ground truth, and they do not establish the whole shot or any sound: \(observations.joined(separator: "; "))"
+        return "Unverified local vision-model observations for \(URL(fileURLWithPath: assetName).lastPathComponent), from \(frameScope) \(times). Program images are composed by Framewise and include the visible timeline layers and supported picture effects. These are model suggestions, not ground truth, and they do not establish continuous motion or any sound: \(observations.joined(separator: "; "))"
     }
 
     @MainActor
@@ -2766,7 +2775,7 @@ struct CreativeAssistantPanel: View {
                                             )
                                             guard let key = keysBySegmentID[item.0.id] else { continue }
                                             var timestampedSuggestion = suggestion
-                                            timestampedSuggestion.sampledSourceTimes = item.1.map(\.sourceTime)
+                                            timestampedSuggestion.sampledSourceTimes = item.1.map(\.timestamp)
                                             try cache.store(timestampedSuggestion, for: key)
                                             suggestions[item.0.id] = timestampedSuggestion
                                         } catch is CancellationError {

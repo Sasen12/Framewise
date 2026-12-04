@@ -5,16 +5,28 @@ import ImageIO
 import UniformTypeIdentifiers
 import Vision
 
-/// A transient local frame sample with the source-media timestamp returned by
-/// AVFoundation. JPEG bytes are passed only to the selected on-device vision
-/// provider and are never written to the visual-suggestion cache.
+public enum ProjectVisualFrameOrigin: String, Hashable, Sendable {
+    case source
+    case programOutput
+}
+
+/// A transient local frame sample. JPEG bytes are passed only to the selected
+/// on-device vision provider and are never written to the visual-suggestion cache.
 public struct ProjectVisualFrameSample: Hashable, Sendable {
     public var jpegData: Data
-    public var sourceTime: RationalTime
+    public var timestamp: RationalTime
+    public var origin: ProjectVisualFrameOrigin
 
     public init(jpegData: Data, sourceTime: RationalTime) {
         self.jpegData = jpegData
-        self.sourceTime = sourceTime
+        self.timestamp = sourceTime
+        self.origin = .source
+    }
+
+    public init(jpegData: Data, timelineTime: RationalTime) {
+        self.jpegData = jpegData
+        self.timestamp = timelineTime
+        self.origin = .programOutput
     }
 }
 
@@ -94,7 +106,92 @@ public enum ProjectMediaVisionAnalyzer {
                 guard CGImageDestinationFinalize(destination), data.length <= 1_500_000 else { continue }
                 samples.append(ProjectVisualFrameSample(jpegData: data as Data, sourceTime: sourceTime))
             }
-            return samples.sorted { $0.sourceTime.seconds < $1.sourceTime.seconds }
+            return samples.sorted { $0.timestamp.seconds < $1.timestamp.seconds }
+        }.value
+    }
+
+    /// Samples the selected clip from the actual composed Program timeline.
+    /// This uses Framewise's preview/export compositor for visible video layers,
+    /// color, transforms, fades, titles and captions, without building audio or
+    /// seeking the user's live Program player.
+    public static func mentorProgramFrames(
+        in project: ProjectDocument,
+        selectedClipID: UUID,
+        focusFrame: Int64,
+        maximumDimension: Int = 960
+    ) async throws -> [ProjectVisualFrameSample] {
+        guard let clip = project.clips.first(where: { $0.id == selectedClipID }),
+              let track = project.tracks.first(where: { $0.id == clip.trackID }),
+              track.kind == .video,
+              clip.enabled,
+              !track.isHidden else { return [] }
+
+        let frameRate = project.frameRate.framesPerSecond
+        let visibleStart = max(0, clip.timelineStartFrame)
+        let visibleEnd = min(project.durationFrames, clip.timelineEndFrame)
+        let visibleDuration = visibleEnd - visibleStart
+        guard frameRate > 0, visibleDuration > 2 else { return [] }
+
+        let focusIsInsideClip = focusFrame >= visibleStart && focusFrame < visibleEnd
+        let focusFraction = focusIsInsideClip
+            ? Double(focusFrame - visibleStart) / Double(max(1, visibleDuration))
+            : 0.5
+        var offsets: [Int64] = []
+        for fraction in [0.14, min(0.99, max(0, focusFraction)), 0.86].sorted() {
+            let offset = min(visibleDuration - 1, max(0, Int64((Double(visibleDuration - 1) * fraction).rounded())))
+            if let last = offsets.last, abs(last - offset) < 2 { continue }
+            offsets.append(offset)
+        }
+
+        // The stills are produced from the same composition engine used by the
+        // Program preview and export. Audio is omitted because visual questions
+        // do not consume it, keeping this bounded on 16 GB machines.
+        let composition = try await VideoExporter.makePreviewComposition(
+            project,
+            includeAudio: false,
+            includeCoreAnimationOverlays: true,
+            maximumPreviewDimension: max(256, maximumDimension),
+            applyColorAdjustments: true,
+            rasterizeOverlaysInVideoCompositor: true
+        )
+
+        return try await Task.detached(priority: .utility) {
+            try Task.checkCancellation()
+            let generator = AVAssetImageGenerator(asset: composition.asset)
+            generator.videoComposition = composition.videoComposition
+            generator.maximumSize = CGSize(width: maximumDimension, height: maximumDimension)
+            generator.requestedTimeToleranceBefore = .zero
+            generator.requestedTimeToleranceAfter = .zero
+
+            var samples: [ProjectVisualFrameSample] = []
+            for offset in offsets {
+                try Task.checkCancellation()
+                let requestedFrame = visibleStart + offset
+                let requestedTime = project.frameRate.time(forFrame: requestedFrame)
+                var actualTime = CMTime.invalid
+                guard let image = try? generator.copyCGImage(
+                    at: requestedTime.cmTime,
+                    actualTime: &actualTime
+                ), let timelineTime = try? RationalTime(actualTime),
+                   timelineTime.seconds >= project.frameRate.time(forFrame: visibleStart).seconds,
+                   timelineTime.seconds < project.frameRate.time(forFrame: visibleEnd).seconds else { continue }
+
+                let data = NSMutableData()
+                guard let destination = CGImageDestinationCreateWithData(
+                    data,
+                    UTType.jpeg.identifier as CFString,
+                    1,
+                    nil
+                ) else { continue }
+                CGImageDestinationAddImage(
+                    destination,
+                    image,
+                    [kCGImageDestinationLossyCompressionQuality: 0.52] as CFDictionary
+                )
+                guard CGImageDestinationFinalize(destination), data.length <= 1_500_000 else { continue }
+                samples.append(ProjectVisualFrameSample(jpegData: data as Data, timelineTime: timelineTime))
+            }
+            return samples.sorted { $0.timestamp.seconds < $1.timestamp.seconds }
         }.value
     }
 
