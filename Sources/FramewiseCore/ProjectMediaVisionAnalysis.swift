@@ -30,6 +30,212 @@ public struct ProjectVisualFrameSample: Hashable, Sendable {
     }
 }
 
+/// A nearby edit point described in timeline terms so the Mentor can inspect
+/// the rendered pictures on both sides without asking a model to find frames.
+public struct MentorCutBoundary: Hashable, Sendable {
+    public enum Kind: String, Sendable {
+        case hardCut
+        case pictureLayerChange
+        case dissolve
+        case fadeIn
+        case fadeOut
+
+        public var title: String {
+            switch self {
+            case .hardCut: "Hard cut"
+            case .pictureLayerChange: "Visible picture-layer change"
+            case .dissolve: "Overlapping fade / dissolve"
+            case .fadeIn: "Video fade in"
+            case .fadeOut: "Video fade out"
+            }
+        }
+    }
+
+    public let kind: Kind
+    /// The edit range is half-open. A hard cut has the same start and end.
+    public let startFrame: Int64
+    public let endFrame: Int64
+    public let beforeClipID: UUID?
+    public let afterClipID: UUID?
+    public let selectedClipID: UUID
+
+    public var midpointFrame: Int64 { startFrame + max(0, endFrame - startFrame) / 2 }
+    public var durationFrames: Int64 { max(0, endFrame - startFrame) }
+
+    /// At most three exact timeline positions, ordered for low-memory sampling.
+    public func sampleFrames(projectDurationFrames: Int64) -> [Int64] {
+        guard projectDurationFrames > 0 else { return [] }
+        let lastFrame = projectDurationFrames - 1
+        let candidates: [Int64]
+        switch kind {
+        case .hardCut, .pictureLayerChange:
+            candidates = [startFrame - 1, startFrame]
+        case .dissolve:
+            candidates = [startFrame - 1, midpointFrame, endFrame]
+        case .fadeIn:
+            candidates = [startFrame - 1, midpointFrame, endFrame]
+        case .fadeOut:
+            candidates = [startFrame - 1, midpointFrame, endFrame < projectDurationFrames ? endFrame : endFrame - 1]
+        }
+        var seen = Set<Int64>()
+        return candidates
+            .filter { $0 >= 0 && $0 <= lastFrame && seen.insert($0).inserted }
+            .sorted()
+            .prefix(3)
+            .map { $0 }
+    }
+}
+
+/// Finds only edit points involving the selected video clip. Detection is
+/// deterministic and uses existing clip positions and fade parameters.
+public enum MentorCutBoundaryAnalyzer {
+    public static func nearest(
+        in project: ProjectDocument,
+        selectedClipID: UUID,
+        focusFrame: Int64,
+        toleranceFrames: Int64? = nil
+    ) -> MentorCutBoundary? {
+        let defaultTolerance = Int64((project.frameRate.framesPerSecond * 0.5).rounded(.up))
+        let allowedDistance = max(0, toleranceFrames ?? defaultTolerance)
+        let tracksByID = Dictionary(project.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let visibleVideoClips = project.clips.filter { clip in
+            clip.enabled && clip.durationFrames > 0
+                && tracksByID[clip.trackID]?.kind == .video
+                && tracksByID[clip.trackID]?.isHidden != true
+        }
+        guard let selected = visibleVideoClips.first(where: { $0.id == selectedClipID }) else { return nil }
+
+        var candidates: [(boundary: MentorCutBoundary, distance: Int64, priority: Int)] = []
+        func append(_ boundary: MentorCutBoundary, priority: Int) {
+            let distance: Int64
+            if focusFrame < boundary.startFrame {
+                distance = boundary.startFrame - focusFrame
+            } else if focusFrame > boundary.endFrame {
+                distance = focusFrame - boundary.endFrame
+            } else {
+                distance = 0
+            }
+            guard distance <= allowedDistance else { return }
+            candidates.append((boundary, distance, priority))
+        }
+
+        // Cross-track overlaps with a video fade are the editor's current
+        // representation for a dissolve. The overlap itself defines the
+        // transition window; names remain deliberately cautious for overlays.
+        for other in visibleVideoClips where other.id != selected.id && other.trackID != selected.trackID {
+            let overlapStart = max(selected.timelineStartFrame, other.timelineStartFrame)
+            let overlapEnd = min(selected.timelineEndFrame, other.timelineEndFrame)
+            guard overlapEnd - overlapStart >= 2 else { continue }
+
+            var fadeWindows: [(start: Int64, end: Int64)] = []
+            func appendFadeWindows(for clip: TimelineClip) {
+                if let frames = clip.videoFadeInFrames, frames > 1 {
+                    let start = max(overlapStart, clip.timelineStartFrame)
+                    let end = min(overlapEnd, clip.timelineStartFrame + frames)
+                    if end - start > 1 { fadeWindows.append((start, end)) }
+                }
+                if let frames = clip.videoFadeOutFrames, frames > 1 {
+                    let start = max(overlapStart, clip.timelineEndFrame - frames)
+                    let end = min(overlapEnd, clip.timelineEndFrame)
+                    if end - start > 1 { fadeWindows.append((start, end)) }
+                }
+            }
+            appendFadeWindows(for: selected)
+            appendFadeWindows(for: other)
+            guard !fadeWindows.isEmpty else { continue }
+
+            let selectedFadesOut = (selected.videoFadeOutFrames ?? 0) > 0
+            let otherFadesIn = (other.videoFadeInFrames ?? 0) > 0
+            let otherFadesOut = (other.videoFadeOutFrames ?? 0) > 0
+            let selectedFadesIn = (selected.videoFadeInFrames ?? 0) > 0
+            let outgoing: TimelineClip
+            let incoming: TimelineClip
+            if selectedFadesOut && otherFadesIn {
+                outgoing = selected
+                incoming = other
+            } else if otherFadesOut && selectedFadesIn {
+                outgoing = other
+                incoming = selected
+            } else if selectedFadesIn && !otherFadesIn {
+                outgoing = other
+                incoming = selected
+            } else if otherFadesIn && !selectedFadesIn {
+                outgoing = selected
+                incoming = other
+            } else if selected.timelineStartFrame <= other.timelineStartFrame {
+                outgoing = selected
+                incoming = other
+            } else {
+                outgoing = other
+                incoming = selected
+            }
+            for window in fadeWindows.sorted(by: { $0.start < $1.start }) {
+                append(MentorCutBoundary(
+                    kind: .dissolve,
+                    startFrame: window.start,
+                    endFrame: window.end,
+                    beforeClipID: outgoing.id,
+                    afterClipID: incoming.id,
+                    selectedClipID: selectedClipID
+                ), priority: 0)
+            }
+        }
+
+        func appendFade(_ clip: TimelineClip, frames: Int64?, isIn: Bool) {
+            guard let frames, frames > 1 else { return }
+            let start = isIn ? clip.timelineStartFrame : max(clip.timelineStartFrame, clip.timelineEndFrame - frames)
+            let end = isIn ? min(clip.timelineEndFrame, clip.timelineStartFrame + frames) : clip.timelineEndFrame
+            guard end - start > 1 else { return }
+            append(MentorCutBoundary(
+                kind: isIn ? .fadeIn : .fadeOut,
+                startFrame: start,
+                endFrame: end,
+                beforeClipID: isIn ? nil : clip.id,
+                afterClipID: isIn ? clip.id : nil,
+                selectedClipID: selectedClipID
+            ), priority: 1)
+        }
+        appendFade(selected, frames: selected.videoFadeInFrames, isIn: true)
+        appendFade(selected, frames: selected.videoFadeOutFrames, isIn: false)
+
+        var trackOrder: [UUID: Int] = [:]
+        for (index, track) in project.tracks.enumerated() { trackOrder[track.id] = index }
+        func topVideoClip(at frame: Int64) -> TimelineClip? {
+            visibleVideoClips
+                .filter { $0.timelineStartFrame <= frame && $0.timelineEndFrame > frame }
+                .max { (trackOrder[$0.trackID] ?? -1) < (trackOrder[$1.trackID] ?? -1) }
+        }
+
+        // Include visible layer changes such as a B-roll overlay entering or
+        // leaving while the selected interview clip continues underneath.
+        let hardEditFrames = Set(visibleVideoClips.flatMap { [$0.timelineStartFrame, $0.timelineEndFrame] })
+        for frame in hardEditFrames where frame > 0 && frame < project.durationFrames
+            && frame >= focusFrame - allowedDistance && frame <= focusFrame + allowedDistance {
+            let beforeFrame = frame - 1
+            let before = topVideoClip(at: beforeFrame)
+            let after = topVideoClip(at: frame)
+            guard before?.id != after?.id else { continue }
+            let selectedIsActive = (selected.timelineStartFrame <= beforeFrame && selected.timelineEndFrame > beforeFrame)
+                || (selected.timelineStartFrame <= frame && selected.timelineEndFrame > frame)
+            guard selectedIsActive else { continue }
+            append(MentorCutBoundary(
+                kind: before?.timelineEndFrame == frame && after?.timelineStartFrame == frame
+                    ? .hardCut
+                    : .pictureLayerChange,
+                startFrame: frame,
+                endFrame: frame,
+                beforeClipID: before?.id,
+                afterClipID: after?.id,
+                selectedClipID: selectedClipID
+            ), priority: 2)
+        }
+
+        return candidates.min { lhs, rhs in
+            lhs.distance == rhs.distance ? lhs.priority < rhs.priority : lhs.distance < rhs.distance
+        }?.boundary
+    }
+}
+
 public struct ProjectVisualLuminanceStatistics: Sendable, Equatable {
     public let mean: Double
     public let fifthPercentile: Double
@@ -64,10 +270,29 @@ public struct ProjectVisualLuminanceStatistics: Sendable, Equatable {
 /// Detects requests where seeing both the unmodified source and the finished
 /// timeline image is materially more useful than another Program-only sample.
 public enum EditingMentorVisualRequest {
+    /// These questions need stills on both sides of a nearby timeline edit,
+    /// rather than representative frames from the middle of one clip.
+    public static func needsCutBoundaryInspection(for question: String) -> Bool {
+        let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
+        let audioOnlyCues = ["audio transition", "audio crossfade", "music transition", "sound transition", "fade between songs"]
+        let visualEditCues = ["cut", "shot", "video", "picture", "visual", "continuity", "edit point"]
+        if audioOnlyCues.contains(where: normalized.contains), !visualEditCues.contains(where: normalized.contains) {
+            return false
+        }
+        let cues = [
+            "transition", "continuity", "jump cut", "edit point", "this cut", "the cut", "at the cut",
+            "cut between", "cut from", "cut to", "these cuts", "jump cuts", "does this cut", "is this cut",
+            "does this flow", "do these shots flow", "how do these shots flow", "flow between",
+            "between these shots", "shot change", "edit feel", "smoothly into", "jarring cut"
+        ]
+        return cues.contains(where: normalized.contains)
+    }
+
     /// Identifies questions where the image itself should be the primary
     /// evidence. These requests use a frame-scoped context instead of adding
     /// the selected clip's potentially long transcript to the same prompt.
     public static func needsFrameGroundedContext(for question: String) -> Bool {
+        if needsCutBoundaryInspection(for: question) { return true }
         let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         let cues = [
             "what is happening", "what's happening", "what do you see", "describe this", "describe the shot",
@@ -291,9 +516,32 @@ public enum ProjectMediaVisionAnalyzer {
             offsets.append(offset)
         }
 
-        // The stills are produced from the same composition engine used by the
-        // Program preview and export. Audio is omitted because visual questions
-        // do not consume it, keeping this bounded on 16 GB machines.
+        return try await mentorProgramFrames(
+            atTimelineFrames: offsets.map { visibleStart + $0 },
+            in: project,
+            maximumDimension: maximumDimension
+        )
+    }
+
+    /// Samples explicit Program timeline frames. Used for edit-boundary checks
+    /// where fixed clip-fraction samples would miss the actual cut.
+    public static func mentorProgramFrames(
+        atTimelineFrames requestedFrames: [Int64],
+        in project: ProjectDocument,
+        maximumDimension: Int = 960
+    ) async throws -> [ProjectVisualFrameSample] {
+        let frameRate = project.frameRate
+        let durationFrames = project.durationFrames
+        guard frameRate.framesPerSecond > 0, durationFrames > 0 else { return [] }
+        var seen = Set<Int64>()
+        let frames = requestedFrames
+            .filter { $0 >= 0 && $0 < durationFrames && seen.insert($0).inserted }
+            .sorted()
+            .prefix(3)
+            .map { $0 }
+        guard !frames.isEmpty else { return [] }
+
+        // Reuse the preview/export compositor; no audio graph is built.
         let composition = try await VideoExporter.makePreviewComposition(
             project,
             includeAudio: false,
@@ -307,22 +555,22 @@ public enum ProjectMediaVisionAnalyzer {
             try Task.checkCancellation()
             let generator = AVAssetImageGenerator(asset: composition.asset)
             generator.videoComposition = composition.videoComposition
-            generator.maximumSize = CGSize(width: maximumDimension, height: maximumDimension)
+            let dimension = max(256, maximumDimension)
+            generator.maximumSize = CGSize(width: dimension, height: dimension)
             generator.requestedTimeToleranceBefore = .zero
             generator.requestedTimeToleranceAfter = .zero
 
             var samples: [ProjectVisualFrameSample] = []
-            for offset in offsets {
+            for requestedFrame in frames {
                 try Task.checkCancellation()
-                let requestedFrame = visibleStart + offset
-                let requestedTime = project.frameRate.time(forFrame: requestedFrame)
+                let requestedTime = frameRate.time(forFrame: requestedFrame)
                 var actualTime = CMTime.invalid
                 guard let image = try? generator.copyCGImage(
                     at: requestedTime.cmTime,
                     actualTime: &actualTime
                 ), let timelineTime = try? RationalTime(actualTime),
-                   timelineTime.seconds >= project.frameRate.time(forFrame: visibleStart).seconds,
-                   timelineTime.seconds < project.frameRate.time(forFrame: visibleEnd).seconds else { continue }
+                   timelineTime.seconds >= 0,
+                   timelineTime.seconds < frameRate.time(forFrame: durationFrames).seconds else { continue }
 
                 let data = NSMutableData()
                 guard let destination = CGImageDestinationCreateWithData(
@@ -372,18 +620,13 @@ public enum ProjectMediaVisionAnalyzer {
             focusFrame: comparisonFrame
         )
         let programFrames = try await mentorProgramFrames(
+            atTimelineFrames: [comparisonFrame],
             in: project,
-            selectedClipID: selectedClipID,
-            focusFrame: comparisonFrame,
             maximumDimension: maximumDimension
         )
         guard let source = sourceFrames.min(by: {
                   abs($0.timestamp.seconds - sourceTarget) < abs($1.timestamp.seconds - sourceTarget)
-              }),
-              let program = programFrames.min(by: {
-                  abs($0.timestamp.seconds - project.frameRate.time(forFrame: comparisonFrame).seconds)
-                    < abs($1.timestamp.seconds - project.frameRate.time(forFrame: comparisonFrame).seconds)
-              }) else {
+              }), let program = programFrames.first else {
             return []
         }
         return [source, program]

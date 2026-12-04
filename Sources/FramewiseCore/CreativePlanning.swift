@@ -395,6 +395,96 @@ public enum EditingMentorContextBuilder {
         return boundedSummary(lines: lines, complete: result, maximumCharacters: maximumCharacters)
     }
 
+    /// Compact evidence for a cut review. Caption text is labeled as fallible
+    /// transcription context; meter snapshots are included only when captured
+    /// during live playback and are never described as cut-specific audio.
+    public static func cutBoundaryInspectionSummary(
+        project: ProjectDocument,
+        focusFrame: Int64,
+        selectedClipID: UUID,
+        boundary: MentorCutBoundary,
+        visualFrameSamples: [ProjectVisualFrameSample],
+        audioTrackMeterReadings: [UUID: AudioMeterReading] = [:],
+        audioMetersCapturedDuringPlayback: Bool = false,
+        maximumCharacters: Int = 4_000,
+        workspace: String = "Edit"
+    ) -> String {
+        let fps = max(1, project.frameRate.framesPerSecond)
+        let trackByID = Dictionary(project.tracks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        func clipName(_ id: UUID?) -> String {
+            guard let id, let clip = project.clips.first(where: { $0.id == id }) else { return "not available" }
+            let asset = project.mediaAssets.first(where: { $0.id == clip.assetID })
+            let track = trackByID[clip.trackID]?.name ?? "unknown track"
+            return "\(sourceName(asset?.name)) on \(track)"
+        }
+
+        var lines = [
+            "Project: \(String(project.name.prefix(120))).",
+            "Current workspace: \(String(workspace.prefix(24))); playhead: \(time(Double(max(0, focusFrame)) / fps)).",
+            "Edit-boundary review. The attached pictures are stills from the rendered Program, not continuous playback.",
+            "Nearby clips: before \(clipName(boundary.beforeClipID)); after \(clipName(boundary.afterClipID)).",
+            "Detected edit: \(boundary.kind.title), \(time(Double(boundary.startFrame) / fps))–\(time(Double(boundary.endFrame) / fps)), \(boundary.durationFrames == 0 ? "instantaneous" : time(Double(boundary.durationFrames) / fps))."
+        ]
+
+        if let selected = project.clips.first(where: { $0.id == selectedClipID }) {
+            lines.append("Selected clip: \(clipName(selectedClipID)); enabled: \(selected.enabled).")
+        }
+
+        for (index, sample) in visualFrameSamples.enumerated() {
+            let frame = Int64((sample.timestamp.seconds * fps).rounded(.down))
+            let position: String
+            switch boundary.kind {
+            case .hardCut, .pictureLayerChange:
+                position = frame < boundary.startFrame ? "before cut" : "after cut"
+            case .dissolve, .fadeIn, .fadeOut:
+                if frame < boundary.startFrame { position = "before transition" }
+                else if frame >= boundary.endFrame { position = "after transition" }
+                else { position = "during transition" }
+            }
+            lines.append("Image \(index + 1): \(position), rendered Program at \(time(sample.timestamp.seconds)).")
+        }
+        if visualFrameSamples.isEmpty { lines.append("No rendered Program stills could be sampled.") }
+
+        let transcriptRadius = Int64((fps * 2).rounded())
+        let contextStart = max(0, boundary.startFrame - transcriptRadius)
+        let contextEnd = boundary.endFrame + transcriptRadius
+        let nearbyCaptions = project.captions
+            .filter { $0.startFrame <= contextEnd && $0.endFrame >= contextStart }
+            .sorted { $0.startFrame < $1.startFrame }
+            .prefix(5)
+        lines.append("Nearby caption/transcript cues (automatic text may be inaccurate; this is not audio verification):")
+        for caption in nearbyCaptions {
+            lines.append("- \(time(Double(caption.startFrame) / fps)): “\(String(caption.text.prefix(180)))”")
+        }
+        if nearbyCaptions.isEmpty { lines.append("- No caption/transcript cue is available near this edit.") }
+
+        let audioStart = contextStart
+        let audioEnd = contextEnd
+        let nearbyAudio = project.clips.filter { clip in
+            guard clip.enabled, clip.timelineStartFrame <= audioEnd, clip.timelineEndFrame >= audioStart else { return false }
+            return trackByID[clip.trackID]?.kind == .audio
+        }.prefix(6)
+        lines.append("Audio evidence: no raw audio is attached; do not claim to hear dialogue or judge audible continuity from these frames.")
+        for clip in nearbyAudio {
+            let track = trackByID[clip.trackID]
+            let asset = project.mediaAssets.first(where: { $0.id == clip.assetID })
+            let clipGain = clip.audioGain ?? 0
+            lines.append("- Nearby audio mix settings: \(sourceName(asset?.name)) on \(track?.name ?? "unknown track"), clip gain \(clipGain.formatted(.number.precision(.fractionLength(1)))) dB, track gain \((track?.audioGainDB ?? 0).formatted(.number.precision(.fractionLength(1)))) dB, pan \((track?.audioPan ?? 0).formatted(.number.precision(.fractionLength(2)))); saved settings, not measured signal.")
+        }
+        if audioMetersCapturedDuringPlayback, !audioTrackMeterReadings.isEmpty {
+            lines.append("Live preview meter snapshots captured during playback (per-track mix meters, not isolated to this cut):")
+            for track in project.tracks where track.kind == .audio {
+                guard let meter = audioTrackMeterReadings[track.id] else { continue }
+                lines.append("- \(track.name): peak L/R \(meter.leftPeakDBFS.formatted(.number.precision(.fractionLength(1)))) / \(meter.rightPeakDBFS.formatted(.number.precision(.fractionLength(1)))) dBFS; RMS L/R \(meter.leftRMSDBFS.formatted(.number.precision(.fractionLength(1)))) / \(meter.rightRMSDBFS.formatted(.number.precision(.fractionLength(1)))) dBFS.")
+            }
+        } else {
+            lines.append("No live playback-meter measurement is available for this request.")
+        }
+
+        let complete = lines.joined(separator: "\n")
+        return boundedSummary(lines: lines, complete: complete, maximumCharacters: maximumCharacters)
+    }
+
     /// Clip scope is intentionally narrow: the selected passage, linked media,
     /// a small amount of neighboring picture for continuity, and captions over
     /// that passage. It must not quietly include the full project catalogue.

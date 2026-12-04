@@ -26,6 +26,188 @@ struct CreativePlanningTests {
     }
 
     @Test
+    func mentorCutQuestionsUseBoundaryInspectionWithoutOverclassifyingShorteningRequests() {
+        #expect(EditingMentorVisualRequest.needsCutBoundaryInspection(for: "Does this transition feel smooth?"))
+        #expect(EditingMentorVisualRequest.needsCutBoundaryInspection(for: "Is this cut between the shots abrupt?"))
+        #expect(EditingMentorVisualRequest.needsFrameGroundedContext(for: "How is the continuity at this edit point?"))
+        #expect(!EditingMentorVisualRequest.needsCutBoundaryInspection(for: "Can you cut two seconds from the end?"))
+        #expect(!EditingMentorVisualRequest.needsCutBoundaryInspection(for: "How do I fade dialogue audio?"))
+        #expect(!EditingMentorVisualRequest.needsCutBoundaryInspection(for: "How do I smooth an audio transition between songs?"))
+    }
+
+    @Test
+    func mentorBoundaryAnalyzerFindsNearbyHardCutsAndRejectsDistantEdits() throws {
+        var fixture = makeFixture()
+        fixture.project.clips[0].durationFrames = 100
+        let incoming = TimelineClip(
+            assetID: fixture.assetID,
+            trackID: fixture.project.videoTrack!.id,
+            timelineStartFrame: 100,
+            durationFrames: 100
+        )
+        fixture.project.clips.append(incoming)
+
+        let boundary = try #require(MentorCutBoundaryAnalyzer.nearest(
+            in: fixture.project,
+            selectedClipID: fixture.videoID,
+            focusFrame: 99,
+            toleranceFrames: 2
+        ))
+        #expect(boundary.kind == .hardCut)
+        #expect(boundary.startFrame == 100)
+        #expect(boundary.endFrame == 100)
+        #expect(boundary.beforeClipID == fixture.videoID)
+        #expect(boundary.afterClipID == incoming.id)
+        #expect(boundary.sampleFrames(projectDurationFrames: fixture.project.durationFrames) == [99, 100])
+        #expect(MentorCutBoundaryAnalyzer.nearest(
+            in: fixture.project,
+            selectedClipID: fixture.videoID,
+            focusFrame: 150,
+            toleranceFrames: 2
+        ) == nil)
+
+        var overlayFixture = makeFixture()
+        let brollTrack = TimelineTrack(name: "V2", kind: .video)
+        overlayFixture.project.tracks.insert(brollTrack, at: 1)
+        let broll = TimelineClip(
+            assetID: overlayFixture.assetID,
+            trackID: brollTrack.id,
+            timelineStartFrame: 100,
+            durationFrames: 50
+        )
+        overlayFixture.project.clips.append(broll)
+        let overlayBoundary = try #require(MentorCutBoundaryAnalyzer.nearest(
+            in: overlayFixture.project,
+            selectedClipID: overlayFixture.videoID,
+            focusFrame: 100
+        ))
+        #expect(overlayBoundary.kind == .pictureLayerChange)
+        #expect(overlayBoundary.beforeClipID == overlayFixture.videoID)
+        #expect(overlayBoundary.afterClipID == broll.id)
+    }
+
+    @Test
+    func mentorBoundaryAnalyzerFindsDissolvesAndStandaloneFades() throws {
+        var fixture = makeFixture()
+        let upperTrack = TimelineTrack(name: "V2", kind: .video)
+        fixture.project.tracks.insert(upperTrack, at: 1)
+        fixture.project.clips[0].durationFrames = 106
+        fixture.project.clips[0].videoFadeOutFrames = 12
+        let incoming = TimelineClip(
+            assetID: fixture.assetID,
+            trackID: upperTrack.id,
+            timelineStartFrame: 94,
+            durationFrames: 106,
+            videoFadeInFrames: 12
+        )
+        fixture.project.clips.append(incoming)
+
+        let dissolve = try #require(MentorCutBoundaryAnalyzer.nearest(
+            in: fixture.project,
+            selectedClipID: fixture.videoID,
+            focusFrame: 100
+        ))
+        #expect(dissolve.kind == .dissolve)
+        #expect(dissolve.startFrame == 94)
+        #expect(dissolve.endFrame == 106)
+        #expect(dissolve.sampleFrames(projectDurationFrames: fixture.project.durationFrames) == [93, 100, 106])
+
+        var overlayFadeFixture = makeFixture()
+        let overlayTrack = TimelineTrack(name: "V2", kind: .video)
+        overlayFadeFixture.project.tracks.insert(overlayTrack, at: 1)
+        overlayFadeFixture.project.clips.append(TimelineClip(
+            assetID: overlayFadeFixture.assetID,
+            trackID: overlayTrack.id,
+            timelineStartFrame: 100,
+            durationFrames: 50,
+            videoFadeInFrames: 10
+        ))
+        let overlayFade = try #require(MentorCutBoundaryAnalyzer.nearest(
+            in: overlayFadeFixture.project,
+            selectedClipID: overlayFadeFixture.videoID,
+            focusFrame: 105
+        ))
+        #expect(overlayFade.kind == .dissolve)
+        #expect(overlayFade.durationFrames == 10)
+        #expect(overlayFade.sampleFrames(projectDurationFrames: overlayFadeFixture.project.durationFrames) == [99, 105, 110])
+
+        var fadeFixture = makeFixture()
+        fadeFixture.project.clips[0].timelineStartFrame = 50
+        fadeFixture.project.clips[0].durationFrames = 100
+        fadeFixture.project.clips[0].videoFadeInFrames = 10
+        let fade = try #require(MentorCutBoundaryAnalyzer.nearest(
+            in: fadeFixture.project,
+            selectedClipID: fadeFixture.videoID,
+            focusFrame: 55
+        ))
+        #expect(fade.kind == .fadeIn)
+        #expect(fade.sampleFrames(projectDurationFrames: fadeFixture.project.durationFrames) == [49, 55, 60])
+        #expect(MentorCutBoundaryAnalyzer.nearest(
+            in: fadeFixture.project,
+            selectedClipID: fadeFixture.videoID,
+            focusFrame: 90
+        ) == nil)
+
+        fadeFixture.project.clips[0].videoFadeInFrames = nil
+        fadeFixture.project.clips[0].videoFadeOutFrames = 10
+        let fadeOut = try #require(MentorCutBoundaryAnalyzer.nearest(
+            in: fadeFixture.project,
+            selectedClipID: fadeFixture.videoID,
+            focusFrame: 145
+        ))
+        #expect(fadeOut.kind == .fadeOut)
+        #expect(fadeOut.sampleFrames(projectDurationFrames: fadeFixture.project.durationFrames) == [139, 145, 150])
+    }
+
+    @Test
+    func cutInspectionContextLabelsCaptionAndAudioEvidenceHonestly() throws {
+        var fixture = makeFixture()
+        fixture.project.clips[0].durationFrames = 100
+        let incoming = TimelineClip(
+            assetID: fixture.assetID,
+            trackID: fixture.project.videoTrack!.id,
+            timelineStartFrame: 100,
+            durationFrames: 100
+        )
+        fixture.project.clips.append(incoming)
+        fixture.project.captions = [Caption(
+            trackID: fixture.project.captionTrack!.id,
+            startFrame: 95,
+            endFrame: 125,
+            text: "We launched the next version."
+        )]
+        let boundary = try #require(MentorCutBoundaryAnalyzer.nearest(
+            in: fixture.project,
+            selectedClipID: fixture.videoID,
+            focusFrame: 100
+        ))
+        let frame = ProjectVisualFrameSample(jpegData: Data([1]), timelineTime: RationalTime(value: 100, timescale: 25))
+        let audioTrackID = try #require(fixture.project.audioTrack?.id)
+        let meter = AudioMeterReading(
+            leftPeakDBFS: -3, rightPeakDBFS: -4,
+            leftRMSDBFS: -12, rightRMSDBFS: -13,
+            channelCount: 2
+        )
+        let context = EditingMentorContextBuilder.cutBoundaryInspectionSummary(
+            project: fixture.project,
+            focusFrame: 100,
+            selectedClipID: fixture.videoID,
+            boundary: boundary,
+            visualFrameSamples: [frame],
+            audioTrackMeterReadings: [audioTrackID: meter],
+            audioMetersCapturedDuringPlayback: true
+        )
+        #expect(context.contains("Hard cut"))
+        #expect(context.contains("after cut"))
+        #expect(context.contains("We launched the next version."))
+        #expect(context.contains("automatic text may be inaccurate"))
+        #expect(context.contains("no raw audio is attached"))
+        #expect(context.contains("Live preview meter snapshots captured during playback"))
+        #expect(context.contains("-3.0 / -4.0 dBFS"))
+        #expect(context.contains("not isolated to this cut"))
+    }
+
+    @Test
     func visualMentorContextOmitsTranscriptAndScopesOverlayMetadataToSampledProgramTime() {
         var fixture = makeFixture()
         fixture.project.captions.append(Caption(

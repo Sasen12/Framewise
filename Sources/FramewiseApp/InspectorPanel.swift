@@ -2212,6 +2212,22 @@ struct CreativeAssistantPanel: View {
         // Keep the selected clip as context, but ground advice in the actual
         // playhead position rather than silently snapping focus to clip start.
         let focusFrame = includesProjectContext ? store.playheadFrame : 0
+        let requestsCutInspection = includesProjectContext
+            && EditingMentorVisualRequest.needsCutBoundaryInspection(for: question)
+        let cutBoundary: MentorCutBoundary?
+        if requestsCutInspection, let projectSnapshot, let selectedClipID {
+            cutBoundary = MentorCutBoundaryAnalyzer.nearest(
+                in: projectSnapshot,
+                selectedClipID: selectedClipID,
+                focusFrame: focusFrame
+            )
+        } else {
+            cutBoundary = nil
+        }
+        if requestsCutInspection, cutBoundary == nil {
+            session.status = "Move the playhead within about half a second of a cut, dissolve or video fade to inspect that edit."
+            return
+        }
         let contextMode = includesProjectContext ? session.scope.label : "General"
         let selectedAssetID = includesProjectContext ? store.selectedAsset?.id : nil
         let selectedTitleID = includesProjectContext ? store.selectedTitle?.id : nil
@@ -2267,7 +2283,8 @@ struct CreativeAssistantPanel: View {
                         question: question,
                         textModel: model,
                         textModelSupportsVision: capabilities.supportsVision == true,
-                        textModelContextTokens: contextTokens
+                        textModelContextTokens: contextTokens,
+                        cutBoundary: cutBoundary
                     )
                     visualFrames = visualEvidence.frames
                     visualNote = visualEvidence.note
@@ -2280,7 +2297,19 @@ struct CreativeAssistantPanel: View {
                 let contextCharacterBudget = min(18_000, max(2_048, availableEvidenceCharacters - (visualNote?.count ?? 0)))
                 var context: String
                 if let projectSnapshot {
-                    if requestsFrameInspection {
+                    if requestsCutInspection, let selectedClipID, let cutBoundary {
+                        context = EditingMentorContextBuilder.cutBoundaryInspectionSummary(
+                            project: projectSnapshot,
+                            focusFrame: focusFrame,
+                            selectedClipID: selectedClipID,
+                            boundary: cutBoundary,
+                            visualFrameSamples: visualFrames,
+                            audioTrackMeterReadings: audioTrackMeterReadings,
+                            audioMetersCapturedDuringPlayback: audioMetersCapturedDuringPlayback,
+                            maximumCharacters: min(4_000, contextCharacterBudget),
+                            workspace: workspacePage.title
+                        )
+                    } else if requestsFrameInspection {
                         context = EditingMentorContextBuilder.visualInspectionSummary(
                             project: projectSnapshot,
                             focusFrame: focusFrame,
@@ -2392,7 +2421,8 @@ struct CreativeAssistantPanel: View {
         question: String,
         textModel: String,
         textModelSupportsVision: Bool,
-        textModelContextTokens: Int
+        textModelContextTokens: Int,
+        cutBoundary: MentorCutBoundary?
     ) async throws -> (frames: [ProjectVisualFrameSample], note: String?) {
         guard let selectedClipID,
               let clip = project.clips.first(where: { $0.id == selectedClipID }),
@@ -2400,11 +2430,17 @@ struct CreativeAssistantPanel: View {
             return ([], nil)
         }
 
-        let requestsComparison = EditingMentorVisualRequest.needsSourceProgramComparison(for: question)
-        let usesPairedComparison = requestsComparison && textModelSupportsVision
+        let requestsComparison = cutBoundary == nil
+            && EditingMentorVisualRequest.needsSourceProgramComparison(for: question)
+        let usesPairedComparison = cutBoundary == nil && requestsComparison && textModelSupportsVision
         let sampledFrames: [ProjectVisualFrameSample]
         do {
-            if usesPairedComparison {
+            if let cutBoundary {
+                sampledFrames = try await ProjectMediaVisionAnalyzer.mentorProgramFrames(
+                    atTimelineFrames: cutBoundary.sampleFrames(projectDurationFrames: project.durationFrames),
+                    in: project
+                )
+            } else if usesPairedComparison {
                 sampledFrames = try await ProjectMediaVisionAnalyzer.mentorSourceAndProgramFrames(
                     in: project,
                     selectedClipID: clip.id,
@@ -2423,6 +2459,9 @@ struct CreativeAssistantPanel: View {
             return ([], "Framewise could not render the selected timeline moment for visual inspection. This answer will use only text and saved project details.")
         }
         guard !sampledFrames.isEmpty else {
+            if cutBoundary != nil {
+                return ([], "The edit was found in the timeline, but Framewise could not render its Program stills. This answer cannot visually verify the transition.")
+            }
             let limitation = usesPairedComparison
                 ? "Framewise could not obtain both the source and rendered Program still at the selected point. This answer will use only text and saved project details."
                 : "Rendered Program frames were unavailable for the selected clip. This answer will use only text and saved project details."
@@ -2435,7 +2474,9 @@ struct CreativeAssistantPanel: View {
             }
             session.status = usesPairedComparison
                 ? "Comparing source and rendered Program frames locally…"
-                : "Inspecting \(sampledFrames.count) rendered Program frames locally…"
+                : cutBoundary != nil
+                    ? "Inspecting \(sampledFrames.count) rendered Program frames around the edit locally…"
+                    : "Inspecting \(sampledFrames.count) rendered Program frames locally…"
             let comparisonNote = usesPairedComparison
                 ? await mentorComparisonMeasurementNote(for: sampledFrames)
                 : nil
@@ -2455,18 +2496,23 @@ struct CreativeAssistantPanel: View {
         }
 
         let projectToken = (try? ProjectEditorialContextBuilder.snapshotToken(for: project)) ?? UUID().uuidString
-        let segmentID = "MENTOR-PROGRAM-\(clip.id.uuidString)-F\(max(0, focusFrame))-P\(projectToken.prefix(24))"
+        let segmentID: String
+        if let cutBoundary {
+            segmentID = "MENTOR-CUT-\(clip.id.uuidString)-\(cutBoundary.kind.rawValue)-\(cutBoundary.startFrame)-\(cutBoundary.endFrame)-P\(projectToken.prefix(24))"
+        } else {
+            segmentID = "MENTOR-PROGRAM-\(clip.id.uuidString)-F\(max(0, focusFrame))-P\(projectToken.prefix(24))"
+        }
         let cacheKey = try? ProjectVisualSuggestionCacheKey(
             mediaURL: asset.url,
             segmentID: segmentID,
             sourceStartFrame: clip.timelineStartFrame,
             durationFrames: clip.durationFrames,
             modelName: visionModel.name,
-            analysisRevision: "mentor-selected-program-three-frame-v1"
+            analysisRevision: cutBoundary == nil ? "mentor-selected-program-three-frame-v1" : "mentor-program-cut-boundary-v1"
         )
         let cache = ProjectVisualSuggestionCache()
         if let cacheKey, let cached = cache.load(for: cacheKey) {
-            return ([], [comparisonLimit, mentorVisionNote(cached, frames: sampledFrames, assetName: asset.name)].compactMap { $0 }.joined(separator: " "))
+            return ([], [comparisonLimit, mentorVisionNote(cached, frames: sampledFrames, assetName: asset.name, cutBoundary: cutBoundary, frameRate: project.frameRate)].compactMap { $0 }.joined(separator: " "))
         }
 
         try Task.checkCancellation()
@@ -2487,7 +2533,7 @@ struct CreativeAssistantPanel: View {
             let sourceTimes = sampledFrames.filter { $0.origin == .source }.map(\.timestamp)
             suggestion.sampledSourceTimes = sourceTimes.isEmpty ? nil : sourceTimes
             if let cacheKey { try? cache.store(suggestion, for: cacheKey) }
-            return ([], [comparisonLimit, mentorVisionNote(suggestion, frames: sampledFrames, assetName: asset.name)].compactMap { $0 }.joined(separator: " "))
+            return ([], [comparisonLimit, mentorVisionNote(suggestion, frames: sampledFrames, assetName: asset.name, cutBoundary: cutBoundary, frameRate: project.frameRate)].compactMap { $0 }.joined(separator: " "))
         } catch is CancellationError {
             try? await provider.unloadModel(named: visionModel.name)
             throw CancellationError()
@@ -2500,7 +2546,9 @@ struct CreativeAssistantPanel: View {
     private func mentorVisionNote(
         _ suggestion: ProjectVisualSuggestion,
         frames: [ProjectVisualFrameSample],
-        assetName: String
+        assetName: String,
+        cutBoundary: MentorCutBoundary?,
+        frameRate: FrameRate
     ) -> String {
         let times = frames.map { formatTime($0.timestamp.seconds) }.joined(separator: ", ")
         let frameScope = frames.first?.origin == .programOutput
@@ -2516,7 +2564,13 @@ struct CreativeAssistantPanel: View {
             suggestion.technicalQuality.isEmpty ? nil : "Visual quality: \(suggestion.technicalQuality)",
             suggestion.backgroundActivity.isEmpty ? nil : "Background: \(suggestion.backgroundActivity.joined(separator: ", "))"
         ].compactMap { $0 }.filter { !$0.isEmpty }
-        return "Unverified local vision-model observations for \(URL(fileURLWithPath: assetName).lastPathComponent), from \(frameScope) \(times). Program images are composed by Framewise and include the visible timeline layers and supported picture effects. These are model suggestions, not ground truth, and they do not establish continuous motion or any sound: \(observations.joined(separator: "; "))"
+        let boundaryNote = cutBoundary.map {
+            " The stills were sampled around a \($0.kind.title.lowercased()) at \(formatTime(Double($0.startFrame) / max(1, frameRate.framesPerSecond)))."
+        } ?? ""
+        let observationSubject = cutBoundary == nil
+            ? URL(fileURLWithPath: assetName).lastPathComponent
+            : "the rendered Program around the edit"
+        return "Unverified local vision-model observations for \(observationSubject), from \(frameScope) \(times). Program images are composed by Framewise and include the visible timeline layers and supported picture effects.\(boundaryNote) These are model suggestions, not ground truth, and they do not establish continuous motion or any sound: \(observations.joined(separator: "; "))"
     }
 
     private func mentorComparisonMeasurementNote(for frames: [ProjectVisualFrameSample]) async -> String? {
