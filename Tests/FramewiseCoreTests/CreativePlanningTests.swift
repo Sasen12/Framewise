@@ -475,6 +475,76 @@ struct CreativePlanningTests {
     }
 
     @Test
+    func explicitProjectWideAudioGainCommandIsSeparatedFromAdvice() {
+        #expect(ProjectAudioGainCommand.parse(
+            "Set the gain of every audio clip in the project to −3 dB. Don’t change anything else."
+        ) == ProjectAudioGainCommand(action: .set, gainDB: -3))
+        #expect(ProjectAudioGainCommand.parse(
+            "Reduce all audio clip gain in this project by 2.5 dB."
+        ) == ProjectAudioGainCommand(action: .adjust, gainDB: -2.5))
+        #expect(ProjectAudioGainCommand.parse(
+            "What happens if I reduce every audio clip in the project to −3 dB?"
+        ) == nil)
+        #expect(ProjectAudioGainCommand.parse("Set every audio clip to −3 dB.") == nil)
+    }
+
+    @Test
+    func projectAudioGainBatchChangesOnlyAudioClipsAndRequiresProjectAuthorization() throws {
+        var fixture = makeFixture()
+        let secondAudioTrack = TimelineTrack(name: "A2", kind: .audio)
+        fixture.project.tracks.append(secondAudioTrack)
+        let secondAudio = TimelineClip(
+            assetID: fixture.assetID,
+            trackID: secondAudioTrack.id,
+            timelineStartFrame: 250,
+            durationFrames: 250
+        )
+        fixture.project.clips.append(secondAudio)
+
+        let audioContexts = [fixture.audioID, secondAudio.id].map { clipID in
+            CreativePlanClipContext(
+                clipID: clipID,
+                assetID: fixture.assetID,
+                assetName: "interview.mov",
+                trackKind: "audio",
+                startSeconds: clipID == fixture.audioID ? 0 : 10,
+                durationSeconds: 10,
+                sourceInSeconds: 0
+            )
+        }
+        let request = CreativePlanRequest(
+            creativeBrief: "Set the gain of every audio clip in the project to −3 dB. Don’t change anything else.",
+            frameRate: fixture.project.frameRate,
+            projectDurationSeconds: 20,
+            selectedClip: audioContexts[0],
+            isProjectScoped: true,
+            projectAudioClips: audioContexts,
+            projectSnapshotToken: "snapshot-token"
+        )
+        let plan = CreativeEditPlan(
+            intent: "Set project audio gain",
+            summary: "Set all project audio clips to −3 dB.",
+            operations: [CreativeEditOperation(action: "setProjectAudioGain", gainDB: -3)]
+        )
+        let compiled = try CreativeEditPlanCompiler.compile(
+            plan,
+            in: fixture.project,
+            permittedClipIDs: request.permittedClipIDs,
+            allowProjectScope: true
+        )
+
+        let expectedLinearGain = pow(10, -3.0 / 20.0)
+        for id in [fixture.audioID, secondAudio.id] {
+            #expect(abs((compiled.clips.first(where: { $0.id == id })?.audioGain ?? 0) - expectedLinearGain) < 0.000_001)
+        }
+        #expect(compiled.clips.first(where: { $0.id == fixture.videoID }) == fixture.project.clips.first(where: { $0.id == fixture.videoID }))
+        #expect(compiled.clips.first(where: { $0.id == secondAudio.id })?.timelineStartFrame == 250)
+        #expect(throws: CreativePlanValidationError.projectScopeNotAllowed) {
+            try CreativeEditPlanCompiler.compile(plan, in: fixture.project, permittedClipIDs: request.permittedClipIDs)
+        }
+    }
+
+    @Test
     func compilerRejectsRelativeAudioGainForMutedClipWithoutMutation() throws {
         let fixture = makeFixture()
         var project = fixture.project

@@ -35,6 +35,36 @@ struct MediaAccessAuthorizationTests {
     }
 
     @Test
+    func folderSearchFindsNestedUniqueFilesAndRejectsAmbiguousOrIncompleteResults() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("FramewiseMediaSearch-\(UUID().uuidString)", isDirectory: true)
+        let first = root.appendingPathComponent("CameraA", isDirectory: true)
+        let second = root.appendingPathComponent("CameraB", isDirectory: true)
+        try FileManager.default.createDirectory(at: first, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: second, withIntermediateDirectories: true)
+        let unique = first.appendingPathComponent("unique.mp4")
+        let duplicateA = first.appendingPathComponent("duplicate.mov")
+        let duplicateB = second.appendingPathComponent("duplicate.mov")
+        try Data("unique".utf8).write(to: unique)
+        try Data("a".utf8).write(to: duplicateA)
+        try Data("b".utf8).write(to: duplicateB)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let matches = try #require(MediaFolderMediaSearch.uniqueFiles(
+            named: ["unique.mp4", "duplicate.mov"],
+            under: root
+        ))
+        #expect(matches["unique.mp4"]?.standardizedFileURL == unique.standardizedFileURL)
+        #expect(matches["duplicate.mov"] == nil)
+
+        #expect(MediaFolderMediaSearch.uniqueFiles(
+            named: ["unique.mp4"],
+            under: root,
+            maximumEntries: 1
+        ) == nil)
+    }
+
+    @Test
     func selectedFileBookmarkRestoresTheExactSelectedFile() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("FramewiseSelectedMedia-\(UUID().uuidString).mov")
         try Data("fixture".utf8).write(to: file)

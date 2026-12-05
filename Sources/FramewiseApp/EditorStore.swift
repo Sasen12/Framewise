@@ -677,12 +677,12 @@ final class EditorStore {
         }
     }
 
-    func authorizeMediaFolder(at folderURL: URL) {
+    func authorizeMediaFolder(at folderURL: URL) async {
         guard !project.mediaAssets.isEmpty else { return }
         isBusy = true
         defer { isBusy = false }
         do {
-            let access = try mediaAccessCoordinator.authorizeFolder(folderURL, for: project)
+            let access = try await mediaAccessCoordinator.authorizeFolder(folderURL, for: project)
             var updated = project
             var changedPaths = false
             for index in updated.mediaAssets.indices {
@@ -3196,15 +3196,65 @@ final class EditorStore {
         )
     }
 
+    /// Creates a path-free request for the narrowly supported project-wide
+    /// audio-gain command. This operation needs clip IDs and mixer state, not a
+    /// transcript, so it can be proposed even when speech support is absent.
+    func projectAudioGainPlanRequest(for brief: String) -> CreativePlanRequest? {
+        guard entitlement.allows(.naturalLanguageTimelineEdits),
+              ProjectAudioGainCommand.parse(brief) != nil else { return nil }
+        let fps = project.frameRate.framesPerSecond
+        let contexts = project.clips
+            .filter { clip in project.tracks.first(where: { $0.id == clip.trackID })?.kind == .audio }
+            .sorted {
+                if $0.timelineStartFrame != $1.timelineStartFrame { return $0.timelineStartFrame < $1.timelineStartFrame }
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            .compactMap { clip -> CreativePlanClipContext? in
+                guard let asset = project.mediaAssets.first(where: { $0.id == clip.assetID }) else { return nil }
+                return CreativePlanClipContext(
+                    clipID: clip.id,
+                    assetID: clip.assetID,
+                    assetName: asset.name,
+                    trackKind: "audio",
+                    startSeconds: Double(clip.timelineStartFrame) / fps,
+                    durationSeconds: Double(clip.durationFrames) / fps,
+                    sourceInSeconds: clip.sourceIn.seconds
+                )
+            }
+        guard let anchor = contexts.first,
+              let projectSnapshotToken = try? ProjectEditorialContextBuilder.snapshotToken(for: project) else { return nil }
+        return CreativePlanRequest(
+            creativeBrief: String(brief.trimmingCharacters(in: .whitespacesAndNewlines).prefix(1_000)),
+            frameRate: project.frameRate,
+            projectDurationSeconds: Double(project.durationFrames) / fps,
+            selectedClip: anchor,
+            isProjectScoped: true,
+            projectAudioClips: contexts,
+            projectSnapshotToken: projectSnapshotToken
+        )
+    }
+
     func applyCreativePlan(_ plan: CreativeEditPlan, from request: CreativePlanRequest) throws {
         try entitlement.require(.naturalLanguageTimelineEdits)
-        guard selectedClipID == request.selectedClip.clipID else {
+        if request.isProjectScoped {
+            guard let expected = request.projectSnapshotToken,
+                  try ProjectEditorialContextBuilder.snapshotToken(for: project) == expected else {
+                throw CreativePlanValidationError.staleProject
+            }
+            if let command = ProjectAudioGainCommand.parse(request.creativeBrief),
+               plan.operations.count != 1
+                || plan.operations.first?.action != command.action.rawValue
+                || plan.operations.first?.gainDB != command.gainDB {
+                throw CreativePlanValidationError.projectWideActionRequired
+            }
+        } else if selectedClipID != request.selectedClip.clipID {
             throw CreativePlanValidationError.clipNotAllowed(request.selectedClip.clipID)
         }
         let updated = try CreativeEditPlanCompiler.compile(
             plan,
             in: project,
-            permittedClipIDs: request.permittedClipIDs
+            permittedClipIDs: request.permittedClipIDs,
+            allowProjectScope: request.isProjectScoped
         )
         commit { $0 = updated }
         rebuildProgramPreview()

@@ -94,3 +94,52 @@ public enum MediaAccessPath {
         }
     }
 }
+
+/// Locates uniquely named media inside a user-selected folder. The scan is
+/// intentionally bounded: choosing a home or Documents root should not block
+/// the editor, and ambiguous or incomplete searches must never guess a source.
+public enum MediaFolderMediaSearch {
+    /// Returns `nil` when enumeration was incomplete, failed, or exceeded the
+    /// entry limit. A returned dictionary contains only names with exactly one
+    /// matching regular file, keyed by lowercased file name.
+    public static func uniqueFiles(
+        named wantedNames: Set<String>,
+        under folderURL: URL,
+        maximumEntries: Int = 50_000
+    ) -> [String: URL]? {
+        guard maximumEntries > 0 else { return nil }
+        let root = folderURL.standardizedFileURL
+        var matches: [String: URL] = [:]
+        var ambiguous = Set<String>()
+        var visited = 0
+        var didEncounterError = false
+        guard let enumerator = FileManager.default.enumerator(
+            at: root,
+            includingPropertiesForKeys: [.isRegularFileKey, .isDirectoryKey, .isSymbolicLinkKey],
+            options: [.skipsHiddenFiles, .skipsPackageDescendants],
+            errorHandler: { _, _ in
+                didEncounterError = true
+                return true
+            }
+        ) else { return nil }
+
+        for case let candidate as URL in enumerator {
+            visited += 1
+            guard visited <= maximumEntries else { return nil }
+            let name = candidate.lastPathComponent.lowercased()
+            guard wantedNames.contains(name), !ambiguous.contains(name),
+                  let values = try? candidate.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey]),
+                  values.isRegularFile == true, values.isSymbolicLink != true else { continue }
+            let safeCandidate = candidate.standardizedFileURL
+            guard MediaAccessPath.relativePath(of: safeCandidate.path, under: root.path) != nil else { continue }
+            if matches[name] == nil {
+                matches[name] = safeCandidate
+            } else {
+                matches.removeValue(forKey: name)
+                ambiguous.insert(name)
+            }
+        }
+        guard !didEncounterError else { return nil }
+        return matches
+    }
+}

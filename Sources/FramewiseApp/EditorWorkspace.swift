@@ -1420,7 +1420,7 @@ struct EditorWorkspace: View {
         panel.allowsMultipleSelection = false
         panel.beginFramewiseSheet { response in
             guard response == .OK, let folder = panel.url else { return }
-            store.authorizeMediaFolder(at: folder)
+            Task { await store.authorizeMediaFolder(at: folder) }
         }
     }
 

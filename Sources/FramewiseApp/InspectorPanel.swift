@@ -203,8 +203,12 @@ struct InspectorPanel: View {
                 Label("Source media is missing", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.red)
-                Button("Relink Source Media") { relinkMedia(asset) }
+                Button(store.needsMediaFolderAuthorization ? "Choose Media Folder…" : "Relink Source Media") {
+                    if store.needsMediaFolderAuthorization { chooseMediaFolder() }
+                    else { relinkMedia(asset) }
+                }
                     .buttonStyle(.bordered)
+                    .disabled(store.isBusy)
             }
 
             section("Selected Clip") {
@@ -330,8 +334,12 @@ struct InspectorPanel: View {
                 Label("Source media is missing", systemImage: "exclamationmark.triangle.fill")
                     .font(.system(size: 11))
                     .foregroundStyle(.red)
-                Button("Relink Source Media") { relinkMedia(asset) }
+                Button(store.needsMediaFolderAuthorization ? "Choose Media Folder…" : "Relink Source Media") {
+                    if store.needsMediaFolderAuthorization { chooseMediaFolder() }
+                    else { relinkMedia(asset) }
+                }
                     .buttonStyle(.bordered)
+                    .disabled(store.isBusy)
             }
             section("Source Media") {
                 value("Name", asset.name)
@@ -712,6 +720,19 @@ struct InspectorPanel: View {
             if response == .OK, let url = panel.url {
                 Task { await store.relinkMedia(asset, to: url) }
             }
+        }
+    }
+
+    private func chooseMediaFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Restore Project Media Access"
+        panel.message = "Choose the folder containing this project's media. Framewise will remember this permission for this project."
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.beginFramewiseSheet { response in
+            guard response == .OK, let folder = panel.url else { return }
+            Task { await store.authorizeMediaFolder(at: folder) }
         }
     }
 }
@@ -1740,10 +1761,23 @@ struct CreativeAssistantPanel: View {
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            if let request = session.planRequest, request.isProjectScoped {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Affected audio clips · \(request.projectAudioClips.count)")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                    ForEach(request.projectAudioClips, id: \.clipID) { clip in
+                        Text("• \(clip.assetName) · \(formatTime(clip.startSeconds)) · \(formatTime(clip.durationSeconds))")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
             HStack {
                 Button("Apply Plan") { applyPlan() }
                     .buttonStyle(.borderedProminent)
-                    .disabled(session.planRequest?.selectedClip.clipID != store.selectedClipID)
+                    .disabled(session.planRequest.map { !$0.isProjectScoped && $0.selectedClip.clipID != store.selectedClipID } ?? true)
                     .help("Apply every validated action as one undoable change")
                 Button("Discard") {
                     session.plan = nil
@@ -2320,6 +2354,10 @@ struct CreativeAssistantPanel: View {
                 session.status = "Project-wide rough cuts are available with Framewise Pro."
                 return
             }
+            if let request = store.projectAudioGainPlanRequest(for: prompt) {
+                generateClipPlan(prompt, request: request)
+                return
+            }
             if store.project.captions.isEmpty {
                 checkSpeechLanguageBeforeProjectEdit(prompt)
                 return
@@ -2328,7 +2366,11 @@ struct CreativeAssistantPanel: View {
             return
         }
         guard let request = store.creativePlanRequest(for: prompt) else { return }
+        generateClipPlan(prompt, request: request)
+    }
 
+    @MainActor
+    private func generateClipPlan(_ prompt: String, request: CreativePlanRequest) {
         session.messages.append(CreativeAssistantMessage(role: .user, text: prompt))
         session.draft = ""
         session.isGenerating = true
@@ -2352,7 +2394,8 @@ struct CreativeAssistantPanel: View {
                 _ = try CreativeEditPlanCompiler.compile(
                     generated,
                     in: store.project,
-                    permittedClipIDs: request.permittedClipIDs
+                    permittedClipIDs: request.permittedClipIDs,
+                    allowProjectScope: request.isProjectScoped
                 )
                 session.plan = generated
                 session.planRequest = request
@@ -2360,7 +2403,9 @@ struct CreativeAssistantPanel: View {
                 session.messages.append(CreativeAssistantMessage(
                     id: session.planMessageID!,
                     role: .assistant,
-                    text: "I've prepared a bounded edit plan for the selected clip. Review each change below before applying it."
+                    text: request.isProjectScoped
+                        ? "I've prepared a project-wide audio proposal. Review the affected clips below; nothing changes until you apply it."
+                        : "I've prepared a bounded edit plan for the selected clip. Review each change below before applying it."
                 ))
                 session.status = "Validated against the current project. Review the actions before applying."
             } catch {
@@ -2855,6 +2900,10 @@ struct CreativeAssistantPanel: View {
             return "Color: \(String(format: "%+.1f", operation.exposureEV ?? 0)) EV, contrast \(String(format: "%.1f", operation.contrast ?? 1)), saturation \(String(format: "%.1f", operation.saturation ?? 1))"
         case "setAudioGain":
             return "Linked audio gain \(String(format: "%+.1f", operation.gainDB ?? 0)) dB"
+        case "setProjectAudioGain":
+            return "Set every project audio clip to \(String(format: "%+.1f", operation.gainDB ?? 0)) dB"
+        case "adjustProjectAudioGain":
+            return "Adjust every project audio clip by \(String(format: "%+.1f", operation.gainDB ?? 0)) dB"
         case "setVideoFade", "setAudioFade":
             return "\(operation.action == "setVideoFade" ? "Picture" : "Audio") fade \(operation.edge ?? "in") · \(formatTime(operation.durationSeconds ?? 0))"
         case "addTitle":

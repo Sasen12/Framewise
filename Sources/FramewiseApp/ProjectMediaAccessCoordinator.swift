@@ -159,7 +159,7 @@ final class ProjectMediaAccessCoordinator {
         persist(grants, for: projectID)
     }
 
-    func authorizeFolder(_ folderURL: URL, for project: ProjectDocument) throws -> ProjectMediaAccessResult {
+    func authorizeFolder(_ folderURL: URL, for project: ProjectDocument) async throws -> ProjectMediaAccessResult {
         let bookmark = try MediaFolderAccessBookmark(folderURL: folderURL)
         let restored = try bookmark.resolve()
         if restored.url.startAccessingSecurityScopedResource() {
@@ -167,38 +167,38 @@ final class ProjectMediaAccessCoordinator {
         }
         var grants = storedGrants(for: project.id)
 
-        var candidateURLsByName: [String: [URL]] = [:]
-        let wantedNames = Set(project.mediaAssets.map { URL(fileURLWithPath: $0.path).lastPathComponent.lowercased() })
-        if !wantedNames.isEmpty,
-           let enumerator = FileManager.default.enumerator(
-                at: restored.url,
-                includingPropertiesForKeys: [.isRegularFileKey],
-                options: [.skipsHiddenFiles, .skipsPackageDescendants]
-           ) {
-            for case let candidate as URL in enumerator {
-                let name = candidate.lastPathComponent.lowercased()
-                guard wantedNames.contains(name),
-                      (try? candidate.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { continue }
-                candidateURLsByName[name, default: []].append(candidate.standardizedFileURL)
-            }
-        }
-
         var relativePaths: [String: String] = [:]
         var resolvedURLs: [UUID: URL] = [:]
+        var assetsNeedingNameSearch: [MediaAsset] = []
         for asset in project.mediaAssets {
-            let candidate: URL?
             if let relative = bookmark.relativePath(for: asset.path),
                let expected = MediaAccessPath.url(forRelativePath: relative, under: restored.url),
                FileManager.default.fileExists(atPath: expected.path) {
-                candidate = expected
+                resolvedURLs[asset.id] = expected.standardizedFileURL
+                relativePaths[asset.id.uuidString] = relative
             } else {
-                let matches = candidateURLsByName[asset.name.lowercased()] ?? []
-                candidate = matches.count == 1 ? matches[0] : nil
+                assetsNeedingNameSearch.append(asset)
             }
-            guard let candidate,
-                  let relative = MediaAccessPath.relativePath(of: candidate.path, under: restored.url.path) else { continue }
-            resolvedURLs[asset.id] = candidate
-            relativePaths[asset.id.uuidString] = relative
+        }
+
+        if !assetsNeedingNameSearch.isEmpty {
+            let wantedNames = Set(assetsNeedingNameSearch.map { $0.name.lowercased() })
+            // Folder enumeration can be expensive for a Documents root. Keep
+            // it off the main actor so the permission sheet and editor remain
+            // responsive, and reject incomplete/ambiguous searches safely.
+            let searchRoot = restored.url
+            let uniqueCandidates = await Task.detached(priority: .utility) {
+                MediaFolderMediaSearch.uniqueFiles(named: wantedNames, under: searchRoot)
+            }.value
+
+            if let uniqueCandidates {
+                for asset in assetsNeedingNameSearch {
+                    guard let candidate = uniqueCandidates[asset.name.lowercased()],
+                          let relative = MediaAccessPath.relativePath(of: candidate.path, under: restored.url.path) else { continue }
+                    resolvedURLs[asset.id] = candidate
+                    relativePaths[asset.id.uuidString] = relative
+                }
+            }
         }
 
         grants.folders.removeAll { $0.bookmark.originalFolderPath == bookmark.originalFolderPath }

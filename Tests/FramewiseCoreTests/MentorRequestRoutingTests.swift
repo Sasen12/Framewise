@@ -34,6 +34,18 @@ struct MentorRequestRoutingTests {
     @Test
     func explicitProjectEditIsNotScopedToTheSelectedClip() {
         #expect(MentorRequestRouting.route("Trim all clips in the project to remove long pauses", hasSelectedClip: true) == .edit(.project))
+        #expect(MentorRequestRouting.route(
+            "Set the gain of every audio clip in the project to −3 dB. Don’t change anything else.",
+            hasSelectedClip: true
+        ) == .edit(.project))
+    }
+
+    @Test
+    func projectAudioGainQuestionRemainsAdvice() {
+        #expect(MentorRequestRouting.route(
+            "What happens if I reduce every audio clip in the project to −3 dB?",
+            hasSelectedClip: true
+        ) == .advice(.project))
     }
 
     @Test
