@@ -66,10 +66,8 @@ public struct FrameRate: Codable, Hashable, Sendable {
     public static let fps11988 = FrameRate(numerator: 120_000, denominator: 1_001)
     public static let fps120 = FrameRate(numerator: 120)
 
-    /// Project rates currently exposed in setup and verified through the QuickTime export path.
-    /// Higher-rate preview compositions work, but AVAssetExportSession currently emits fewer
-    /// frames than requested for 60/120 fps sequences, so those rates must not be offered here.
-    public static let supportedProjectRates = [fps24, fps25, fps2997, fps30]
+    /// Rates verified by Framewise's explicit frame-timed QuickTime writer.
+    public static let supportedProjectRates = [fps24, fps25, fps2997, fps30, fps5994, fps60, fps120]
 
     public var framesPerSecond: Double { Double(numerator) / Double(denominator) }
 

@@ -180,9 +180,9 @@ struct TimelineTests {
         #expect(rate5994?.isEquivalent(to: .fps60) == false)
         #expect(!FrameRate(numerator: 5_994, denominator: 100).isEquivalent(to: .fps5994))
         #expect(!FrameRate(numerator: 5_994, denominator: 100).isSupportedProjectRate)
-        #expect(rate5994?.isSupportedProjectRate == false)
-        #expect(rate60?.isSupportedProjectRate == false)
-        #expect(rate120?.isSupportedProjectRate == false)
+        #expect(rate5994?.isSupportedProjectRate == true)
+        #expect(rate60?.isSupportedProjectRate == true)
+        #expect(rate120?.isSupportedProjectRate == true)
         #expect(FrameRate.detectedSourceRate(frameDuration: nil, nominalRate: 60) == nil)
         #expect(FrameRate.detectedSourceRate(
             frameDuration: RationalTime(value: 1_001, timescale: 60_000),
@@ -213,6 +213,14 @@ struct TimelineTests {
             name: "camera-30.mov", path: "/tmp/camera-30.mov", duration: .zero,
             hasVideo: true, sourceFrameRate: .fps30
         )
+        let supportedHighRate = MediaAsset(
+            name: "camera-120.mov", path: "/tmp/camera-120.mov", duration: .zero,
+            hasVideo: true, sourceFrameRate: .fps120
+        )
+        let supportedFractionalRate = MediaAsset(
+            name: "camera-5994.mov", path: "/tmp/camera-5994.mov", duration: .zero,
+            hasVideo: true, sourceFrameRate: .fps5994
+        )
         let unknown = MediaAsset(name: "variable.mov", path: "/tmp/variable.mov", duration: .zero, hasVideo: true)
         let unsupported = MediaAsset(
             name: "unusual.mov", path: "/tmp/unusual.mov", duration: .zero,
@@ -225,9 +233,12 @@ struct TimelineTests {
         #expect(FrameRateImportPolicy.suggestion(for: matching, in: project) == nil)
         #expect(FrameRateImportPolicy.suggestion(for: unknown, in: project) == nil)
         let validSuggestion = try #require(FrameRateImportPolicy.suggestion(for: mismatch, in: project))
-        #expect(!validSuggestion.canMatch)
+        #expect(validSuggestion.canMatch)
         let supportedSuggestion = try #require(FrameRateImportPolicy.suggestion(for: supportedMismatch, in: project))
         #expect(supportedSuggestion.canMatch)
+        #expect(try #require(FrameRateImportPolicy.suggestion(for: supportedHighRate, in: project)).canMatch)
+        #expect(try #require(FrameRateImportPolicy.suggestion(for: supportedFractionalRate, in: project)).canMatch)
+        #expect(!FrameRate.fps5994.isEquivalent(to: .fps60))
         let unsupportedSuggestion = try #require(FrameRateImportPolicy.suggestion(for: unsupported, in: project))
         #expect(!unsupportedSuggestion.canMatch)
 
@@ -269,7 +280,7 @@ struct TimelineTests {
         #expect(CMTimeCompare(preview.videoComposition.frameDuration, rate.time(forFrame: 1).cmTime) == 0)
     }
 
-    @Test(arguments: [FrameRate.fps24, FrameRate.fps25, FrameRate.fps2997, FrameRate.fps30])
+    @Test(arguments: [FrameRate.fps24, FrameRate.fps25, FrameRate.fps2997, FrameRate.fps30, FrameRate.fps5994, FrameRate.fps60, FrameRate.fps120])
     func quickTimeExportPreservesSupportedProjectRate(_ rate: FrameRate) async throws {
         let directory = FileManager.default.temporaryDirectory
             .appending(path: "FramewiseRateExport-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -296,6 +307,58 @@ struct TimelineTests {
         try await VideoExporter.export(populated, to: outputURL)
         let exported = try await MediaImporter.inspect(outputURL)
         #expect(exported.sourceFrameRate?.isEquivalent(to: rate) == true)
+    }
+
+    @Test(arguments: [FrameRate.fps5994, FrameRate.fps60, FrameRate.fps120])
+    func highRateExportKeepsMovingFramesAndAudioInSync(_ rate: FrameRate) async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseHighRateAV-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceURL = directory.appending(path: "moving.mov")
+        let audioURL = directory.appending(path: "audio.caf")
+        let outputURL = directory.appending(path: "matched.mov")
+        try await makeTinyVideoFile(at: sourceURL, width: 96, height: 54, frameRate: rate, movingPattern: true)
+        try makeTinyAudioFile(at: audioURL)
+        let picture = try await MediaImporter.inspect(sourceURL)
+        let tone = try await MediaImporter.inspect(audioURL)
+        #expect(picture.sourceFrameRate?.isEquivalent(to: rate) == true)
+
+        var project = ProjectDocument(name: "High-rate audio and motion", frameRate: rate)
+        let videoTrack = try #require(project.videoTrack)
+        let audioTrack = try #require(project.audioTrack)
+        let frames = Int64(rate.framesPerSecond.rounded())
+        project.mediaAssets = [picture, tone]
+        project.clips = [
+            TimelineClip(assetID: picture.id, trackID: videoTrack.id, timelineStartFrame: 0, durationFrames: frames),
+            TimelineClip(assetID: tone.id, trackID: audioTrack.id, timelineStartFrame: 0,
+                         durationFrames: min(frames, Int64(rate.framesPerSecond.rounded(.down))))
+        ]
+
+        try await VideoExporter.export(project, to: outputURL)
+        let exported = try await MediaImporter.inspect(outputURL)
+        #expect(exported.sourceFrameRate?.isEquivalent(to: rate) == true)
+        let asset = AVURLAsset(url: outputURL)
+        let tracks = try await asset.load(.tracks)
+        let audioOut = try #require(tracks.first(where: { $0.mediaType == .audio }))
+        let audioRange = try await audioOut.load(.timeRange)
+        let expectedDuration = project.frameRate.time(forFrame: project.durationFrames).seconds
+        #expect(abs(audioRange.duration.seconds - expectedDuration) <= max(0.04, rate.time(forFrame: 1).seconds * 1.5))
+        let audioLevel = try await LoudnessAnalyzer.measure(
+            url: outputURL,
+            sourceRange: CMTimeRange(start: .zero, duration: CMTime(seconds: min(0.8, expectedDuration), preferredTimescale: 48_000))
+        )
+        #expect(audioLevel.samplePeakDBFS > -50)
+
+        let generator = AVAssetImageGenerator(asset: asset)
+        generator.appliesPreferredTrackTransform = true
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        let first = try generator.copyCGImage(at: rate.time(forFrame: 3).cmTime, actualTime: nil)
+        let laterFrame = Int64((rate.framesPerSecond * 0.6).rounded())
+        let later = try generator.copyCGImage(at: rate.time(forFrame: laterFrame).cmTime, actualTime: nil)
+        #expect(differingPixelCount(first, later) > 100, "A later exported frame should contain different image content, not a duplicated still.")
     }
 
     @Test
@@ -2019,14 +2082,22 @@ struct TimelineTests {
         at url: URL,
         width: Int = 64,
         height: Int = 36,
-        frameRate: FrameRate = .fps25
+        frameRate: FrameRate = .fps25,
+        movingPattern: Bool = false
     ) async throws {
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        writer.movieTimeScale = 240_000
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264,
             AVVideoWidthKey: width,
-            AVVideoHeightKey: height
+            AVVideoHeightKey: height,
+            AVVideoCompressionPropertiesKey: [
+                AVVideoExpectedSourceFrameRateKey: max(1, Int(frameRate.framesPerSecond.rounded())),
+                AVVideoAverageNonDroppableFrameRateKey: frameRate.framesPerSecond,
+                AVVideoAverageBitRateKey: max(1_000_000, width * height * Int(frameRate.framesPerSecond.rounded()))
+            ]
         ])
+        input.mediaTimeScale = 240_000
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: input,
             sourcePixelBufferAttributes: [
@@ -2060,9 +2131,9 @@ struct TimelineTests {
                 for y in 0..<height {
                     for x in 0..<width {
                         let offset = y * bytesPerRow + x * 4
-                        bytes[offset] = 40
-                        bytes[offset + 1] = 130
-                        bytes[offset + 2] = 220
+                        bytes[offset] = movingPattern ? UInt8((x * 3 + frame * 7) % 256) : 40
+                        bytes[offset + 1] = movingPattern ? UInt8((y * 5 + frame * 11) % 256) : 130
+                        bytes[offset + 2] = movingPattern ? UInt8((x + y + frame * 13) % 256) : 220
                         bytes[offset + 3] = 255
                     }
                 }

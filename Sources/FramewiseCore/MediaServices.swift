@@ -4,6 +4,7 @@ import AudioToolbox
 import Foundation
 import MediaToolbox
 import QuartzCore
+import VideoToolbox
 
 public enum MediaServiceError: Error, LocalizedError {
     case noVideoTrack(String)
@@ -15,6 +16,7 @@ public enum MediaServiceError: Error, LocalizedError {
     case overlappingSegments
     case rangeExceedsMedia(String)
     case exportUnavailable
+    case exportFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -27,6 +29,7 @@ public enum MediaServiceError: Error, LocalizedError {
         case .overlappingSegments: "Video clips on the same track overlap. Move one clip to another video track or trim it to remove the overlap."
         case .rangeExceedsMedia(let name): "The selected clip range exceeds the duration of \(name)."
         case .exportUnavailable: "The system could not create a compatible video exporter for this timeline."
+        case .exportFailed(let reason): "Framewise couldn't finish the export. \(reason)"
         }
     }
 }
@@ -94,18 +97,312 @@ public struct TimelineComposition {
     }
 }
 
-private final class ExportSessionOperation: @unchecked Sendable {
-    // AVAssetExportSession's state stream is explicitly designed to be observed
-    // while the same session is exporting. This wrapper transfers only the
-    // export operation into its child task; the session remains privately owned.
-    let session: AVAssetExportSession
+private final class ExportFailureBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storedError: Error?
 
-    init(_ session: AVAssetExportSession) {
-        self.session = session
+    var error: Error? {
+        lock.lock()
+        defer { lock.unlock() }
+        return storedError
+    }
+
+    func set(_ error: Error) {
+        lock.lock()
+        if storedError == nil { storedError = error }
+        lock.unlock()
+    }
+}
+
+private final class ExportCompletionBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var completed = false
+    private let continuation: CheckedContinuation<Void, Error>
+
+    init(_ continuation: CheckedContinuation<Void, Error>) {
+        self.continuation = continuation
+    }
+
+    func succeed() {
+        lock.lock()
+        guard !completed else { lock.unlock(); return }
+        completed = true
+        lock.unlock()
+        continuation.resume()
+    }
+
+    func fail(_ error: Error) {
+        lock.lock()
+        guard !completed else { lock.unlock(); return }
+        completed = true
+        lock.unlock()
+        continuation.resume(throwing: error)
+    }
+}
+
+private final class ExportCancellationBox: @unchecked Sendable {
+    private let reader: AVAssetReader
+    private let writer: AVAssetWriter
+
+    init(reader: AVAssetReader, writer: AVAssetWriter) {
+        self.reader = reader
+        self.writer = writer
+    }
+
+    func cancel() {
+        reader.cancelReading()
+        writer.cancelWriting()
+    }
+}
+
+private final class ExportFrameCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count: Int64 = 0
+
+    func next() -> Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        let frame = count
+        count += 1
+        return frame
+    }
+
+    var value: Int64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
+/// Streams the shared Framewise video composition and audio mix into an explicit
+/// QuickTime writer. Unlike AVAssetExportSession's highest-quality preset, this
+/// keeps the composition's per-frame timestamps and never silently caps cadence.
+private final class FrameRateAwareExportOperation: @unchecked Sendable {
+    let composition: TimelineComposition
+    let frameRate: FrameRate
+    let expectedFrameCount: Int64
+    let progress: (@MainActor @Sendable (Double) -> Void)?
+
+    init(
+        composition: TimelineComposition,
+        frameRate: FrameRate,
+        expectedFrameCount: Int64,
+        progress: (@MainActor @Sendable (Double) -> Void)?
+    ) {
+        self.composition = composition
+        self.frameRate = frameRate
+        self.expectedFrameCount = expectedFrameCount
+        self.progress = progress
     }
 
     func export(to url: URL) async throws {
-        try await session.export(to: url, as: .mov)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let operation = self
+            DispatchQueue.global(qos: .userInitiated).async {
+                operation.performExport(to: url, completion: ExportCompletionBox(continuation))
+            }
+        }
+    }
+
+    private func performExport(to url: URL, completion: ExportCompletionBox) {
+        do {
+            let sourceTracks = composition.asset.tracks(withMediaType: .video)
+            guard !sourceTracks.isEmpty else { throw MediaServiceError.emptyTimeline }
+
+            let reader = try AVAssetReader(asset: composition.asset)
+            let readerVideo = AVAssetReaderVideoCompositionOutput(videoTracks: sourceTracks, videoSettings: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
+            ])
+            readerVideo.videoComposition = composition.videoComposition
+            readerVideo.alwaysCopiesSampleData = false
+            guard reader.canAdd(readerVideo) else { throw MediaServiceError.exportUnavailable }
+            reader.add(readerVideo)
+
+            let readerAudio: AVAssetReaderAudioMixOutput?
+            let audioTracks = composition.asset.tracks(withMediaType: .audio)
+            if audioTracks.isEmpty {
+                readerAudio = nil
+            } else {
+                let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
+                    AVFormatIDKey: kAudioFormatLinearPCM,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: 2,
+                    AVLinearPCMBitDepthKey: 16,
+                    AVLinearPCMIsFloatKey: false,
+                    AVLinearPCMIsBigEndianKey: false,
+                    AVLinearPCMIsNonInterleaved: false
+                ])
+                output.audioMix = composition.audioMix
+                output.alwaysCopiesSampleData = false
+                guard reader.canAdd(output) else { throw MediaServiceError.exportUnavailable }
+                reader.add(output)
+                readerAudio = output
+            }
+
+            let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+            writer.shouldOptimizeForNetworkUse = false
+            // This timescale represents the app's supported integer and NTSC rates
+            // exactly (including every 60000/1001 frame boundary) and 48 kHz audio.
+            writer.movieTimeScale = 240_000
+
+            let renderSize = composition.videoComposition.renderSize
+            let fps = frameRate.framesPerSecond
+            let codec: AVVideoCodecType = fps > 60 ? .hevc : .h264
+            let bitRate = max(4_000_000, Int(Double(renderSize.width * renderSize.height) * fps * 0.045))
+            var compression: [String: Any] = [
+                AVVideoExpectedSourceFrameRateKey: max(1, Int(fps.rounded())),
+                AVVideoAverageNonDroppableFrameRateKey: fps,
+                AVVideoMaxKeyFrameIntervalDurationKey: 2.0,
+                AVVideoAverageBitRateKey: bitRate
+            ]
+            compression[AVVideoProfileLevelKey] = codec == .hevc
+                ? kVTProfileLevel_HEVC_Main_AutoLevel as String
+                : AVVideoProfileLevelH264HighAutoLevel
+            let writerVideo = AVAssetWriterInput(mediaType: .video, outputSettings: [
+                AVVideoCodecKey: codec,
+                AVVideoWidthKey: Int(renderSize.width.rounded()),
+                AVVideoHeightKey: Int(renderSize.height.rounded()),
+                AVVideoCompressionPropertiesKey: compression
+            ])
+            writerVideo.expectsMediaDataInRealTime = false
+            writerVideo.mediaTimeScale = 240_000
+            guard writer.canAdd(writerVideo) else { throw MediaServiceError.exportUnavailable }
+            writer.add(writerVideo)
+            let writerVideoAdaptor = AVAssetWriterInputPixelBufferAdaptor(
+                assetWriterInput: writerVideo,
+                sourcePixelBufferAttributes: [
+                    kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                    kCVPixelBufferWidthKey as String: Int(renderSize.width.rounded()),
+                    kCVPixelBufferHeightKey as String: Int(renderSize.height.rounded()),
+                    kCVPixelBufferMetalCompatibilityKey as String: true,
+                    kCVPixelBufferIOSurfacePropertiesKey as String: [String: String]()
+                ]
+            )
+
+            let writerAudio: AVAssetWriterInput?
+            if readerAudio != nil {
+                let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+                    AVFormatIDKey: kAudioFormatMPEG4AAC,
+                    AVSampleRateKey: 48_000,
+                    AVNumberOfChannelsKey: 2,
+                    AVEncoderBitRateKey: 192_000
+                ])
+                input.expectsMediaDataInRealTime = false
+                guard writer.canAdd(input) else { throw MediaServiceError.exportUnavailable }
+                writer.add(input)
+                writerAudio = input
+            } else {
+                writerAudio = nil
+            }
+
+            guard reader.startReading() else { throw reader.error ?? MediaServiceError.exportUnavailable }
+            guard writer.startWriting() else { throw writer.error ?? MediaServiceError.exportUnavailable }
+            writer.startSession(atSourceTime: .zero)
+            let failures = ExportFailureBox()
+            let queues = [
+                DispatchQueue(label: "com.framewise.export.video", qos: .userInitiated),
+                DispatchQueue(label: "com.framewise.export.audio", qos: .userInitiated)
+            ]
+            let group = DispatchGroup()
+            let cancellation = ExportCancellationBox(reader: reader, writer: writer)
+            let frameCounter = ExportFrameCounter()
+            let publishFailure: @Sendable (Error) -> Void = { error in
+                failures.set(error)
+                cancellation.cancel()
+                completion.fail(MediaServiceError.exportFailed(error.localizedDescription))
+            }
+
+            group.enter()
+            writerVideo.requestMediaDataWhenReady(on: queues[0]) { [self] in
+                while writerVideo.isReadyForMoreMediaData {
+                    if let failure = failures.error {
+                        writerVideo.markAsFinished()
+                        group.leave()
+                        completion.fail(MediaServiceError.exportFailed(failure.localizedDescription))
+                        return
+                    }
+                    guard let sample = readerVideo.copyNextSampleBuffer() else {
+                        writerVideo.markAsFinished()
+                        let writtenFrames = frameCounter.value
+                        if writtenFrames != expectedFrameCount {
+                            publishFailure(MediaServiceError.exportFailed(
+                                "Framewise rendered \(writtenFrames) frames; the project requires \(expectedFrameCount)."
+                            ))
+                        }
+                        if reader.status == .failed {
+                            publishFailure(reader.error ?? MediaServiceError.exportUnavailable)
+                        }
+                        group.leave()
+                        return
+                    }
+                    let frameIndex = frameCounter.next()
+                    guard frameIndex < expectedFrameCount else {
+                        publishFailure(MediaServiceError.exportFailed(
+                            "Framewise rendered more frames than the project timeline contains."
+                        ))
+                        writerVideo.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                    let outputPTS = frameRate.time(forFrame: frameIndex).cmTime
+                    guard let pixelBuffer = CMSampleBufferGetImageBuffer(sample),
+                          writerVideoAdaptor.append(pixelBuffer, withPresentationTime: outputPTS) else {
+                        publishFailure(writer.error ?? MediaServiceError.exportUnavailable)
+                        writerVideo.markAsFinished()
+                        group.leave()
+                        return
+                    }
+                    if expectedFrameCount > 0, frameIndex % 12 == 0 {
+                        let fraction = min(max(Double(frameIndex) / Double(expectedFrameCount), 0), 0.98)
+                        Task { @MainActor [progress] in progress?(fraction) }
+                    }
+                }
+            }
+
+            if let readerAudio, let writerAudio {
+                group.enter()
+                writerAudio.requestMediaDataWhenReady(on: queues[1]) { [self] in
+                    while writerAudio.isReadyForMoreMediaData {
+                        if let failure = failures.error {
+                            writerAudio.markAsFinished()
+                            group.leave()
+                            completion.fail(MediaServiceError.exportFailed(failure.localizedDescription))
+                            return
+                        }
+                        guard let sample = readerAudio.copyNextSampleBuffer() else {
+                            writerAudio.markAsFinished()
+                            if reader.status == .failed {
+                                publishFailure(reader.error ?? MediaServiceError.exportUnavailable)
+                            }
+                            group.leave()
+                            return
+                        }
+                        guard writerAudio.append(sample) else {
+                            publishFailure(writer.error ?? MediaServiceError.exportUnavailable)
+                            writerAudio.markAsFinished()
+                            group.leave()
+                            return
+                        }
+                    }
+                }
+            }
+
+            group.notify(queue: DispatchQueue.global(qos: .userInitiated)) {
+                if let failure = failures.error {
+                    completion.fail(MediaServiceError.exportFailed(failure.localizedDescription))
+                    return
+                }
+                writer.finishWriting {
+                    guard writer.status == .completed else {
+                        completion.fail(MediaServiceError.exportFailed(writer.error?.localizedDescription ?? "The movie encoder stopped unexpectedly."))
+                        return
+                    }
+                    completion.succeed()
+                }
+            }
+        } catch {
+            completion.fail(error)
+        }
     }
 }
 
@@ -356,30 +653,40 @@ public enum VideoExporter {
         to outputURL: URL,
         progress: (@MainActor @Sendable (Double) -> Void)? = nil
     ) async throws {
-        let composition = try await makePreviewComposition(project, includeCoreAnimationOverlays: true)
-        guard let session = AVAssetExportSession(
-            asset: composition.asset,
-            presetName: AVAssetExportPresetHighestQuality
-        ) else { throw MediaServiceError.exportUnavailable }
-        session.videoComposition = composition.videoComposition
-        session.audioMix = composition.audioMix
-        if #available(macOS 15.0, *) {
-            let operation = ExportSessionOperation(session)
-            async let export: Void = operation.export(to: outputURL)
-            for try await state in session.states(updateInterval: 0.25) {
-                switch state {
-                case .exporting(let fraction):
-                    let value = min(max(fraction.fractionCompleted, 0), 1)
-                    await progress?(value)
-                default:
-                    break
-                }
+        let composition = try await makePreviewComposition(
+            project,
+            includeCoreAnimationOverlays: true,
+            rasterizeOverlaysInVideoCompositor: true
+        )
+        let parent = outputURL.deletingLastPathComponent()
+        let stagedURL = parent.appendingPathComponent(
+            ".\(outputURL.deletingPathExtension().lastPathComponent)-\(UUID().uuidString).partial.mov"
+        )
+        defer { try? FileManager.default.removeItem(at: stagedURL) }
+
+        let operation = FrameRateAwareExportOperation(
+            composition: composition,
+            frameRate: project.frameRate,
+            expectedFrameCount: project.durationFrames,
+            progress: progress
+        )
+        try await operation.export(to: stagedURL)
+        try await verifyExport(
+            at: stagedURL,
+            frameRate: project.frameRate,
+            expectedFrameCount: project.durationFrames,
+            expectedSize: composition.videoComposition.renderSize,
+            expectsAudio: !composition.asset.tracks(withMediaType: .audio).isEmpty
+        )
+
+        do {
+            if FileManager.default.fileExists(atPath: outputURL.path) {
+                _ = try FileManager.default.replaceItemAt(outputURL, withItemAt: stagedURL)
+            } else {
+                try FileManager.default.moveItem(at: stagedURL, to: outputURL)
             }
-            try await export
-            await progress?(1)
-        } else {
-            // macOS 14 has no async state stream, so retain its supported export path.
-            try await session.export(to: outputURL, as: .mov)
+        } catch {
+            throw MediaServiceError.exportFailed("The verified movie could not be saved to the chosen location. \(error.localizedDescription)")
         }
 
         if !project.captions.isEmpty {
@@ -387,6 +694,66 @@ public enum VideoExporter {
             let visibleCaptions = SRTParser.clipped(project.captions, to: project.durationFrames)
             let srt = SRTParser.encode(visibleCaptions, frameRate: project.frameRate)
             try srt.write(to: subtitleURL, atomically: true, encoding: .utf8)
+        }
+        await progress?(1)
+    }
+
+    private static func verifyExport(
+        at url: URL,
+        frameRate: FrameRate,
+        expectedFrameCount: Int64,
+        expectedSize: CGSize,
+        expectsAudio: Bool
+    ) async throws {
+        let asset = AVURLAsset(url: url)
+        let tracks = try await asset.load(.tracks)
+        guard let videoTrack = tracks.first(where: { $0.mediaType == .video }) else {
+            throw MediaServiceError.exportFailed("The rendered movie has no video track.")
+        }
+        let size = try await videoTrack.load(.naturalSize)
+        guard Int(abs(size.width).rounded()) == Int(expectedSize.width.rounded()),
+              Int(abs(size.height).rounded()) == Int(expectedSize.height.rounded()) else {
+            throw MediaServiceError.exportFailed("The rendered movie's dimensions do not match the project.")
+        }
+
+        let reader = try AVAssetReader(asset: asset)
+        let output = AVAssetReaderTrackOutput(track: videoTrack, outputSettings: nil)
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw MediaServiceError.exportUnavailable }
+        reader.add(output)
+        guard reader.startReading() else { throw reader.error ?? MediaServiceError.exportUnavailable }
+        let frameDuration = frameRate.time(forFrame: 1).cmTime
+        var frameTimestamps: [CMTime] = []
+        while let sample = output.copyNextSampleBuffer() {
+            // Compressed sample readers may emit one empty priming sample before
+            // the first encoded picture. It has no frame and must not count.
+            guard CMSampleBufferGetNumSamples(sample) > 0 else { continue }
+            let timestamp = CMSampleBufferGetPresentationTimeStamp(sample)
+            frameTimestamps.append(timestamp)
+        }
+        guard reader.status == .completed else { throw reader.error ?? MediaServiceError.exportUnavailable }
+        guard Int64(frameTimestamps.count) == expectedFrameCount else {
+            throw MediaServiceError.exportFailed("The rendered movie contains \(frameTimestamps.count) frames; the project requires \(expectedFrameCount). No incomplete file was saved.")
+        }
+        // Encoded samples can be returned in decode order (B-frames reorder PTS),
+        // so verify the presentation cadence after sorting the bounded timestamp list.
+        frameTimestamps.sort { CMTimeCompare($0, $1) < 0 }
+        for (index, timestamp) in frameTimestamps.enumerated() {
+            let expected = frameRate.time(forFrame: Int64(index)).cmTime
+            guard CMTimeCompare(timestamp, expected) == 0 else {
+                throw MediaServiceError.exportFailed("The rendered movie does not preserve the project's exact frame spacing.")
+            }
+        }
+
+        if expectsAudio {
+            guard let audioTrack = tracks.first(where: { $0.mediaType == .audio }) else {
+                throw MediaServiceError.exportFailed("The project has audio, but the rendered movie has no audio track.")
+            }
+            let audioRange = try await audioTrack.load(.timeRange)
+            guard abs(audioRange.start.seconds) <= frameDuration.seconds,
+                  audioRange.duration.seconds > 0 else {
+                throw MediaServiceError.exportFailed("The rendered audio track is missing or out of sync with the project start.")
+            }
         }
     }
 
