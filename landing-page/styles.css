@@ -51,9 +51,13 @@ h1 span { color: #58666e; }
 .button-primary { color: #fff; background: #1d252c; }
 .button-primary:hover { background: #2b4659; }
 .button-primary span { color: #85c2f3; }
+.button-secondary { color: #29343c; background: transparent; border-color: #bbc4c7; }
+.button-secondary:hover { background: #e6ecee; }
 .beta-note { display: flex; align-items: center; gap: 8px; color: #54616a; font-size: 12px; font-weight: 600; }
 .beta-mark { width: 7px; height: 7px; background: #c28845; border-radius: 2px; transform: rotate(45deg); }
 .hero-footnote { margin: 15px 0 0; color: #536168; font-size: 12px; }
+.download-warning { max-width: 410px; margin: 15px 0 0; color: #536168; font-size: 11px; line-height: 1.55; }
+.download-warning strong { color: #27343c; }
 .hero-visual { position: relative; min-width: 0; padding-bottom: 48px; }
 .visual-caption { display: flex; justify-content: space-between; margin: 0 4px 10px; color: #536168; font-size: 9px; font-weight: 700; letter-spacing: .11em; }
 .editor-window { position: relative; overflow: hidden; color: #dfe5e7; background: var(--studio); border: 1px solid #0d1114; border-radius: 9px; box-shadow: 0 30px 76px rgb(24 40 50 / 17%), 0 4px 14px rgb(24 40 50 / 8%); font-family: var(--body); }

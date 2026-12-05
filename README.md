@@ -1,6 +1,6 @@
 [![Framewise live beta preview site — actual deployed hero](Documentation/FramewiseBetaHero.png)](https://framewise-beta.netlify.app/)
 
-**Live site:** [framewise-beta.netlify.app](https://framewise-beta.netlify.app/) · **Beta download:** not available yet; a trusted signed and notarized installer is still required.
+**Live site:** [framewise-beta.netlify.app](https://framewise-beta.netlify.app/) · **Beta:** [Download Framewise v1 Beta 1 DMG](https://github.com/Sasen12/Framewise/releases/download/v1.0.0-beta.1/Framewise-v1.0.0-beta.1-UNSIGNED-UNNOTARIZED.dmg). This beta is unsigned and not notarized; macOS may warn or block launch.
 
 # Framewise
 
@@ -41,7 +41,7 @@ This is an early working editor, not a finished professional product. The Workro
 
 ## Verification
 
-On 5 December 2026, the full arm64 macOS regression suite passed **235/235 tests**, and the Release build succeeded for both `arm64` and `x86_64` with minimum macOS 14.0. The build was ad-hoc signed only because no valid Developer ID signing identity is available on this Mac; it is not a trusted public installer. The local DMG and draft prerelease are pending trusted signing and notarization.
+On 5 December 2026, the full arm64 macOS regression suite passed **235/235 tests**, and the Release build succeeded for both `arm64` and `x86_64` with minimum macOS 14.0. The published Beta 1 DMG is ad-hoc signed, not Developer ID signed or notarized. Its app bundle and Applications shortcut were verified, but macOS `spctl` rejects it as having no usable signature; a clean-profile Gatekeeper launch and full workflow on the packaged app were not verified. The public asset SHA-256 is `471c0225a272fb435519cb798233a7f33f0087427f4650d4616a41b25417f946`.
 
 On 4 December 2026, the full arm64 macOS regression suite passed **204 tests** with zero failures after the selected-clip visual-context changes. Result bundle: `build/DerivedDataSmoothTimelineVerify/Logs/Test/Test-Framewise-2026.12.04_22-50-20-+1100.xcresult`. The visual input path is covered by request-payload and source-range tests; live multimodal inference was not verified because no Ollama models were installed, and none were downloaded.
 

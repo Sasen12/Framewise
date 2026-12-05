@@ -2,7 +2,7 @@
 
 ## Goal and status
 
-Build the public Framewise product introduction in this folder. The page is live at <https://framewise-beta.netlify.app/> on the new `framewise-beta` Netlify project under the connected Free team. It is not connected to signup or analytics, and it does not offer a download while the installer is unsigned. The native editor work in the repository remains separate from the page content.
+Build the public Framewise product introduction in this folder. The page is live at <https://framewise-beta.netlify.app/> on the new `framewise-beta` Netlify project under the connected Free team. It is not connected to signup or analytics. The page links to the published v1 Beta 1 DMG; it clearly warns that the app is unsigned and not notarized, so macOS may warn or block launch. The native editor work in the repository remains separate from the page content.
 
 ## Run locally
 
@@ -53,7 +53,7 @@ Checked on 5 December 2026:
 
 ## Published URL configuration
 
-The verified live page is <https://framewise-beta.netlify.app/>. No waitlist or download URL is live. Keep “Beta in progress” and the relevant CTA free of a download link until a trusted release asset exists. “See how it works” points to `#walkthrough`; a waitlist or download provider is not wired into the page.
+The verified live page is <https://framewise-beta.netlify.app/>. The download CTA points directly to the Beta 1 GitHub release asset at <https://github.com/Sasen12/Framewise/releases/download/v1.0.0-beta.1/Framewise-v1.0.0-beta.1-UNSIGNED-UNNOTARIZED.dmg>. The page warns that the app is unsigned and not notarized and may be warned about or blocked by macOS. “See how it works” points to `#walkthrough`; no waitlist or analytics provider is wired in.
 
 The Open Graph and Twitter image paths and `og:url` are absolute for the verified live host. The favicon uses the new edit-frame mark. The page, icon, social card, and 30-second demo were verified at the Netlify URL after deployment.
 
@@ -67,6 +67,6 @@ References informed the editorial hierarchy, product-UI proof, short ordered wor
 
 ## Next steps
 
-1. Configure a waitlist or product-download destination only when one is verified and live.
+1. Keep the beta download URL aligned with the current GitHub release asset; do not imply signing/notarization or a successful Gatekeeper launch until verified.
 2. Set a custom canonical domain only if one is selected; the current canonical URL and social-image URLs point to the verified Netlify host.
-3. Review copy, metadata, and media when product behavior changes; do not add a download CTA until a trusted installer is available.
+3. Review copy, metadata, and media when product behavior changes; retain the unsigned/notarization disclosure until a trusted installer is available.
