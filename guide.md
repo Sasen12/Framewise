@@ -13,7 +13,8 @@ Status: ACTIVE
 - Verification: full arm64 Xcode suite passed **224/224 tests**, 0 failures and 0 skipped, using `xcodebuild test -quiet -project Framewise.xcodeproj -scheme Framewise -destination 'platform=macOS,arch=arm64' -derivedDataPath build/DerivedDataHighRateExport`. Result bundle: `build/DerivedDataHighRateExport/Logs/Test/Test-Framewise-2026.12.05_11-15-15-+1100.xcresult`. `git diff --check` passed before this handoff update. Xcode emitted its IDE launch-session diagnostic warning, but the test result is Passed.
 - Limits: manual 4K validation used one-second generated clips, not long projects; memory use and long-form render stability were not measured. 120 fps HEVC playback in other applications and on other Mac models was not checked. Keep these limits separate from the verified exact cadence on this Mac.
 - The isolated test app was closed. Its generated app bundle, projects, sources and exports used 52 MB and were removed after ffprobe/hash inspection; no user media or projects were in that folder.
-- Next: preserve and push this exporter checkpoint. Do not re-enable any rate that later fails exact file-level cadence checks.
+- Checkpoint: `5f18888` (`Fix exact project frame-rate exports`) is pushed to `origin/codex/agentic-editing-experiment`.
+- Next: measure long-form high-rate export stability and memory on supported hardware before making broader performance claims. Do not re-enable any rate that later fails exact file-level cadence checks.
 - Status ACTIVE.
 
 ## Previous intervention — first-import frame-rate choice before exporter correction — 5 December 2026
