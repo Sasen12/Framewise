@@ -1,7 +1,7 @@
 # Framewise v1 Beta 1
 
 **Tag:** `v1.0.0-beta.1`
-**Status:** Draft prerelease; no public installer is attached.
+**Status:** Prerelease published; no macOS installer is attached yet.
 
 ## What ships
 
@@ -16,7 +16,7 @@
 
 ## Install
 
-The DMG is being held until a Developer ID signed and Apple notarized installer can be tested. Do not bypass Gatekeeper. Once the verified installer is published, open the DMG and drag Framewise to Applications.
+No installer is attached to this release yet. The local DMG is unsigned and unnotarized, so do not use it or bypass Gatekeeper. Installation steps will be added when a trusted package is available.
 
 ## Mentor limits
 
@@ -28,4 +28,4 @@ Mentor uses a compatible local Ollama model when configured. It can answer bound
 - Audio protection is an offline sample-peak check, not true-peak metering or automatic limiting.
 - This beta does not include proxy media workflows; FCPXML round-tripping and some title/color effect export remain limited.
 
-**Download DMG:** Pending trusted signing, notarization, and clean-install verification. No public download is included in this draft.
+**Download DMG:** Not available yet. The unsigned DMG is intentionally withheld pending Developer ID signing, notarization, and clean-install verification.
