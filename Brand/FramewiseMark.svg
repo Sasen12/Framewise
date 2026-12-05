@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Framewise edit-frame mark</title>
+  <rect x="24" y="24" width="976" height="976" rx="218" fill="#18232b"/>
+  <g fill="none" stroke="#f1f3ed" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M275 405V275h130M619 275h130v130M749 619v130H619M405 749H275V619" stroke-width="48"/>
+    <path d="M402 668V356h246M402 500h157" stroke-width="72"/>
+  </g>
+  <rect x="595" y="466" width="74" height="68" rx="12" fill="#75d8c1"/>
+</svg>

@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="630" viewBox="0 0 1200 630">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#f3f4f1"/><stop offset="1" stop-color="#dfe7e8"/></linearGradient>
+    <linearGradient id="screen" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#20262a"/><stop offset="1" stop-color="#121619"/></linearGradient>
+  </defs>
+  <rect width="1200" height="630" fill="url(#bg)"/>
+  <g transform="translate(76 67) scale(.055)">
+    <rect x="24" y="24" width="976" height="976" rx="218" fill="#18232b"/>
+    <g fill="none" stroke="#f1f3ed" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M275 405V275h130M619 275h130v130M749 619v130H619M405 749H275V619" stroke-width="48"/>
+      <path d="M402 668V356h246M402 500h157" stroke-width="72"/>
+    </g>
+    <rect x="595" y="466" width="74" height="68" rx="12" fill="#75d8c1"/>
+  </g>
+  <text x="148" y="103" fill="#171b20" font-family="Arial,sans-serif" font-size="25" font-weight="700" letter-spacing="-1.6">framewise</text>
+  <text x="84" y="250" fill="#171b20" font-family="Arial,sans-serif" font-size="86" font-weight="700" letter-spacing="-7">Your edit.</text>
+  <text x="84" y="345" fill="#58666e" font-family="Arial,sans-serif" font-size="86" font-weight="700" letter-spacing="-7">Your call.</text>
+  <text x="89" y="406" fill="#4d5860" font-family="Arial,sans-serif" font-size="25">A native Mac video editor with a local AI mentor.</text>
+  <g transform="translate(660 82)">
+    <rect width="462" height="402" rx="14" fill="url(#screen)" stroke="#0d1114" stroke-width="2"/>
+    <rect x="0" y="0" width="462" height="35" rx="14" fill="#121518"/>
+    <circle cx="19" cy="18" r="5" fill="#bc6e66"/><circle cx="36" cy="18" r="5" fill="#c09b54"/><circle cx="53" cy="18" r="5" fill="#62916f"/>
+    <text x="230" y="22" text-anchor="middle" fill="#b9c0c4" font-family="Arial,sans-serif" font-size="11">North Shore · Edit 04</text>
+    <rect x="18" y="54" width="426" height="201" rx="4" fill="#283e47"/>
+    <path d="M18 180 97 108l54 60 74-91 70 81 59-58 90 71v84H18z" fill="#70898a"/>
+    <path d="m18 200 89-51 78 58 97-78 83 62 79-49v113H18z" fill="#18313a"/>
+    <circle cx="294" cy="108" r="19" fill="#e1d4b5"/>
+    <rect x="18" y="278" width="426" height="45" rx="4" fill="#20262a" stroke="#303a3e"/>
+    <rect x="49" y="287" width="191" height="11" rx="3" fill="#487d9b"/><rect x="245" y="287" width="181" height="11" rx="3" fill="#7c8ea1"/>
+    <rect x="49" y="303" width="275" height="11" rx="3" fill="#245342" stroke="#81cafa" stroke-width="1"/>
+    <rect x="241" y="263" width="1" height="71" fill="#e48b59"/>
+    <text x="20" y="369" fill="#9accf1" font-family="Arial,sans-serif" font-size="12" font-weight="700">MENTOR PROPOSAL</text>
+    <text x="20" y="390" fill="#e3e9e9" font-family="Arial,sans-serif" font-size="15">Review first. Apply when you're ready.</text>
+  </g>
+  <text x="84" y="562" fill="#56616a" font-family="Arial,sans-serif" font-size="16" letter-spacing="2">LOCAL GUIDANCE  /  EDITABLE TIMELINE  /  YOUR CALL</text>
+</svg>

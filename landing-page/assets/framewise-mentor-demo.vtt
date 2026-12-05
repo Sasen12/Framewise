@@ -1,0 +1,16 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:06.000
+Select the audio clip. The Inspector shows 0 dB.
+
+00:00:06.000 --> 00:00:12.000
+Ask Mentor to set just this clip to −3 dB.
+
+00:00:12.000 --> 00:00:18.000
+Review the single proposed edit. Nothing has changed yet.
+
+00:00:18.000 --> 00:00:24.000
+Apply the plan. The Inspector shows −3.0 dB.
+
+00:00:24.000 --> 00:00:30.000
+Undo once to restore the original 0 dB level.
