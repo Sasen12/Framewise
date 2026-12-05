@@ -560,7 +560,9 @@ struct CreativePlanningTests {
         #expect(throws: CreativePlanValidationError.self) {
             try CreativeEditPlanCompiler.compile(plan, in: project, permittedClipIDs: [fixture.audioID])
         }
-        #expect(try JSONEncoder().encode(project) == JSONEncoder().encode(original))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        #expect(try encoder.encode(project) == encoder.encode(original))
     }
 
     @Test
