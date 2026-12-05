@@ -756,6 +756,95 @@ struct TimelineTests {
     }
 
     @Test
+    func gradingOtherTimelineShotsDoesNotChangeNeutralShotInPreviewOrExport() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseNeutralShotIsolation-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let sourceURL = directory.appending(path: "source.mov")
+        try await makeTinyVideoFile(at: sourceURL)
+        var project = ProjectDocument(name: "Neutral shot isolation")
+        let track = try #require(project.videoTrack)
+        let overlayTrack = TimelineTrack(name: "V2", kind: .video)
+        project.tracks.append(overlayTrack)
+        let asset = MediaAsset(
+            name: sourceURL.lastPathComponent,
+            path: sourceURL.path,
+            duration: RationalTime(value: 1, timescale: 1),
+            width: 64,
+            height: 36,
+            nominalFrameRate: 25
+        )
+        project.mediaAssets = [asset]
+        let primaryClips = [
+            TimelineClip(
+                assetID: asset.id,
+                trackID: track.id,
+                timelineStartFrame: 0,
+                durationFrames: 25,
+                colorAdjustment: ColorAdjustment(exposureEV: 1)
+            ),
+            TimelineClip(assetID: asset.id, trackID: track.id, timelineStartFrame: 25, durationFrames: 25),
+            TimelineClip(
+                assetID: asset.id,
+                trackID: track.id,
+                timelineStartFrame: 50,
+                durationFrames: 25,
+                colorAdjustment: ColorAdjustment(exposureEV: 1)
+            )
+        ]
+        project.clips = primaryClips + primaryClips.map { clip in
+            TimelineClip(
+                assetID: clip.assetID,
+                trackID: overlayTrack.id,
+                timelineStartFrame: clip.timelineStartFrame,
+                durationFrames: clip.durationFrames,
+                colorAdjustment: clip.colorAdjustment
+            )
+        }
+
+        var fullyNeutralProject = project
+        for index in fullyNeutralProject.clips.indices {
+            fullyNeutralProject.clips[index].colorAdjustment = nil
+        }
+
+        let neutralPreview = try await VideoExporter.makePreviewComposition(fullyNeutralProject, maximumPreviewDimension: 64)
+        let mixedPreview = try await VideoExporter.makePreviewComposition(project, maximumPreviewDimension: 64)
+        let neutralFrame = CMTime(value: 35, timescale: 25)
+        let neutralPreviewPixel = try sampleCenterPixel(
+            in: neutralPreview.asset,
+            videoComposition: neutralPreview.videoComposition,
+            at: neutralFrame
+        )
+        let mixedPreviewPixel = try sampleCenterPixel(
+            in: mixedPreview.asset,
+            videoComposition: mixedPreview.videoComposition,
+            at: neutralFrame
+        )
+        let gradedPreviewPixel = try sampleCenterPixel(
+            in: mixedPreview.asset,
+            videoComposition: mixedPreview.videoComposition,
+            at: CMTime(value: 10, timescale: 25)
+        )
+        let neutralPreviewDifference = zip(neutralPreviewPixel, mixedPreviewPixel)
+            .reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+
+        let neutralExportURL = directory.appending(path: "neutral.mov")
+        let mixedExportURL = directory.appending(path: "mixed.mov")
+        try await VideoExporter.export(fullyNeutralProject, to: neutralExportURL)
+        try await VideoExporter.export(project, to: mixedExportURL)
+        let neutralExportPixel = try sampleCenterPixel(in: AVURLAsset(url: neutralExportURL), at: neutralFrame)
+        let mixedExportPixel = try sampleCenterPixel(in: AVURLAsset(url: mixedExportURL), at: neutralFrame)
+        let neutralExportDifference = zip(neutralExportPixel, mixedExportPixel)
+            .reduce(0) { $0 + abs(Int($1.0) - Int($1.1)) }
+
+        #expect(neutralPreviewDifference <= 4, "A grade on neighboring shots must not shift the neutral Program frame.")
+        #expect(neutralExportDifference <= 12, "A grade on neighboring shots must not shift the neutral exported frame.")
+        #expect(zip(neutralPreviewPixel, gradedPreviewPixel).contains { abs(Int($0.0) - Int($0.1)) > 8 }, "The intended +1 EV grade should still change the graded shot.")
+    }
+
+    @Test
     func videoScopesUseTheCurrentGradedFramePixels() async throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "FramewiseScopes-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -780,6 +869,53 @@ struct TimelineTests {
         #expect(clean.histogram.contains(where: { $0 > 0 }))
         #expect(clean.waveform != graded.waveform)
         #expect(clean.vectorscope != graded.vectorscope)
+    }
+
+    @Test
+    func programFramesForScopesFollowCutsOverlaysAndGradeBypass() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseProgramScopeFrame-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let sourceURL = directory.appending(path: "scope-program.mov")
+        try await makeTinyVideoFile(at: sourceURL)
+
+        var project = ProjectDocument(name: "Program scopes")
+        let videoTrack = try #require(project.videoTrack)
+        let titleTrack = try #require(project.titleTrack)
+        let asset = MediaAsset(
+            name: sourceURL.lastPathComponent, path: sourceURL.path,
+            duration: RationalTime(value: 1, timescale: 1), width: 64, height: 36, nominalFrameRate: 25
+        )
+        project.mediaAssets = [asset]
+        project.clips = [
+            TimelineClip(
+                assetID: asset.id, trackID: videoTrack.id, timelineStartFrame: 0, durationFrames: 25,
+                colorAdjustment: ColorAdjustment(exposureEV: 1)
+            ),
+            TimelineClip(assetID: asset.id, trackID: videoTrack.id, timelineStartFrame: 25, durationFrames: 25)
+        ]
+        _ = project.insertTitle(startFrame: 0, endFrame: 25, text: "PROGRAM TITLE")
+        #expect(project.titleTrack?.id == titleTrack.id)
+
+        let gradedFrame = try await VideoExporter.makeProgramFrame(project, atFrame: 10, maximumDimension: 64)
+        let bypassedFrame = try await VideoExporter.makeProgramFrame(
+            project, atFrame: 10, maximumDimension: 64, applyColorAdjustments: false
+        )
+        let neutralFrame = try await VideoExporter.makeProgramFrame(project, atFrame: 35, maximumDimension: 64)
+        var allNeutral = project
+        for index in allNeutral.clips.indices { allNeutral.clips[index].colorAdjustment = nil }
+        let neutralReference = try await VideoExporter.makeProgramFrame(allNeutral, atFrame: 35, maximumDimension: 64)
+        var withoutTitle = project
+        withoutTitle.titles = []
+        let frameWithoutTitle = try await VideoExporter.makeProgramFrame(withoutTitle, atFrame: 10, maximumDimension: 64)
+
+        #expect(differingPixelCount(gradedFrame, bypassedFrame) > 0, "Bypass must remove the clip grade from the sampled Program frame.")
+        #expect(differingPixelCount(neutralFrame, neutralReference) == 0, "A neighboring grade must not leak across a cut into the sampled Program frame.")
+        #expect(differingPixelCount(gradedFrame, frameWithoutTitle) > 0, "Program scope samples include visible timeline titles.")
+        let gradedScope = try #require(FramewiseColorScopeAnalyzer.shared.analyze(frame: gradedFrame, adjustment: ColorAdjustment()))
+        let bypassedScope = try #require(FramewiseColorScopeAnalyzer.shared.analyze(frame: bypassedFrame, adjustment: ColorAdjustment()))
+        #expect(gradedScope.waveform != bypassedScope.waveform)
     }
 
     @Test
@@ -988,6 +1124,80 @@ struct TimelineTests {
         #expect(abs(previewPeakDBFS - exportMeasurement.samplePeakDBFS) < 2.0)
     }
 
+    @Test
+    func audioMixSamplePeakScanDetectsSummedOverlapAndHonorsMuteSoloAndMaster() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appending(path: "FramewiseMixPeakScan-\(UUID().uuidString)", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+
+        let videoURL = directory.appending(path: "picture.mov")
+        let audioURL = directory.appending(path: "tone.caf")
+        try await makeTinyVideoFile(at: videoURL)
+        try makeTinyAudioFile(at: audioURL)
+
+        var project = ProjectDocument(name: "Post-fader mix peak")
+        let videoTrack = try #require(project.videoTrack)
+        let audioTrack = try #require(project.audioTrack)
+        let secondAudioTrack = TimelineTrack(name: "A2", kind: .audio)
+        project.tracks.append(secondAudioTrack)
+        let picture = MediaAsset(
+            name: videoURL.lastPathComponent, path: videoURL.path,
+            duration: RationalTime(value: 1, timescale: 1), width: 64, height: 36, nominalFrameRate: 25
+        )
+        let tone = MediaAsset(
+            name: audioURL.lastPathComponent, path: audioURL.path,
+            duration: RationalTime(value: 1, timescale: 1)
+        )
+        project.mediaAssets = [picture, tone]
+        project.clips = [
+            TimelineClip(assetID: picture.id, trackID: videoTrack.id, timelineStartFrame: 0, durationFrames: 25),
+            TimelineClip(assetID: tone.id, trackID: audioTrack.id, timelineStartFrame: 0, durationFrames: 25)
+        ]
+        let firstTrackIndex = try #require(project.tracks.firstIndex(where: { $0.id == audioTrack.id }))
+        let secondTrackIndex = try #require(project.tracks.firstIndex(where: { $0.id == secondAudioTrack.id }))
+        project.tracks[firstTrackIndex].audioGainDB = 12
+
+        let singleTrack = try #require(await VideoExporter.analyzeAudioMixSamplePeak(project))
+        #expect(singleTrack.measuredSampleFrames == 48_000)
+        #expect(!singleTrack.isClipping)
+        #expect(abs(singleTrack.maximumPeakDBFS) < 0.5)
+
+        project.clips.append(TimelineClip(
+            assetID: tone.id, trackID: secondAudioTrack.id, timelineStartFrame: 0, durationFrames: 25
+        ))
+        project.tracks[secondTrackIndex].audioGainDB = 12
+        let overlappingMix = try #require(await VideoExporter.analyzeAudioMixSamplePeak(project))
+        #expect(overlappingMix.measuredSampleFrames == 48_000)
+        #expect(overlappingMix.isClipping)
+        #expect(overlappingMix.maximumPeakDBFS > 5)
+
+        project.tracks[secondTrackIndex].isMuted = true
+        let mutedMix = try #require(await VideoExporter.analyzeAudioMixSamplePeak(project))
+        #expect(!mutedMix.isClipping)
+        #expect(abs(mutedMix.maximumPeakDBFS - singleTrack.maximumPeakDBFS) < 0.1)
+
+        project.tracks[secondTrackIndex].isMuted = false
+        project.tracks[firstTrackIndex].isSoloed = true
+        let soloMix = try #require(await VideoExporter.analyzeAudioMixSamplePeak(project))
+        #expect(!soloMix.isClipping)
+        #expect(abs(soloMix.maximumPeakDBFS - singleTrack.maximumPeakDBFS) < 0.1)
+
+        project.tracks[firstTrackIndex].isSoloed = false
+        project.masterAudioGainDB = -6
+        let masterReducedMix = try #require(await VideoExporter.analyzeAudioMixSamplePeak(project))
+        #expect(!masterReducedMix.isClipping)
+        #expect(abs(masterReducedMix.maximumPeakDBFS) < 0.5)
+
+        project.masterAudioGainDB = 0
+        let secondClipIndex = project.clips.firstIndex(where: { $0.trackID == secondAudioTrack.id })!
+        project.clips[secondClipIndex].timelineStartFrame = 25
+        let nonOverlappingMix = try #require(await VideoExporter.analyzeAudioMixSamplePeak(project))
+        #expect(nonOverlappingMix.measuredSampleFrames == 96_000)
+        #expect(!nonOverlappingMix.isClipping)
+        #expect(abs(nonOverlappingMix.maximumPeakDBFS - singleTrack.maximumPeakDBFS) < 0.1)
+    }
+
     private func mixedAudioPeakDBFS(in composition: TimelineComposition) async throws -> Double {
         let tracks = try await composition.asset.load(.tracks).filter { $0.mediaType == .audio }
         #expect(!tracks.isEmpty)
@@ -1057,13 +1267,17 @@ struct TimelineTests {
         try file.write(from: buffer)
     }
 
-    private func sampleCenterPixel(in asset: AVAsset, videoComposition: AVVideoComposition? = nil) throws -> [UInt8] {
+    private func sampleCenterPixel(
+        in asset: AVAsset,
+        videoComposition: AVVideoComposition? = nil,
+        at time: CMTime = CMTime(value: 5, timescale: 25)
+    ) throws -> [UInt8] {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
         generator.requestedTimeToleranceAfter = .zero
         generator.videoComposition = videoComposition
-        let image = try generator.copyCGImage(at: CMTime(value: 5, timescale: 25), actualTime: nil)
+        let image = try generator.copyCGImage(at: time, actualTime: nil)
         let bounds = CGRect(x: CGFloat(image.width / 2), y: CGFloat(image.height / 2), width: 1, height: 1)
         let pixelImage = CIImage(cgImage: image).cropped(to: bounds)
         var pixel = [UInt8](repeating: 0, count: 4)

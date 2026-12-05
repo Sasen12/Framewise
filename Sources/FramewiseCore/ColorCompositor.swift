@@ -55,7 +55,12 @@ private final class CompositionRequestBox: @unchecked Sendable {
 /// transforms, crops, opacity fades, track order, preview, and export in one path.
 final class FramewiseVideoCompositor: NSObject, AVVideoCompositing, @unchecked Sendable {
     private let renderQueue = DispatchQueue(label: "com.framewise.video-compositor", qos: .userInteractive)
-    private let ciContext = CIContext(options: [.cacheIntermediates: false])
+    private static let outputColorSpace = CGColorSpace(name: CGColorSpace.itur_709)!
+    private let ciContext = CIContext(options: [
+        .workingColorSpace: FramewiseVideoCompositor.outputColorSpace,
+        .outputColorSpace: FramewiseVideoCompositor.outputColorSpace,
+        .cacheIntermediates: false
+    ])
     var sourcePixelBufferAttributes: [String: any Sendable]? {
         [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
     }
@@ -89,15 +94,35 @@ final class FramewiseVideoCompositor: NSObject, AVVideoCompositing, @unchecked S
     }
 
     private func render(_ request: AVAsynchronousVideoCompositionRequest) {
-        guard let instruction = request.videoCompositionInstruction as? FramewiseVideoInstruction,
-              let outputBuffer = request.renderContext.newPixelBuffer() else {
+        guard let instruction = request.videoCompositionInstruction as? FramewiseVideoInstruction else {
             request.finish(with: ColorCompositorError.invalidRequest)
             return
         }
 
         let bounds = CGRect(origin: .zero, size: instruction.renderSize)
-        var output = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: bounds)
         let frame = instruction.frameRate.frame(for: (try? RationalTime(request.compositionTime)) ?? .zero)
+
+        // Keep an untouched, full-frame shot on AVFoundation's native pixel path
+        // even when another shot in the sequence needs the color compositor. This
+        // prevents color-space conversion from shifting neutral neighboring shots.
+        if instruction.overlays.allSatisfy({ frame < $0.startFrame || frame >= $0.endFrame }),
+           let layer = instruction.layers.last,
+           layer.transform.isIdentity,
+           layer.cropRect == bounds,
+           abs(effectiveOpacity(of: layer.clip, at: frame) - 1) < 0.0001,
+           let sourceBuffer = request.sourceFrame(byTrackID: layer.trackID),
+           CVPixelBufferGetWidth(sourceBuffer) == Int(instruction.renderSize.width.rounded()),
+           CVPixelBufferGetHeight(sourceBuffer) == Int(instruction.renderSize.height.rounded()),
+           !hasActiveGrade(on: layer.clip, instruction: instruction) {
+            request.finish(withComposedVideoFrame: sourceBuffer)
+            return
+        }
+
+        guard let outputBuffer = request.renderContext.newPixelBuffer() else {
+            request.finish(with: ColorCompositorError.invalidRequest)
+            return
+        }
+        var output = CIImage(color: CIColor(red: 0, green: 0, blue: 0, alpha: 1)).cropped(to: bounds)
 
         for layer in instruction.layers {
             guard let sourceBuffer = request.sourceFrame(byTrackID: layer.trackID) else { continue }
@@ -132,8 +157,38 @@ final class FramewiseVideoCompositor: NSObject, AVVideoCompositing, @unchecked S
             output = positioned.composited(over: output)
         }
 
-        ciContext.render(output, to: outputBuffer, bounds: bounds, colorSpace: CGColorSpaceCreateDeviceRGB())
+        ciContext.render(output, to: outputBuffer, bounds: bounds, colorSpace: Self.outputColorSpace)
+        CVBufferSetAttachment(
+            outputBuffer,
+            kCVImageBufferColorPrimariesKey,
+            kCVImageBufferColorPrimaries_ITU_R_709_2,
+            .shouldPropagate
+        )
+        CVBufferSetAttachment(
+            outputBuffer,
+            kCVImageBufferTransferFunctionKey,
+            kCVImageBufferTransferFunction_ITU_R_709_2,
+            .shouldPropagate
+        )
+        CVBufferSetAttachment(
+            outputBuffer,
+            kCVImageBufferYCbCrMatrixKey,
+            kCVImageBufferYCbCrMatrix_ITU_R_709_2,
+            .shouldPropagate
+        )
         request.finish(withComposedVideoFrame: outputBuffer)
+    }
+
+    private func hasActiveGrade(on clip: TimelineClip, instruction: FramewiseVideoInstruction) -> Bool {
+        guard instruction.appliesColorAdjustments, let adjustment = clip.colorAdjustment else { return false }
+        return abs(adjustment.temperature) > 0.0001
+            || abs(adjustment.tint) > 0.0001
+            || abs(adjustment.exposureEV) > 0.0001
+            || adjustment.highlightRecovery > 0.0001
+            || adjustment.shadowLift > 0.0001
+            || abs(adjustment.contrast - 1) > 0.0001
+            || abs(adjustment.saturation - 1) > 0.0001
+            || ColorCubeCache.hasNonIdentityGrade(adjustment)
     }
 
     private func applyColor(_ adjustment: ColorAdjustment, to image: CIImage) -> CIImage {

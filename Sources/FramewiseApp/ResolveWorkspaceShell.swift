@@ -986,10 +986,15 @@ private struct ResolveColorFilmstrip: View {
     }
 }
 
-private struct ColorScopeRequest: Hashable, Sendable {
-    let mediaURL: URL
-    let sourceSeconds: Double
-    let adjustment: ColorAdjustment
+private struct ColorScopeRequestKey: Hashable, Sendable {
+    let timelineRevision: UInt64
+    let frame: Int64
+    let isBypassed: Bool
+}
+
+private struct ColorScopeRequest: Sendable {
+    let key: ColorScopeRequestKey
+    let project: ProjectDocument
 }
 
 private struct ResolveColorScopesPanel: View {
@@ -997,6 +1002,9 @@ private struct ResolveColorScopesPanel: View {
     @State private var scopes: FramewiseVideoScopes?
     @State private var selectedScope: Scope = .waveform
     @State private var isLoading = false
+    @State private var sampledFrame: Int64?
+    @State private var sampledFrameRate: Double?
+    @State private var sampledWasBypassed = false
 
     private enum Scope: String, CaseIterable, Identifiable {
         case waveform, vectorscope, histogram, parade
@@ -1006,21 +1014,36 @@ private struct ResolveColorScopesPanel: View {
 
     private var request: ColorScopeRequest? {
         let frame = (store.playheadFrame / 12) * 12
-        let videoTracks = store.project.tracks.filter { $0.kind == .video && !$0.isHidden }
-        let order = Dictionary(uniqueKeysWithValues: videoTracks.enumerated().map { ($0.element.id, $0.offset) })
-        guard let clip = store.project.clips
-            .filter({ $0.enabled && $0.timelineStartFrame <= frame && frame < $0.timelineEndFrame })
-            .filter({ order[$0.trackID] != nil })
-            .max(by: { (order[$0.trackID] ?? -1) < (order[$1.trackID] ?? -1) }),
-              let media = store.project.mediaAssets.first(where: { $0.id == clip.assetID }) else { return nil }
-        let seconds = clip.sourceIn.seconds
-            + Double(frame - clip.timelineStartFrame) / max(store.project.frameRate.framesPerSecond, 1)
-        return ColorScopeRequest(mediaURL: media.url, sourceSeconds: max(0, seconds), adjustment: clip.colorAdjustment ?? ColorAdjustment())
+        let visibleVideoTrackIDs = Set(store.project.tracks
+            .filter { $0.kind == .video && !$0.isHidden }
+            .map(\.id))
+        guard store.project.clips.contains(where: {
+            $0.enabled && visibleVideoTrackIDs.contains($0.trackID)
+                && $0.timelineStartFrame <= frame && frame < $0.timelineEndFrame
+        }) else { return nil }
+        return ColorScopeRequest(
+            key: ColorScopeRequestKey(
+                timelineRevision: store.timelineRenderRevision,
+                frame: frame,
+                isBypassed: store.colorPreviewBypassed
+            ),
+            project: store.project
+        )
+    }
+
+    private var sampleTimecode: String? {
+        guard let sampledFrame, let sampledFrameRate, sampledFrameRate > 0 else { return nil }
+        let seconds = Double(sampledFrame) / sampledFrameRate
+        let minutes = Int(seconds) / 60
+        return String(format: "%02d:%05.2f", minutes, seconds - Double(minutes * 60))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            ResolvePanelHeader(title: "Video Scopes", detail: scopes == nil ? "Waiting for frame" : "Current graded frame")
+            ResolvePanelHeader(
+                title: "Video Scopes",
+                detail: sampleTimecode.map { "Program · \($0)" } ?? (isLoading ? "Sampling Program" : "Waiting for frame")
+            )
             Picker("Scope", selection: $selectedScope) {
                 ForEach(Scope.allCases) { scope in Text(scope.title).tag(scope) }
             }
@@ -1033,7 +1056,7 @@ private struct ResolveColorScopesPanel: View {
                     Canvas { context, size in
                         drawScope(scopes, in: &context, size: size)
                     }
-                    .accessibilityLabel("\(selectedScope.title) scope from the current graded video frame")
+                    .accessibilityLabel("\(selectedScope.title) scope from Program output at \(sampleTimecode ?? "the sampled frame")")
                 } else if isLoading {
                     ProgressView("Analysing frame")
                         .controlSize(.small)
@@ -1047,33 +1070,43 @@ private struct ResolveColorScopesPanel: View {
             .padding(8)
             HStack(spacing: 5) {
                 Circle().fill(scopes == nil ? .secondary : FramewiseStudioPalette.accent).frame(width: 6, height: 6)
-                Text(scopes == nil ? "No frame" : "Scope data · 256 px analysis")
+                Text(scopes == nil ? "No frame" : "Program sample · 256 px analysis · \(sampleTimecode ?? "time unavailable")")
                     .font(.system(size: 8, design: .monospaced)).foregroundStyle(.secondary)
                 Spacer()
-                Text("GRADE INCLUDED").font(.system(size: 7, weight: .bold)).tracking(0.4).foregroundStyle(.tertiary)
+                Text(sampledWasBypassed ? "BYPASSED" : "GRADE INCLUDED")
+                    .font(.system(size: 7, weight: .bold)).tracking(0.4).foregroundStyle(.tertiary)
             }
             .padding(.horizontal, 9).padding(.bottom, 7)
         }
         .background(FramewiseStudioPalette.panel)
         .overlay(alignment: .leading) { Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1) }
-        .task(id: request) { await refreshScopes(for: request) }
+        .task(id: request?.key) { await refreshScopes(for: request) }
     }
 
     @MainActor
     private func refreshScopes(for request: ColorScopeRequest?) async {
-        guard let request else { scopes = nil; isLoading = false; return }
+        guard let request else {
+            scopes = nil
+            sampledFrame = nil
+            sampledFrameRate = nil
+            isLoading = false
+            return
+        }
         isLoading = true
         let result = await Task.detached(priority: .utility) { () -> FramewiseVideoScopes? in
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: request.mediaURL))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 256, height: 144)
-            guard let frame = try? generator.copyCGImage(
-                at: CMTime(seconds: request.sourceSeconds, preferredTimescale: 600), actualTime: nil
+            guard let frame = try? await VideoExporter.makeProgramFrame(
+                request.project,
+                atFrame: request.key.frame,
+                maximumDimension: 256,
+                applyColorAdjustments: !request.key.isBypassed
             ) else { return nil }
-            return FramewiseColorScopeAnalyzer.shared.analyze(frame: frame, adjustment: request.adjustment)
+            return FramewiseColorScopeAnalyzer.shared.analyze(frame: frame, adjustment: ColorAdjustment())
         }.value
         guard !Task.isCancelled else { return }
         scopes = result
+        sampledFrame = request.key.frame
+        sampledFrameRate = request.project.frameRate.framesPerSecond
+        sampledWasBypassed = request.key.isBypassed
         isLoading = false
     }
 
@@ -1837,6 +1870,10 @@ private struct ResolveAudioChannelStrip: View {
 
 private struct ResolveAudioMasterStrip: View {
     @Bindable var store: EditorStore
+    @State private var mixPeakAnalysis: AudioMixSamplePeakAnalysis?
+    @State private var mixScanError: String?
+    @State private var isScanningMix = false
+
     var body: some View {
         VStack(spacing: 7) {
             Text("MASTER").font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -1855,18 +1892,77 @@ private struct ResolveAudioMasterStrip: View {
             }.frame(height: 188)
             Text(store.masterAudioGainDB <= -60 ? "−∞ dB" : String(format: "%+.1f dB", store.masterAudioGainDB))
                 .font(.system(size: 8, weight: .medium, design: .monospaced)).foregroundStyle(.secondary)
-            HStack(spacing: 3) {
-                Text("TRACK PEAK MAX").font(.system(size: 7, weight: .bold, design: .monospaced)).foregroundStyle(.tertiary)
-                if store.audioMeterReading.isClipping {
-                    Text("OVER").font(.system(size: 7, weight: .heavy, design: .monospaced)).foregroundStyle(.red)
+            Text("LIVE · TRACK MAX")
+                .font(.system(size: 6, weight: .bold, design: .monospaced)).foregroundStyle(.tertiary)
+                .help("Live maximum of individual post-fader track peaks. This is not the summed master output.")
+            Rectangle().fill(FramewiseStudioPalette.separator).frame(height: 1)
+            VStack(spacing: 1) {
+                Text("MIX · FULL TIMELINE")
+                    .font(.system(size: 6, weight: .bold, design: .monospaced)).foregroundStyle(.secondary)
+                Text("SAMPLE PEAK · dBFS")
+                    .font(.system(size: 6, weight: .medium, design: .monospaced)).foregroundStyle(.tertiary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .help("Offline sample-peak scan of the full post-fader stereo mix. True peak is not measured.")
+            if let mixPeakAnalysis {
+                HStack(spacing: 2) {
+                    Text(String(format: "L %.1f", mixPeakAnalysis.leftPeakDBFS))
+                    Text(String(format: "R %.1f", mixPeakAnalysis.rightPeakDBFS))
+                }
+                .font(.system(size: 6, weight: .medium, design: .monospaced))
+                .foregroundStyle(mixPeakAnalysis.isClipping ? .red : .secondary)
+                if mixPeakAnalysis.isClipping {
+                    Text("CLIP")
+                        .font(.system(size: 7, weight: .heavy, design: .monospaced))
+                        .foregroundStyle(.red)
+                        .accessibilityLabel("Full timeline mix reaches or exceeds 0 dBFS sample peak")
+                }
+            } else if let mixScanError {
+                Text("SCAN FAILED")
+                    .font(.system(size: 6, weight: .bold, design: .monospaced)).foregroundStyle(.orange)
+                    .help(mixScanError)
+            } else {
+                Text("NOT SCANNED")
+                    .font(.system(size: 6, weight: .medium, design: .monospaced)).foregroundStyle(.tertiary)
+            }
+            Button(action: scanMix) {
+                if isScanningMix {
+                    ProgressView().controlSize(.mini).frame(maxWidth: .infinity)
+                } else {
+                    Text("SCAN MIX")
+                        .font(.system(size: 7, weight: .bold, design: .monospaced)).frame(maxWidth: .infinity)
                 }
             }
+            .buttonStyle(.bordered).controlSize(.mini).disabled(isScanningMix)
+            .help("Measure post-clip, post-track and post-master sample peaks across the timeline")
             Spacer(minLength: 0)
         }
         .padding(5)
         .frame(maxHeight: .infinity, alignment: .top)
         .background(Color.white.opacity(0.045), in: RoundedRectangle(cornerRadius: 3))
         .overlay(alignment: .leading) { Rectangle().fill(FramewiseStudioPalette.separator).frame(width: 1) }
+        .onChange(of: store.timelineRenderRevision) { _, _ in
+            mixPeakAnalysis = nil
+            mixScanError = nil
+        }
+    }
+
+    private func scanMix() {
+        guard !isScanningMix else { return }
+        let revision = store.timelineRenderRevision
+        let project = store.project
+        mixPeakAnalysis = nil
+        mixScanError = nil
+        isScanningMix = true
+        Task {
+            do {
+                let result = try await VideoExporter.analyzeAudioMixSamplePeak(project)
+                if store.timelineRenderRevision == revision { mixPeakAnalysis = result }
+            } catch {
+                if store.timelineRenderRevision == revision { mixScanError = error.localizedDescription }
+            }
+            isScanningMix = false
+        }
     }
 }
 

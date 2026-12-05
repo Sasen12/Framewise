@@ -262,6 +262,11 @@ private final class FrameRateAwareExportOperation: @unchecked Sendable {
                 AVVideoCodecKey: codec,
                 AVVideoWidthKey: Int(renderSize.width.rounded()),
                 AVVideoHeightKey: Int(renderSize.height.rounded()),
+                AVVideoColorPropertiesKey: [
+                    AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+                    AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                    AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+                ],
                 AVVideoCompressionPropertiesKey: compression
             ])
             writerVideo.expectsMediaDataInRealTime = false
@@ -630,6 +635,106 @@ public enum VideoExporter {
             audioMeterState: audioMeterState,
             audioTrackMeterStates: audioTrackMeterStates,
             previewWarnings: previewWarnings
+        )
+    }
+
+    /// Measures the post-clip, post-track and post-master stereo mix across the
+    /// full timeline. This is an offline sample-peak scan, not a true-peak or
+    /// real-time meter. It never changes project gain or audio processing.
+    public static func analyzeAudioMixSamplePeak(
+        _ project: ProjectDocument
+    ) async throws -> AudioMixSamplePeakAnalysis? {
+        let composition = try await makePreviewComposition(project, includeAudioMeter: false, includeAudio: true)
+        let audioTracks = composition.asset.tracks(withMediaType: .audio)
+        guard !audioTracks.isEmpty else { return nil }
+
+        let reader = try AVAssetReader(asset: composition.asset)
+        reader.timeRange = CMTimeRange(start: .zero, duration: project.frameRate.time(forFrame: project.durationFrames).cmTime)
+        let output = AVAssetReaderAudioMixOutput(audioTracks: audioTracks, audioSettings: [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000.0,
+            AVNumberOfChannelsKey: 2,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ])
+        output.audioMix = composition.audioMix
+        output.alwaysCopiesSampleData = false
+        guard reader.canAdd(output) else { throw LoudnessAnalysisError.sampleReadFailed("timeline mix") }
+        reader.add(output)
+        guard reader.startReading() else {
+            throw reader.error ?? LoudnessAnalysisError.sampleReadFailed("timeline mix")
+        }
+
+        var leftPeak = 0.0
+        var rightPeak = 0.0
+        var measuredFrames: Int64 = 0
+        while let sampleBuffer = output.copyNextSampleBuffer() {
+            guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else {
+                throw LoudnessAnalysisError.sampleReadFailed("timeline mix")
+            }
+            let byteCount = CMBlockBufferGetDataLength(block)
+            guard byteCount > 0, byteCount.isMultiple(of: MemoryLayout<Float>.size * 2) else {
+                throw LoudnessAnalysisError.sampleReadFailed("timeline mix")
+            }
+            var samples = [Float](repeating: 0, count: byteCount / MemoryLayout<Float>.size)
+            let status = samples.withUnsafeMutableBytes { destination in
+                CMBlockBufferCopyDataBytes(
+                    block,
+                    atOffset: 0,
+                    dataLength: byteCount,
+                    destination: destination.baseAddress!
+                )
+            }
+            guard status == kCMBlockBufferNoErr else {
+                throw LoudnessAnalysisError.sampleReadFailed("timeline mix")
+            }
+            for index in stride(from: 0, to: samples.count, by: 2) {
+                let left = Double(samples[index])
+                let right = Double(samples[index + 1])
+                if left.isFinite { leftPeak = max(leftPeak, abs(left)) }
+                if right.isFinite { rightPeak = max(rightPeak, abs(right)) }
+            }
+            measuredFrames += Int64(samples.count / 2)
+        }
+        guard reader.status == .completed, measuredFrames > 0 else {
+            throw reader.error ?? LoudnessAnalysisError.sampleReadFailed("timeline mix")
+        }
+        func dbfs(_ peak: Double) -> Double { peak > 0 ? 20 * log10(peak) : -120 }
+        return AudioMixSamplePeakAnalysis(
+            leftPeakDBFS: dbfs(leftPeak),
+            rightPeakDBFS: dbfs(rightPeak),
+            measuredSampleFrames: measuredFrames
+        )
+    }
+
+    /// Captures the full composed Program image at a timeline frame. Scopes and
+    /// other frame analysis use this so overlays, stacked shots, transforms and
+    /// the requested grade/bypass state follow the actual edit.
+    public static func makeProgramFrame(
+        _ project: ProjectDocument,
+        atFrame frame: Int64,
+        maximumDimension: Int = 256,
+        applyColorAdjustments: Bool = true
+    ) async throws -> CGImage {
+        let composition = try await makePreviewComposition(
+            project,
+            includeAudio: false,
+            includeCoreAnimationOverlays: true,
+            maximumPreviewDimension: maximumDimension,
+            allowUnavailableMediaLayers: true,
+            applyColorAdjustments: applyColorAdjustments,
+            rasterizeOverlaysInVideoCompositor: true
+        )
+        let generator = AVAssetImageGenerator(asset: composition.asset)
+        generator.videoComposition = composition.videoComposition
+        generator.maximumSize = CGSize(width: maximumDimension, height: maximumDimension)
+        generator.requestedTimeToleranceBefore = .zero
+        generator.requestedTimeToleranceAfter = .zero
+        return try generator.copyCGImage(
+            at: project.frameRate.time(forFrame: max(0, min(frame, max(0, project.durationFrames - 1)))).cmTime,
+            actualTime: nil
         )
     }
 

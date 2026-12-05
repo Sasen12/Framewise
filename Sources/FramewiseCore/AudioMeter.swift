@@ -17,6 +17,24 @@ public struct AudioMeterReading: Sendable, Equatable {
     )
 }
 
+/// A full-timeline sample-peak scan of the actual post-fader stereo mix.
+/// This measures sample peak only; it is not a true-peak measurement and is not
+/// a real-time meter reading.
+public struct AudioMixSamplePeakAnalysis: Sendable, Equatable {
+    public let leftPeakDBFS: Double
+    public let rightPeakDBFS: Double
+    public let measuredSampleFrames: Int64
+
+    public var maximumPeakDBFS: Double { max(leftPeakDBFS, rightPeakDBFS) }
+    public var isClipping: Bool { leftPeakDBFS >= 0 || rightPeakDBFS >= 0 }
+
+    public init(leftPeakDBFS: Double, rightPeakDBFS: Double, measuredSampleFrames: Int64) {
+        self.leftPeakDBFS = leftPeakDBFS
+        self.rightPeakDBFS = rightPeakDBFS
+        self.measuredSampleFrames = max(0, measuredSampleFrames)
+    }
+}
+
 /// A short peak hold for playback meters. It changes only the meter display,
 /// never the signal routed to preview or export.
 public struct AudioMeterPeakHold: Sendable, Equatable {

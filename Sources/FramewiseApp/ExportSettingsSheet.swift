@@ -10,8 +10,27 @@ struct ExportSettingsSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var isRendering = false
+    @State private var isAnalyzingMix = false
     @State private var didFinish = false
     @State private var outputURL: URL?
+    @State private var pendingOutputURL: URL?
+    @State private var mixPeakWarning: AudioMixSamplePeakAnalysis?
+    @State private var mixScanError: String?
+    @State private var showMixScanDecision = false
+
+    private var mixScanDecisionTitle: String {
+        mixScanError == nil ? "The Mix Reaches Digital Full Scale" : "Mix Scan Couldn't Finish"
+    }
+
+    private var mixScanDecisionMessage: String {
+        if let mixScanError { return "No audio setting was changed. You can cancel or export without a completed mix scan. \(mixScanError)" }
+        guard let mixPeakWarning else { return "The mix scan needs review before export." }
+        return String(
+            format: "The full post-fader mix reaches L %.2f dBFS and R %.2f dBFS. This is a sample-peak scan, not true peak. Framewise will not change your mix. Cancel to adjust it, or export this mix anyway.",
+            mixPeakWarning.leftPeakDBFS,
+            mixPeakWarning.rightPeakDBFS
+        )
+    }
 
     private var duration: Double {
         Double(store.project.durationFrames) / store.project.frameRate.framesPerSecond
@@ -57,7 +76,7 @@ struct ExportSettingsSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Close export window")
-                .disabled(isRendering)
+                .disabled(isRendering || isAnalyzingMix)
             }
             .padding(.horizontal, 20)
             .padding(.vertical, 16)
@@ -115,7 +134,15 @@ struct ExportSettingsSheet: View {
                         }
                     }
 
-                    if isRendering {
+                    if isAnalyzingMix {
+                        ExportInfoSection(title: "Checking Audio Mix", symbol: "waveform.path") {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text("Scanning the full post-fader mix for sample peaks…")
+                                    .font(.system(size: 10)).foregroundStyle(.secondary)
+                            }
+                        }
+                    } else if isRendering {
                         ExportInfoSection(title: "Rendering", symbol: "gearshape.2") {
                             VStack(alignment: .leading, spacing: 8) {
                                 HStack(spacing: 10) {
@@ -192,7 +219,11 @@ struct ExportSettingsSheet: View {
 
             HStack(spacing: 10) {
                 Spacer()
-                if isRendering {
+                if isAnalyzingMix {
+                    ProgressView().controlSize(.small)
+                    Text("Checking the full audio mix before export…")
+                        .font(.system(size: 10)).foregroundStyle(.secondary)
+                } else if isRendering {
                     Button("Close") { dismiss() }
                         .keyboardShortcut(.cancelAction)
                     Text("Export continues while the movie renders.")
@@ -209,7 +240,7 @@ struct ExportSettingsSheet: View {
                     Button("Choose New Destination…", action: chooseDestinationAndExport)
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        .disabled(store.isBusy || !store.programPreviewWarnings.isEmpty)
+                        .disabled(store.isBusy || isAnalyzingMix || !store.programPreviewWarnings.isEmpty)
                         .help(store.programPreviewWarnings.isEmpty
                             ? "Choose a new destination and try exporting again"
                             : "Relink unavailable media before exporting")
@@ -219,7 +250,7 @@ struct ExportSettingsSheet: View {
                     Button("Choose Destination & Export…", action: chooseDestinationAndExport)
                         .keyboardShortcut(.defaultAction)
                         .buttonStyle(.borderedProminent)
-                        .disabled(store.isBusy || !store.programPreviewWarnings.isEmpty)
+                        .disabled(store.isBusy || isAnalyzingMix || !store.programPreviewWarnings.isEmpty)
                         .help(store.programPreviewWarnings.isEmpty
                             ? "Choose a destination and export the current timeline"
                             : "Relink unavailable media before exporting")
@@ -230,6 +261,19 @@ struct ExportSettingsSheet: View {
         }
         .frame(minWidth: 480, idealWidth: 520, maxWidth: 560, minHeight: 450, idealHeight: 520, maxHeight: 620)
         .background(FramewiseStudioPalette.canvas)
+        .alert(mixScanDecisionTitle, isPresented: $showMixScanDecision) {
+            Button("Cancel Export", role: .cancel) {
+                pendingOutputURL = nil
+                mixPeakWarning = nil
+                mixScanError = nil
+            }
+            Button(mixScanError == nil ? "Export Anyway" : "Export Without Scan", role: .destructive) {
+                guard let pendingOutputURL else { return }
+                beginExport(to: pendingOutputURL)
+            }
+        } message: {
+            Text(mixScanDecisionMessage)
+        }
     }
 
     private func settingRow(_ title: String, _ value: String) -> some View {
@@ -261,13 +305,39 @@ struct ExportSettingsSheet: View {
         panel.beginFramewiseSheet { response in
             guard response == .OK, let url = panel.url else { return }
             outputURL = url
-            isRendering = true
-            store.errorMessage = nil
+            pendingOutputURL = url
+            mixScanError = nil
+            mixPeakWarning = nil
+            isAnalyzingMix = true
+            let project = store.project
             Task {
-                await store.export(to: url)
-                isRendering = false
-                didFinish = store.status == "Exported \(url.lastPathComponent)"
+                do {
+                    let analysis = try await VideoExporter.analyzeAudioMixSamplePeak(project)
+                    isAnalyzingMix = false
+                    guard let analysis, analysis.isClipping else {
+                        beginExport(to: url)
+                        return
+                    }
+                    mixPeakWarning = analysis
+                    showMixScanDecision = true
+                } catch {
+                    isAnalyzingMix = false
+                    mixScanError = error.localizedDescription
+                    showMixScanDecision = true
+                }
             }
+        }
+    }
+
+    private func beginExport(to url: URL) {
+        isAnalyzingMix = false
+        isRendering = true
+        store.errorMessage = nil
+        Task {
+            await store.export(to: url)
+            isRendering = false
+            didFinish = store.status == "Exported \(url.lastPathComponent)"
+            pendingOutputURL = nil
         }
     }
 
