@@ -845,7 +845,7 @@ struct EditorWorkspace: View {
                         }
                         metadataValue("Source", asset.path)
 
-                        if !FileManager.default.fileExists(atPath: asset.path) {
+                        if !store.mediaIsAvailable(asset) {
                             Label("Source file is missing", systemImage: "exclamationmark.triangle.fill")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.orange)
@@ -854,7 +854,7 @@ struct EditorWorkspace: View {
                         Button {
                             relinkPreviewMedia(asset)
                         } label: {
-                            Label(FileManager.default.fileExists(atPath: asset.path) ? "Replace Source…" : "Relink Source…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
+                            Label(store.mediaIsAvailable(asset) ? "Replace Source…" : "Relink Source…", systemImage: "arrow.trianglehead.2.clockwise.rotate.90")
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.bordered)
@@ -869,7 +869,7 @@ struct EditorWorkspace: View {
                         }
                         .buttonStyle(.borderless)
                         .controlSize(.small)
-                        .disabled(!FileManager.default.fileExists(atPath: asset.path))
+                        .disabled(!store.mediaIsAvailable(asset))
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
@@ -1206,7 +1206,7 @@ struct EditorWorkspace: View {
                                 relinkPreviewMedia(asset)
                             } label: {
                                 Label(
-                                    "\(FileManager.default.fileExists(atPath: asset.path) ? "Replace" : "Relink") \(asset.name)",
+                                    "\(store.mediaIsAvailable(asset) ? "Replace" : "Relink") \(asset.name)",
                                     systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
                                 )
                             }
@@ -1279,10 +1279,11 @@ struct EditorWorkspace: View {
     }
 
     private var hasUnavailableProgramMedia: Bool {
-        !store.programPreviewWarnings.isEmpty
+        store.needsMediaFolderAuthorization || !store.programPreviewWarnings.isEmpty
     }
 
     private var unavailableProgramMediaCount: Int {
+        if store.needsMediaFolderAuthorization { return store.mediaAccessMissingAssetIDs.count }
         let names = Set(store.programPreviewWarnings.compactMap { warning -> String? in
             guard let separator = warning.range(of: ": ") else { return nil }
             return String(warning[separator.upperBound...])
@@ -1344,7 +1345,20 @@ struct EditorWorkspace: View {
 
     private var statusBar: some View {
         Group {
-            if hasUnavailableProgramMedia && !store.isBusy {
+            if store.needsMediaFolderAuthorization && !store.isBusy {
+                Button(action: chooseMediaFolder) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                        Text("\(unavailableProgramMediaCount) media items need access").lineLimit(1)
+                        Spacer()
+                        Text("Choose Media Folder…").foregroundStyle(Color.accentColor)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Select the folder containing this project's media. Framewise will remember this permission for this project.")
+                .accessibilityLabel("\(unavailableProgramMediaCount) media items need access. Choose media folder.")
+            } else if hasUnavailableProgramMedia && !store.isBusy {
                 Button(action: openMediaWorkspaceForRelink) {
                     HStack(spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill")
@@ -1397,6 +1411,19 @@ struct EditorWorkspace: View {
         showMediaBrowser = true
     }
 
+    private func chooseMediaFolder() {
+        let panel = NSOpenPanel()
+        panel.title = "Restore Project Media Access"
+        panel.message = "Choose the folder containing this project's source media. Framewise will remember this permission for this project."
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.beginFramewiseSheet { response in
+            guard response == .OK, let folder = panel.url else { return }
+            store.authorizeMediaFolder(at: folder)
+        }
+    }
+
     private func importMedia() {
         let panel = NSOpenPanel()
         panel.title = "Import Media"
@@ -1434,7 +1461,7 @@ struct EditorWorkspace: View {
 
     private func relinkPreviewMedia(_ asset: MediaAsset) {
         let panel = NSOpenPanel()
-        let action = FileManager.default.fileExists(atPath: asset.path) ? "Replace" : "Relink"
+        let action = store.mediaIsAvailable(asset) ? "Replace" : "Relink"
         panel.title = "\(action) \(asset.name)"
         panel.message = "Choose a readable source for this clip. Existing timeline edits will be preserved."
         panel.canChooseFiles = true
@@ -1781,7 +1808,7 @@ struct MediaBrowser: View {
                 if let asset = store.selectedAsset {
                     Button { relinkMedia(asset) } label: {
                         Label(
-                            FileManager.default.fileExists(atPath: asset.path) ? "Replace Source" : "Relink Source",
+                            store.mediaIsAvailable(asset) ? "Replace Source" : "Relink Source",
                             systemImage: "arrow.trianglehead.2.clockwise.rotate.90"
                         )
                         .frame(maxWidth: .infinity)
@@ -1798,7 +1825,7 @@ struct MediaBrowser: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.small)
                 .help("Add the selected source to a compatible timeline track")
-                .disabled(store.selectedAsset == nil || (store.selectedAsset.map { !FileManager.default.fileExists(atPath: $0.path) } ?? false))
+                .disabled(store.selectedAsset == nil || (store.selectedAsset.map { !store.mediaIsAvailable($0) } ?? false))
             }
             .padding(9)
             .background(.bar)
@@ -1812,7 +1839,7 @@ struct MediaBrowser: View {
             MediaThumbnailCard(
                 asset: asset,
                 selected: asset.id == store.selectedAssetID,
-                isMissing: !FileManager.default.fileExists(atPath: asset.path)
+                isMissing: !store.mediaIsAvailable(asset)
             )
         }
         .buttonStyle(.plain)
@@ -1827,7 +1854,7 @@ struct MediaBrowser: View {
         let selected = asset.id == store.selectedAssetID
         return Button { store.selectAsset(asset) } label: {
             HStack(spacing: 9) {
-                MediaListThumbnail(asset: asset, isMissing: !FileManager.default.fileExists(atPath: asset.path))
+                MediaListThumbnail(asset: asset, isMissing: !store.mediaIsAvailable(asset))
                     .frame(width: 66, height: 38)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
                 VStack(alignment: .leading, spacing: 3) {
@@ -1851,7 +1878,7 @@ struct MediaBrowser: View {
 
     @ViewBuilder
     private func mediaContextMenu(for asset: MediaAsset) -> some View {
-        let isMissing = !FileManager.default.fileExists(atPath: asset.path)
+        let isMissing = !store.mediaIsAvailable(asset)
         let sampleTime = max(0, min(asset.duration.seconds - 0.04, asset.duration.seconds * 0.45))
         Button(
             isMissing ? "Relink Missing Media…" : "Replace or Relink Media…",
@@ -3160,6 +3187,7 @@ struct TimelinePanel: View {
                     captions: track.kind == .captions ? store.project.captions : [],
                     titles: track.kind == .titles ? (store.project.titles ?? []).filter { $0.trackID == track.id } : [],
                     assets: store.project.mediaAssets,
+                    authorizedAssetIDs: Set(store.project.mediaAssets.filter { store.isMediaAuthorized(assetID: $0.id) }.map(\.id)),
                     waveformPeaks: store.waveformPeaks,
                     selectedClipID: store.selectedClipID,
                     selectedTitleID: store.selectedTitleID,
@@ -3457,6 +3485,7 @@ private struct TimelineTrackRow: View {
     let captions: [Caption]
     let titles: [TitleOverlay]
     let assets: [MediaAsset]
+    let authorizedAssetIDs: Set<UUID>
     let waveformPeaks: [UUID: [Float]]
     let selectedClipID: UUID?
     let selectedTitleID: UUID?
@@ -3511,6 +3540,7 @@ private struct TimelineTrackRow: View {
                 ClipBlock(
                     clip: clip,
                     asset: assets.first(where: { $0.id == clip.assetID }),
+                    mediaAuthorized: authorizedAssetIDs.contains(clip.assetID),
                     waveformPeaks: track.kind == .audio ? waveformPeaks[clip.assetID] : nil,
                     showsFilmstrip: track.kind == .video,
                     selected: clip.id == selectedClipID,
@@ -3662,6 +3692,7 @@ private struct TitleBlock: View {
 private struct ClipBlock: View {
     let clip: TimelineClip
     let asset: MediaAsset?
+    let mediaAuthorized: Bool
     let waveformPeaks: [Float]?
     let showsFilmstrip: Bool
     let selected: Bool
@@ -3709,6 +3740,7 @@ private struct ClipBlock: View {
                     sourceIn: clip.sourceIn.seconds,
                     duration: Double(clip.durationFrames) / frameRate,
                     width: width,
+                    canReadMedia: mediaAuthorized,
                     tileWidth: 128
                 )
                 .opacity(0.96)
@@ -3921,6 +3953,7 @@ struct ColorShotBrowser: View {
                                 asset: item.asset,
                                 track: item.track,
                                 selected: store.selectedClipID == item.clip.id,
+                                mediaAvailable: store.mediaIsAvailable(item.asset),
                                 frameRate: store.project.frameRate
                             ) {
                                 store.selectClip(item.clip)
@@ -3943,6 +3976,7 @@ private struct ColorShotRow: View {
     let asset: MediaAsset
     let track: TimelineTrack
     let selected: Bool
+    let mediaAvailable: Bool
     let frameRate: FrameRate
     let onSelect: () -> Void
 
@@ -3956,8 +3990,8 @@ private struct ColorShotRow: View {
         Button(action: onSelect) {
             VStack(alignment: .leading, spacing: 5) {
                 ZStack(alignment: .topLeading) {
-                    if asset.width > 0, sourceDuration > 0, FileManager.default.fileExists(atPath: asset.path) {
-                        TimelineFilmstrip(asset: asset, sourceIn: sourceIn, duration: sourceDuration, width: 210)
+                    if asset.width > 0, sourceDuration > 0, mediaAvailable {
+                        TimelineFilmstrip(asset: asset, sourceIn: sourceIn, duration: sourceDuration, width: 210, canReadMedia: true)
                     } else {
                         Rectangle()
                             .fill(Color.black.opacity(0.4))
@@ -3995,7 +4029,7 @@ private struct ColorShotRow: View {
                         Image(systemName: clip.enabled ? "eye.slash" : "slash.circle")
                             .foregroundStyle(.secondary)
                     }
-                    if !FileManager.default.fileExists(atPath: asset.path) {
+                    if !mediaAvailable {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                     }
                 }

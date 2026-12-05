@@ -175,6 +175,9 @@ struct TimelineFilmstrip: View {
     let sourceIn: Double
     let duration: Double
     let width: Double
+    /// Source media is never opened by a background timeline view unless the
+    /// project coordinator has restored or the user has just granted access.
+    var canReadMedia = false
     var tileWidth: Double = 48
 
     @State private var thumbnails = TimelineThumbnailRepository.shared
@@ -193,7 +196,7 @@ struct TimelineFilmstrip: View {
     }
 
     private var requestID: String {
-        "\(asset.path)|\(sourceIn)|\(duration)|\(tileCount)"
+        "\(asset.path)|\(sourceIn)|\(duration)|\(tileCount)|\(canReadMedia)"
     }
 
     var body: some View {
@@ -214,6 +217,7 @@ struct TimelineFilmstrip: View {
         .clipped()
         .accessibilityHidden(true)
         .task(id: requestID) {
+            guard canReadMedia else { return }
             let firstSamples = Array(sampleTimes.prefix(2))
             await thumbnails.load(path: asset.path, at: firstSamples)
             guard !Task.isCancelled else { return }

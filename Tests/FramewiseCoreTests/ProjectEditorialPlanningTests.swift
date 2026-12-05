@@ -2256,6 +2256,32 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
+    func firstRunSetupDoesNotHideInstalledModelBecauseCurrentFreeMemoryIsLow() throws {
+        let hardware = LocalAIHardwareProfile(
+            physicalMemoryBytes: 16_000_000_000,
+            availableMemoryBytes: 3_700_000_000
+        )
+        let recommendation = try #require(LocalAIModelMemoryPolicy.recommendedDownload(for: hardware))
+        let installed = [
+            LocalAIModel(name: "qwen3.5:4b", sizeBytes: 3_973_305_013, capabilities: ["completion", "vision", "tools"]),
+            LocalAIModel(name: "qwen3.5:4b-q4_K_M", sizeBytes: 3_324_173_934, capabilities: ["completion", "vision", "tools"])
+        ]
+
+        #expect(Set(LocalAIModelMemoryPolicy.installedModelsForSetup(from: installed, hardware: hardware).map(\.name)) == Set(installed.map(\.name)))
+        #expect(LocalAIModelMemoryPolicy.canLoadModel(installed[0], on: hardware, contextTokens: 16_384) == false)
+        guard case .reuseInstalledModel(let selected) = LocalAIModelMemoryPolicy.setupDecision(
+            for: recommendation,
+            installedModels: installed,
+            hardware: hardware
+        ) else {
+            Issue.record("Setup should offer the physically suitable installed model with a low-memory caution instead of requiring another download.")
+            return
+        }
+        #expect(selected.name == installed[0].name)
+        #expect(selected.id == "qwen3.5:4b")
+    }
+
+    @Test
     func recommendedModelHasFriendlyFirstRunDisplayName() {
         let qwen = LocalAIModelMemoryPolicy.downloadCatalog.first(where: { $0.name == "qwen3.5:4b" })
         #expect(qwen?.displayName == "Qwen 3.5 · 4B")

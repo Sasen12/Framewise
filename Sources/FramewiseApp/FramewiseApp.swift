@@ -46,14 +46,15 @@ struct FramewiseApp: App {
                     guard !checkedStartupRestore else { return }
                     checkedStartupRestore = true
                     if completedFirstRunSetup && openLastProject,
-                       let recent = library.projects.first {
-                        store.openProject(at: recent.url)
+                       let recent = library.projects.first,
+                       let bookmark = recent.projectBookmark {
+                        store.openProject(at: recent.url, bookmark: bookmark)
                     } else if !completedFirstRunSetup && !store.isInWorkspace {
                         showFirstRunSetup = true
                     }
                 }
                 .onChange(of: store.projectURL) { _, url in
-                    if let url { library.record(url) }
+                    if let url { library.record(url, project: store.project) }
                 }
                 .onChange(of: store.isInWorkspace) { wasInWorkspace, isInWorkspace in
                     guard wasInWorkspace, !isInWorkspace, shouldOpenNewProjectAfterClose else { return }
@@ -209,7 +210,7 @@ struct FramewiseApp: App {
     private func saveProject() {
         if store.projectURL != nil {
             store.saveProject()
-            if let url = store.projectURL { library.record(url) }
+            if let url = store.projectURL { library.record(url, project: store.project) }
             return
         }
         let panel = NSSavePanel()
@@ -219,7 +220,7 @@ struct FramewiseApp: App {
         panel.beginFramewiseSheet { response in
             if response == .OK, let url = panel.url {
                 store.saveProject(to: url)
-                library.record(url)
+                library.record(url, project: store.project)
             }
         }
     }
@@ -246,10 +247,16 @@ private struct FramewisePreferencesView: View {
     @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
     @AppStorage("Framewise.Project.defaultFrameRate") private var defaultFrameRate = "25"
     @AppStorage("Framewise.AI.selectedModel") private var selectedModel = ""
+    @AppStorage("Framewise.AI.selectedVisionModel") private var selectedVisionModel = ""
+    @AppStorage("Framewise.AI.mentorResponseStyle") private var mentorResponseStyle = EditingMentorResponseStyle.guided.rawValue
     @AppStorage("Framewise.AI.qualityPreset") private var qualityPreset = EditorialQualityPreset.balanced.rawValue
     @AppStorage("Framewise.AI.contextWindow") private var contextWindow = 0
     @AppStorage("Framewise.AI.inferenceTokenBudget") private var inferenceTokenBudget = 0
     @AppStorage("Framewise.AI.deepEditorialReasoning") private var deepReasoning = false
+    @State private var installedLocalModels: [LocalAIModel] = []
+    @State private var localModelStatus = ""
+    @State private var isRefreshingLocalModels = false
+    private let localModelProvider = OllamaCreativePlanProvider()
 
     private enum PreferencesSection: String, CaseIterable, Identifiable {
         case projects = "Projects"
@@ -323,6 +330,10 @@ private struct FramewisePreferencesView: View {
         .background(FramewiseStudioPalette.canvas)
         .sheet(isPresented: $showsLocalAISetup) {
             LocalAISetupSheet { _ in }
+        }
+        .task(id: selectedSection) {
+            guard selectedSection == .localAI, installedLocalModels.isEmpty else { return }
+            await refreshLocalModels()
         }
     }
 
@@ -463,8 +474,40 @@ private struct FramewisePreferencesView: View {
     private var aiSettings: some View {
         Form {
             Section("Model") {
-                LabeledContent("Current model", value: modelLabel)
-                Button("Configure Local AI…") { showsLocalAISetup = true }
+                if installedLocalModels.isEmpty {
+                    Text(localModelStatus.isEmpty ? "Checking for installed local models…" : localModelStatus)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                } else {
+                    Picker("Chat model", selection: $selectedModel) {
+                        ForEach(installedLocalModels) { model in
+                            Text("\(model.name) · \(ByteCountFormatter.string(fromByteCount: model.sizeBytes, countStyle: .file))")
+                                .tag(model.name)
+                        }
+                    }
+                    Picker("Visual review model", selection: $selectedVisionModel) {
+                        Text("Use chat model if it supports vision").tag("")
+                        ForEach(LocalAIModelMemoryPolicy.visionModelsAvailableOnThisMac(
+                            from: installedLocalModels,
+                            hardware: .current,
+                            contextTokens: 4_096
+                        )) { model in
+                            Text(model.name).tag(model.name)
+                        }
+                    }
+                }
+                HStack {
+                    Button(isRefreshingLocalModels ? "Checking…" : "Refresh Installed Models") {
+                        Task { await refreshLocalModels() }
+                    }
+                    .disabled(isRefreshingLocalModels)
+                    Button("Configure or Install…") { showsLocalAISetup = true }
+                }
+                if !localModelStatus.isEmpty, !installedLocalModels.isEmpty {
+                    Text(localModelStatus)
+                        .font(.system(size: 11))
+                        .foregroundStyle(.secondary)
+                }
                 Text("Choose an installed model or set one up for this Mac. Local AI is optional; manual editing remains available.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
@@ -474,6 +517,11 @@ private struct FramewisePreferencesView: View {
                 Picker("Quality preset", selection: $qualityPreset) {
                     ForEach(EditorialQualityPreset.allCases) { preset in
                         Text(preset.title).tag(preset.rawValue)
+                    }
+                }
+                Picker("Mentor explanation style", selection: $mentorResponseStyle) {
+                    ForEach(EditingMentorResponseStyle.allCases) { style in
+                        Text(style.title).tag(style.rawValue)
                     }
                 }
                 DisclosureGroup("Advanced performance settings") {
@@ -494,6 +542,7 @@ private struct FramewisePreferencesView: View {
                         Text("16K tokens").tag(16_384)
                     }
                     Toggle("Deeper editorial reasoning", isOn: $deepReasoning)
+                        .help("Used only when the selected model supports a separate reasoning mode.")
                 }
                 Text("Model choice, planning budgets, and review depth apply to the existing local editing workflow.")
                     .font(.system(size: 11))
@@ -504,6 +553,30 @@ private struct FramewisePreferencesView: View {
         .formStyle(.grouped)
         .padding(.horizontal, 12)
         .padding(.vertical, 4)
+    }
+
+    @MainActor
+    private func refreshLocalModels() async {
+        isRefreshingLocalModels = true
+        defer { isRefreshingLocalModels = false }
+        do {
+            installedLocalModels = try await localModelProvider.availableModels()
+            if !installedLocalModels.contains(where: { $0.name == selectedModel }) {
+                selectedModel = LocalAIModelMemoryPolicy.recommendedInstalledModelForSetup(
+                    from: installedLocalModels,
+                    hardware: .current
+                )?.name ?? installedLocalModels.first?.name ?? ""
+            }
+            if !installedLocalModels.contains(where: { $0.name == selectedVisionModel && $0.supportsVision }) {
+                selectedVisionModel = ""
+            }
+            localModelStatus = installedLocalModels.isEmpty
+                ? "Ollama is running, but no models are installed yet."
+                : "\(installedLocalModels.count) model\(installedLocalModels.count == 1 ? "" : "s") available on this Mac."
+        } catch {
+            installedLocalModels = []
+            localModelStatus = "Ollama is not available. Start it or use Configure or Install."
+        }
     }
 
     private func chooseProjectFolder() {

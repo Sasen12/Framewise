@@ -281,10 +281,51 @@ public enum LocalAIModelMemoryPolicy {
         hardware: LocalAIHardwareProfile,
         contextTokens: Int = 16_384
     ) -> LocalAIModelSetupDecision {
-        if let installed = recommendedModel(from: installedModels, hardware: hardware, contextTokens: contextTokens) {
+        if let installed = recommendedInstalledModelForSetup(
+            from: installedModels,
+            hardware: hardware,
+            contextTokens: contextTokens
+        ) {
             return .reuseInstalledModel(installed)
         }
         return .downloadRecommendation(recommendation)
+    }
+
+    /// Setup choices are based on the Mac's physical memory tier, not the
+    /// transient amount of currently reclaimable RAM. Ollama package size is
+    /// only a lower-bound estimate, so live memory remains a warning at setup
+    /// time and a separate guard for analysis tasks that need extra headroom.
+    public static func installedModelsForSetup(
+        from models: [LocalAIModel],
+        hardware: LocalAIHardwareProfile,
+        contextTokens: Int = 16_384
+    ) -> [LocalAIModel] {
+        let physicalBudget = setupModelBudgetBytes(for: hardware, contextTokens: contextTokens)
+        return models
+            .filter { $0.sizeBytes > 0 && UInt64($0.sizeBytes) <= physicalBudget }
+            .sorted {
+                if $0.sizeBytes != $1.sizeBytes { return $0.sizeBytes < $1.sizeBytes }
+                return $0.name.localizedStandardCompare($1.name) == .orderedAscending
+            }
+    }
+
+    public static func recommendedInstalledModelForSetup(
+        from models: [LocalAIModel],
+        hardware: LocalAIHardwareProfile,
+        contextTokens: Int = 16_384
+    ) -> LocalAIModel? {
+        installedModelsForSetup(from: models, hardware: hardware, contextTokens: contextTokens).last
+    }
+
+    private static func setupModelBudgetBytes(
+        for hardware: LocalAIHardwareProfile,
+        contextTokens: Int
+    ) -> UInt64 {
+        let physical = hardware.physicalMemoryBytes
+        let reserve = max(5_000_000_000, physical / 8)
+        let contextReserve = UInt64(max(0, contextTokens)) * 32_768
+        let postReserve = physical > reserve + contextReserve ? physical - reserve - contextReserve : 0
+        return min(physical / 2, postReserve)
     }
 
     /// Ollama package size is a lower-bound estimate. This reserves room for the

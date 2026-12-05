@@ -15,6 +15,7 @@ struct RecentProjectEntry: Codable, Hashable, Identifiable {
     var clipCount: Int? = nil
     var sequenceFrameRate: Double? = nil
     var durationSeconds: Double? = nil
+    var projectBookmark: MediaFileAccessBookmark? = nil
     var id: String { path }
 
     var url: URL { URL(fileURLWithPath: path) }
@@ -55,29 +56,37 @@ final class RecentProjectsLibrary {
 
     private let projectsKey = "Framewise.Library.recentProjects"
     private let folderKey = "Framewise.Library.defaultProjectFolder"
+    private let folderBookmarkKey = "Framewise.Library.defaultProjectFolderBookmark"
     private let dismissedKey = "Framewise.Library.dismissedProjects"
+    @ObservationIgnored private var activeDefaultFolderURL: URL?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         let saved = (try? JSONDecoder().decode([RecentProjectEntry].self, from: defaults.data(forKey: projectsKey) ?? Data())) ?? []
-        projects = saved
-            .filter { FileManager.default.fileExists(atPath: $0.path) }
-            .sorted { $0.activityDate > $1.activityDate }
+        projects = saved.sorted { $0.activityDate > $1.activityDate }
+        restoreDefaultProjectFolderAccess()
     }
 
     var defaultProjectFolderURL: URL? {
         guard let path = defaults.string(forKey: folderKey), !path.isEmpty else { return nil }
-        let url = URL(fileURLWithPath: path, isDirectory: true)
-        return FileManager.default.fileExists(atPath: url.path) ? url : nil
+        return activeDefaultFolderURL ?? URL(fileURLWithPath: path, isDirectory: true)
     }
 
     func setDefaultProjectFolder(_ url: URL) {
-        defaults.set(url.standardizedFileURL.path, forKey: folderKey)
+        let folderURL = url.standardizedFileURL
+        defaults.set(folderURL.path, forKey: folderKey)
+        if let bookmark = try? MediaFolderAccessBookmark(folderURL: folderURL),
+           let data = try? JSONEncoder().encode(bookmark) {
+            defaults.set(data, forKey: folderBookmarkKey)
+            stopDefaultFolderAccess()
+            if let restored = try? bookmark.resolve(), restored.url.startAccessingSecurityScopedResource() {
+                activeDefaultFolderURL = restored.url
+            }
+        }
     }
 
-    func record(_ url: URL) {
+    func record(_ url: URL, project: ProjectDocument? = nil) {
         let path = url.standardizedFileURL.path
-        let project = try? ProjectRepository.load(from: url)
         let name = project?.name ?? url.deletingPathExtension().lastPathComponent
         let fps = project?.frameRate.framesPerSecond
         let duration = project.map { Double($0.durationFrames) / $0.frameRate.framesPerSecond }
@@ -88,7 +97,8 @@ final class RecentProjectsLibrary {
         projects.insert(RecentProjectEntry(
             path: path, name: name, lastOpened: .now, modifiedAt: project?.modifiedAt,
             sourceCount: project?.mediaAssets.count, clipCount: project?.clips.count,
-            sequenceFrameRate: fps, durationSeconds: duration
+            sequenceFrameRate: fps, durationSeconds: duration,
+            projectBookmark: try? MediaFileAccessBookmark(fileURL: url)
         ), at: 0)
         projects = Array(projects.prefix(32))
         thumbnails[path] = nil
@@ -105,7 +115,10 @@ final class RecentProjectsLibrary {
     }
 
     func refresh() async {
-        let root = defaultProjectFolderURL
+        // Folder discovery is permitted only for a folder the user selected in
+        // Framewise and for which a persistent bookmark was saved. A legacy
+        // raw path is never probed on startup.
+        let root = activeDefaultFolderURL
         let savedProjects = projects
         let dismissed = Set(defaults.stringArray(forKey: dismissedKey) ?? [])
         let discovered: [RecentProjectEntry] = await Task.detached(priority: .utility) {
@@ -125,13 +138,14 @@ final class RecentProjectsLibrary {
                         lastOpened: nil, modifiedAt: project.modifiedAt,
                         sourceCount: project.mediaAssets.count, clipCount: project.clips.count,
                         sequenceFrameRate: project.frameRate.framesPerSecond,
-                        durationSeconds: Double(project.durationFrames) / project.frameRate.framesPerSecond
+                        durationSeconds: Double(project.durationFrames) / project.frameRate.framesPerSecond,
+                        projectBookmark: try? MediaFileAccessBookmark(fileURL: url)
                     )
                 }
         }.value
 
         var byPath: [String: RecentProjectEntry] = [:]
-        for entry in savedProjects where FileManager.default.fileExists(atPath: entry.path) && !dismissed.contains(entry.path) {
+        for entry in savedProjects where !dismissed.contains(entry.path) {
             byPath[entry.path] = entry
         }
         for entry in discovered where byPath[entry.path] == nil {
@@ -150,33 +164,26 @@ final class RecentProjectsLibrary {
         guard let data = try? JSONEncoder().encode(projects) else { return }
         defaults.set(data, forKey: projectsKey)
     }
+
+    private func restoreDefaultProjectFolderAccess() {
+        guard let data = defaults.data(forKey: folderBookmarkKey),
+              let bookmark = try? JSONDecoder().decode(MediaFolderAccessBookmark.self, from: data),
+              let restored = try? bookmark.resolve(),
+              restored.url.startAccessingSecurityScopedResource() else { return }
+        activeDefaultFolderURL = restored.url
+    }
+
+    private func stopDefaultFolderAccess() {
+        activeDefaultFolderURL?.stopAccessingSecurityScopedResource()
+        activeDefaultFolderURL = nil
+    }
 }
 
 enum ProjectThumbnailRenderer {
     static func render(for projectURL: URL) async -> Data? {
-        await Task.detached(priority: .utility) {
-            guard let project = try? ProjectRepository.load(from: projectURL),
-                  let videoTrack = project.tracks.first(where: { $0.kind == .video }),
-                  let clip = project.clips
-                    .filter({ $0.trackID == videoTrack.id && $0.enabled })
-                    .sorted(by: { $0.timelineStartFrame < $1.timelineStartFrame })
-                    .first,
-                  let asset = project.mediaAssets.first(where: { $0.id == clip.assetID }),
-                  FileManager.default.isReadableFile(atPath: asset.path) else { return nil }
-
-            let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
-            generator.appliesPreferredTrackTransform = true
-            generator.maximumSize = CGSize(width: 720, height: 405)
-            let seconds = max(0, clip.sourceIn.seconds)
-            guard let image = try? generator.copyCGImage(
-                at: CMTime(seconds: seconds, preferredTimescale: 600),
-                actualTime: nil
-            ) else { return nil }
-            let data = NSMutableData()
-            guard let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil) else { return nil }
-            CGImageDestinationAddImage(destination, image, nil)
-            guard CGImageDestinationFinalize(destination) else { return nil }
-            return data as Data
-        }.value
+        // Recent-project grids must not open referenced media behind the
+        // user's back. A thumbnail can be restored here only from a project
+        // cache created after media access was explicitly granted.
+        nil
     }
 }

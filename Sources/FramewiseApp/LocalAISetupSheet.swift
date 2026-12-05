@@ -36,32 +36,56 @@ struct LocalAISetupSheet: View {
                     .font(.system(size: 11, weight: .medium))
 
                 Label(
-                    setup.ollamaAvailable ? "Local AI runtime ready" : "Runtime will be checked during setup",
+                    setup.runtimeAvailabilityDescription,
                     systemImage: setup.ollamaAvailable ? "checkmark.circle.fill" : "circle.dashed"
                 )
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(setup.ollamaAvailable ? .green : .secondary)
 
-                if !setup.compatibleModels.isEmpty {
+                HStack {
+                    Spacer()
+                    Button("Refresh") { Task { await setup.refresh() } }
+                        .disabled(setup.isRefreshing || setup.isWorking)
+                    if !setup.ollamaAvailable && setup.hasInstalledRuntime {
+                        Button("Start Ollama") { Task { await setup.startInstalledRuntimeAndRefresh() } }
+                            .disabled(setup.isRefreshing || setup.isWorking)
+                            .help("Start the installed Ollama runtime, then list its existing models")
+                    }
+                }
+
+                if !setup.selectableInstalledModels.isEmpty {
                     Picker("Installed model", selection: $selectedInstalledModel) {
-                        ForEach(setup.compatibleModels) { model in
+                        ForEach(setup.selectableInstalledModels) { model in
                             Text(modelLabel(model)).tag(model.name)
                         }
                     }
                     HStack {
-                        Text("An installed model that fits this Mac can be reused without another download.")
+                        Text(setup.needsMemoryCaution(for: selectedInstalledModel)
+                             ? "This model fits this Mac's memory tier; current free memory is low, so close demanding apps before editing."
+                             : "An installed model that fits this Mac can be reused without another download.")
                             .font(.system(size: 10))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(setup.needsMemoryCaution(for: selectedInstalledModel) ? .orange : .secondary)
                         Spacer(minLength: 8)
                         Button("Use Model") { useInstalledModel() }
                             .buttonStyle(.borderedProminent)
                             .disabled(selectedInstalledModel.isEmpty || setup.isWorking)
                     }
                 } else if !setup.models.isEmpty {
-                    Text("The installed models need more memory than Framewise recommends. Choose a smaller recommendation below, or close this window to keep editing manually.")
+                    Text("No installed model is within the recommended memory tier for this Mac. Choose a smaller download or continue with manual editing.")
                         .font(.system(size: 10))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                }
+
+                if !setup.installedModelsOutsideHardwareTier.isEmpty {
+                    DisclosureGroup("Other installed models · outside the recommended memory tier") {
+                        ForEach(setup.installedModelsOutsideHardwareTier) { model in
+                            Text(model.name)
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                    .font(.system(size: 10, weight: .medium))
                 }
 
                 if let recommendation = setup.selectedRecommendation {
@@ -160,11 +184,11 @@ struct LocalAISetupSheet: View {
         .fixedSize(horizontal: false, vertical: true)
         .task {
             await setup.refresh()
-            if !setup.compatibleModels.contains(where: { $0.name == selectedInstalledModel }) {
-                selectedInstalledModel = setup.compatibleModels.first?.name ?? ""
+            if !setup.selectableInstalledModels.contains(where: { $0.name == selectedInstalledModel }) {
+                selectedInstalledModel = setup.selectableInstalledModels.first?.name ?? ""
             }
         }
-        .onChange(of: setup.compatibleModels.map(\.name)) { _, names in
+        .onChange(of: setup.selectableInstalledModels.map(\.name)) { _, names in
             if !names.contains(selectedInstalledModel) { selectedInstalledModel = names.first ?? "" }
         }
         .confirmationDialog("Download Local AI?", isPresented: $confirmsDownload, titleVisibility: .visible) {
@@ -184,7 +208,7 @@ struct LocalAISetupSheet: View {
     }
 
     private func useInstalledModel() {
-        guard setup.compatibleModels.contains(where: { $0.name == selectedInstalledModel }) else { return }
+        guard setup.selectableInstalledModels.contains(where: { $0.name == selectedInstalledModel }) else { return }
         setup.reuseInstalledModel(selectedInstalledModel)
         finish(with: selectedInstalledModel)
     }

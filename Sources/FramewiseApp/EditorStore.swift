@@ -44,7 +44,7 @@ struct FillerWordCutSuggestion: Identifiable, Hashable {
 final class EditorStore {
     private enum PendingProjectAction {
         case newProject
-        case openProject(URL)
+        case openProject(URL, MediaFileAccessBookmark?)
         case closeProject
     }
 
@@ -58,6 +58,7 @@ final class EditorStore {
     private(set) var entitlement: FramewiseEntitlement
     private(set) var isInWorkspace = false
     private(set) var projectURL: URL?
+    private(set) var mediaAccessMissingAssetIDs: Set<UUID> = []
     private(set) var pendingFrameRateMismatch: FrameRateMismatchSuggestion?
     private(set) var hasUnsavedChanges = false
     private(set) var selectedAssetID: UUID?
@@ -185,6 +186,17 @@ final class EditorStore {
     @ObservationIgnored private var silenceDetectionTask: Task<Void, Never>?
     @ObservationIgnored private var silenceDetectionTarget: SilenceDetectionTarget?
     @ObservationIgnored private var speechLanguagesLoaded = false
+    @ObservationIgnored private let mediaAccessCoordinator = ProjectMediaAccessCoordinator.shared
+
+    var needsMediaFolderAuthorization: Bool { !mediaAccessMissingAssetIDs.isEmpty }
+
+    func isMediaAuthorized(assetID: UUID) -> Bool {
+        mediaAccessCoordinator.isAuthorized(assetID: assetID)
+    }
+
+    func mediaIsAvailable(_ asset: MediaAsset) -> Bool {
+        isMediaAuthorized(assetID: asset.id) && FileManager.default.fileExists(atPath: asset.path)
+    }
 
     var selectedAsset: MediaAsset? { project.mediaAssets.first(where: { $0.id == selectedAssetID }) }
     var selectedClip: TimelineClip? { project.clips.first(where: { $0.id == selectedClipID }) }
@@ -398,6 +410,7 @@ final class EditorStore {
     }
 
     private func beginNewProject() {
+        mediaAccessCoordinator.endProject(project.id)
         cancelSilenceDetection(clearSuggestions: true)
         resetTranscriptionState(clearDraft: true)
         sourcePlayer.pause()
@@ -407,6 +420,8 @@ final class EditorStore {
         sourceItemToken = nil
         sourcePreviewStatus = "No media selected"
         project = ProjectDocument()
+        mediaAccessMissingAssetIDs = []
+        _ = mediaAccessCoordinator.beginProject(project)
         isInWorkspace = true
         previewAudioMeter = nil
         previewAudioTrackMeters = [:]
@@ -436,21 +451,38 @@ final class EditorStore {
         rebuildProgramPreview()
     }
 
-    func openProject(at url: URL) {
+    func openProject(at url: URL, bookmark: MediaFileAccessBookmark? = nil) {
         endAudioTrackGainEditing()
         guard !hasUnsavedChanges else {
-            pendingProjectAction = .openProject(url)
+            pendingProjectAction = .openProject(url, bookmark)
             hasPendingProjectAction = true
             return
         }
-        loadProject(at: url)
+        loadProject(at: url, bookmark: bookmark)
     }
 
-    private func loadProject(at url: URL) {
+    private func loadProject(at url: URL, bookmark: MediaFileAccessBookmark? = nil) {
         do {
             cancelSilenceDetection(clearSuggestions: true)
             resetTranscriptionState(clearDraft: true)
-            project = try ProjectRepository.load(from: url)
+            let preparedProjectFile = try mediaAccessCoordinator.prepareProjectFile(url, bookmark: bookmark)
+            let decodedProject = try ProjectRepository.load(from: preparedProjectFile.url)
+            let access = mediaAccessCoordinator.beginProject(
+                decodedProject,
+                projectFileBookmark: preparedProjectFile.bookmark
+            )
+            var restoredProject = decodedProject
+            var remappedMedia = false
+            for index in restoredProject.mediaAssets.indices {
+                let assetID = restoredProject.mediaAssets[index].id
+                guard let authorizedURL = access.resolvedURLs[assetID] else { continue }
+                if restoredProject.mediaAssets[index].path != authorizedURL.path {
+                    restoredProject.mediaAssets[index].path = authorizedURL.path
+                    remappedMedia = true
+                }
+            }
+            project = restoredProject
+            mediaAccessMissingAssetIDs = access.missingAssetIDs
             isInWorkspace = true
             previewAudioMeter = nil
             previewAudioTrackMeters = [:]
@@ -467,11 +499,16 @@ final class EditorStore {
             waveformTasks.values.forEach { $0.cancel() }
             waveformTasks.removeAll()
             waveformPeaks.removeAll()
-            projectURL = url
-            hasUnsavedChanges = false
+            projectURL = preparedProjectFile.url
+            hasUnsavedChanges = remappedMedia
             selectedAssetID = project.mediaAssets.first?.id
             sourcePlayheadSeconds = 0
-            if let firstAsset = project.mediaAssets.first { loadSource(firstAsset) }
+            if let firstAsset = project.mediaAssets.first, isMediaAuthorized(assetID: firstAsset.id) {
+                loadSource(firstAsset)
+            } else if !mediaAccessMissingAssetIDs.isEmpty {
+                sourcePreviewStatus = "Choose the media folder to restore access"
+                programPreviewStatus = "Media access required"
+            }
             selectedClipID = nil
             selectedTitleID = nil
             selectedCaptionID = nil
@@ -480,9 +517,11 @@ final class EditorStore {
             transcriptAssemblyOrder = []
             undoHistory = []
             redoHistory = []
-            status = "Opened \(url.lastPathComponent)"
+            status = mediaAccessMissingAssetIDs.isEmpty
+                ? "Opened \(preparedProjectFile.url.lastPathComponent)"
+                : "Project opened. Select its media folder once to reconnect \(mediaAccessMissingAssetIDs.count) source item\(mediaAccessMissingAssetIDs.count == 1 ? "" : "s")."
             scheduleRecoveryCheckpoint()
-            rebuildProgramPreview()
+            if mediaAccessMissingAssetIDs.isEmpty { rebuildProgramPreview() }
         } catch {
             present(error)
         }
@@ -498,7 +537,12 @@ final class EditorStore {
         }
         do {
             try ProjectRepository.save(project, to: destination)
-            projectURL = destination
+            if let preparedProjectFile = try? mediaAccessCoordinator.prepareSelectedFile(destination) {
+                mediaAccessCoordinator.persistProjectFile(preparedProjectFile, projectID: project.id)
+                projectURL = preparedProjectFile.url
+            } else {
+                projectURL = destination
+            }
             hasUnsavedChanges = false
             recoveryTask?.cancel()
             try? ProjectRecoveryRepository.discard()
@@ -540,7 +584,8 @@ final class EditorStore {
                 continue
             }
             do {
-                let media = try await MediaImporter.inspect(url)
+                let prepared = try mediaAccessCoordinator.prepareSelectedFile(url)
+                let media = try await MediaImporter.inspect(prepared.url)
                 let shouldCheckFirstVideoRate = FrameRateImportPolicy.shouldEvaluateFirstVideo(media, in: project)
                 let rateSuggestion = shouldCheckFirstVideoRate ? FrameRateImportPolicy.suggestion(for: media, in: project) : nil
                 if shouldCheckFirstVideoRate {
@@ -549,6 +594,8 @@ final class EditorStore {
                     project.firstVideoFrameRateCheckCompleted = true
                 }
                 commit { $0.mediaAssets.append(media) }
+                mediaAccessCoordinator.persistSelectedFile(prepared, assetID: media.id, projectID: project.id)
+                mediaAccessMissingAssetIDs.remove(media.id)
                 if let rateSuggestion { pendingFrameRateMismatch = rateSuggestion }
                 selectedAssetID = media.id
                 selectedClipID = nil
@@ -589,7 +636,8 @@ final class EditorStore {
         isBusy = true
         defer { isBusy = false }
         do {
-            var replacement = try await MediaImporter.inspect(url)
+            let prepared = try mediaAccessCoordinator.prepareSelectedFile(url)
+            var replacement = try await MediaImporter.inspect(prepared.url)
             replacement.id = media.id
             var updated = project
             guard let index = updated.mediaAssets.firstIndex(where: { $0.id == media.id }) else {
@@ -613,6 +661,8 @@ final class EditorStore {
                 }
             try EditEngine.validate(updated)
             commit { $0 = updated }
+            mediaAccessCoordinator.persistSelectedFile(prepared, assetID: media.id, projectID: project.id)
+            mediaAccessMissingAssetIDs.remove(media.id)
             TimelineThumbnailRepository.shared.invalidate(path: media.path)
             if replacement.path != media.path {
                 TimelineThumbnailRepository.shared.invalidate(path: replacement.path)
@@ -624,6 +674,46 @@ final class EditorStore {
             status = "Relinked to \(replacement.name)"
         } catch {
             present(error)
+        }
+    }
+
+    func authorizeMediaFolder(at folderURL: URL) {
+        guard !project.mediaAssets.isEmpty else { return }
+        isBusy = true
+        defer { isBusy = false }
+        do {
+            let access = try mediaAccessCoordinator.authorizeFolder(folderURL, for: project)
+            var updated = project
+            var changedPaths = false
+            for index in updated.mediaAssets.indices {
+                let id = updated.mediaAssets[index].id
+                guard let url = access.resolvedURLs[id] else { continue }
+                if updated.mediaAssets[index].path != url.path {
+                    updated.mediaAssets[index].path = url.path
+                    changedPaths = true
+                }
+            }
+            if changedPaths {
+                commit { $0.mediaAssets = updated.mediaAssets }
+                for asset in updated.mediaAssets {
+                    TimelineThumbnailRepository.shared.invalidate(path: asset.path)
+                    if isMediaAuthorized(assetID: asset.id) { requestWaveform(for: asset) }
+                }
+            }
+            mediaAccessMissingAssetIDs = access.missingAssetIDs
+            if let selectedAsset, isMediaAuthorized(assetID: selectedAsset.id) {
+                loadSource(selectedAsset)
+            }
+            if mediaAccessMissingAssetIDs.isEmpty {
+                status = "Media folder access restored for all project sources."
+                rebuildProgramPreview()
+            } else {
+                status = "Connected \(project.mediaAssets.count - mediaAccessMissingAssetIDs.count) of \(project.mediaAssets.count) sources. Choose a folder containing the remaining media or relink them individually."
+                programPreviewStatus = "Some source media needs relinking"
+            }
+        } catch {
+            status = "Framewise couldn't access that folder. Choose the folder again or relink the affected files."
+            errorMessage = status
         }
     }
 
@@ -1692,7 +1782,7 @@ final class EditorStore {
             status = "Select an audio clip or linked video clip with source audio"
             return
         }
-        guard FileManager.default.fileExists(atPath: asset.path) else {
+        guard isMediaAuthorized(assetID: asset.id), FileManager.default.fileExists(atPath: asset.path) else {
             status = "Relink the missing source media before measuring loudness"
             return
         }
@@ -1895,7 +1985,7 @@ final class EditorStore {
             silenceDetectionStatus = "Select an audio clip or linked video clip with source audio."
             return
         }
-        guard FileManager.default.fileExists(atPath: asset.path) else {
+        guard isMediaAuthorized(assetID: asset.id), FileManager.default.fileExists(atPath: asset.path) else {
             silenceDetectionStatus = "Relink the missing source media before finding quiet pauses."
             return
         }
@@ -2387,7 +2477,7 @@ final class EditorStore {
             speechStatus = "Select a video or audio clip on the timeline first."
             return
         }
-        guard FileManager.default.fileExists(atPath: asset.path) else {
+        guard isMediaAuthorized(assetID: asset.id), FileManager.default.fileExists(atPath: asset.path) else {
             speechStatus = "Relink the selected source media before transcribing."
             return
         }
@@ -2949,6 +3039,14 @@ final class EditorStore {
         sourceItemToken = nil
         sourcePreviewStatus = "No media selected"
         project = recovered
+        let access = mediaAccessCoordinator.beginProject(recovered)
+        mediaAccessMissingAssetIDs = access.missingAssetIDs
+        for index in project.mediaAssets.indices {
+            let id = project.mediaAssets[index].id
+            if let authorizedURL = access.resolvedURLs[id] {
+                project.mediaAssets[index].path = authorizedURL.path
+            }
+        }
         waveformTasks.values.forEach { $0.cancel() }
         waveformTasks.removeAll()
         waveformPeaks.removeAll()
@@ -2956,7 +3054,12 @@ final class EditorStore {
         hasUnsavedChanges = true
         selectedAssetID = recovered.mediaAssets.first?.id
         sourcePlayheadSeconds = 0
-        if let firstAsset = recovered.mediaAssets.first { loadSource(firstAsset) }
+        if let firstAsset = project.mediaAssets.first, isMediaAuthorized(assetID: firstAsset.id) {
+            loadSource(firstAsset)
+        } else if !mediaAccessMissingAssetIDs.isEmpty {
+            sourcePreviewStatus = "Choose the media folder to restore access"
+            programPreviewStatus = "Media access required"
+        }
         selectedClipID = nil
         selectedTitleID = nil
         selectedCaptionID = nil
@@ -2966,7 +3069,7 @@ final class EditorStore {
         undoHistory = []
         redoHistory = []
         recoveryCandidate = nil
-        rebuildProgramPreview()
+        if mediaAccessMissingAssetIDs.isEmpty { rebuildProgramPreview() }
         status = "Recovered \(recovered.name)"
     }
 
@@ -3161,8 +3264,8 @@ final class EditorStore {
         switch action {
         case .newProject:
             beginNewProject()
-        case .openProject(let url):
-            loadProject(at: url)
+        case .openProject(let url, let bookmark):
+            loadProject(at: url, bookmark: bookmark)
         case .closeProject:
             showProjectLibrary()
         }
@@ -3175,6 +3278,8 @@ final class EditorStore {
         programPreviewRequestToken = nil
         sourcePlayer.pause()
         programPlayer.pause()
+        mediaAccessCoordinator.endProject(project.id)
+        mediaAccessMissingAssetIDs = []
         isInWorkspace = false
         status = "Project library"
     }
@@ -3183,6 +3288,14 @@ final class EditorStore {
         sourceLoadingTask?.cancel()
         sourceLoadingTask = nil
         sourcePlayheadSeconds = max(0, time.seconds)
+        guard isMediaAuthorized(assetID: media.id) else {
+            sourcePlayer.replaceCurrentItem(with: nil)
+            sourcePlayheadSeconds = 0
+            sourceItemStatusObservation = nil
+            sourceItemToken = nil
+            sourcePreviewStatus = "Choose the media folder to restore access"
+            return
+        }
         guard FileManager.default.fileExists(atPath: media.path) else {
             sourcePlayer.replaceCurrentItem(with: nil)
             sourcePlayheadSeconds = 0
@@ -3245,7 +3358,8 @@ final class EditorStore {
     }
 
     private func requestWaveform(for asset: MediaAsset) {
-        guard FileManager.default.fileExists(atPath: asset.path),
+        guard isMediaAuthorized(assetID: asset.id),
+              FileManager.default.fileExists(atPath: asset.path),
               waveformPeaks[asset.id] == nil,
               waveformTasks[asset.id] == nil,
               project.clips.contains(where: { clip in
@@ -3287,6 +3401,17 @@ final class EditorStore {
             audioTrackMeterReadings = [:]
             audioMeterReading = .silence
             prepareSourceAndWaveforms()
+            return
+        }
+        guard mediaAccessMissingAssetIDs.isEmpty else {
+            programPreviewRequestToken = nil
+            programPlayer.pause()
+            programPlayer.replaceCurrentItem(with: nil)
+            programPreviewStatus = "Media access required"
+            previewAudioMeter = nil
+            previewAudioTrackMeters = [:]
+            audioTrackMeterReadings = [:]
+            audioMeterReading = .silence
             return
         }
         programPreviewStatus = "Building preview"

@@ -360,7 +360,7 @@ struct ProjectLibraryView: View {
             Spacer()
             Button("New Project…") { showsNewProject = true }
                 .buttonStyle(.bordered)
-            Button("Open Project…", action: importProject)
+            Button("Open Project…") { importProject() }
                 .buttonStyle(.bordered)
                 .keyboardShortcut("o", modifiers: .command)
             Button("Open") {
@@ -377,7 +377,13 @@ struct ProjectLibraryView: View {
     }
 
     private func open(_ entry: RecentProjectEntry) {
-        store.openProject(at: entry.url)
+        if let bookmark = entry.projectBookmark {
+            store.openProject(at: entry.url, bookmark: bookmark)
+        } else {
+            // Old recents without a saved grant must be selected through the
+            // system panel before Framewise reads the project file.
+            importProject(startingAt: entry.url.deletingLastPathComponent())
+        }
     }
 
     private func presentRequestedNewProject() {
@@ -386,14 +392,14 @@ struct ProjectLibraryView: View {
         showsNewProject = true
     }
 
-    private func importProject() {
+    private func importProject(startingAt directory: URL? = nil) {
         let panel = NSOpenPanel()
         panel.title = "Open Framewise Project"
         panel.allowedContentTypes = [.framewiseProject]
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
-        panel.directoryURL = library.defaultProjectFolderURL
+        panel.directoryURL = directory ?? library.defaultProjectFolderURL
         panel.message = "Choose a Framewise project to open"
         panel.beginFramewiseSheet { response in
             if response == .OK, let url = panel.url { store.openProject(at: url) }

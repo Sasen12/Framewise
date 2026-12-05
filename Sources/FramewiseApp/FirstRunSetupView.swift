@@ -89,7 +89,7 @@ struct FirstRunSetupView: View {
         .frame(width: 900, height: setupHeight)
         .background(FramewiseStudioPalette.canvas)
         .task { await localAI.refresh() }
-        .onChange(of: localAI.compatibleModels.map(\.name)) { _, names in
+        .onChange(of: localAI.selectableInstalledModels.map(\.name)) { _, names in
             if !names.contains(selectedInstalledModel) { selectedInstalledModel = names.first ?? "" }
         }
         .confirmationDialog(
@@ -311,17 +311,32 @@ struct FirstRunSetupView: View {
             }
 
             setupCard("LOCAL AI EDITING", subtitle: "Describe the video you want. Framewise can shape an editable timeline with AI that runs on this Mac.", symbol: "cpu") {
-                Label(
-                    localAI.ollamaAvailable ? "Local AI service found" : "Checking local AI availability",
-                    systemImage: localAI.ollamaAvailable ? "checkmark.circle.fill" : "circle.dashed"
-                )
-                .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(localAI.ollamaAvailable ? .green : .secondary)
+                HStack(spacing: 6) {
+                    Label(
+                        localAI.runtimeAvailabilityDescription,
+                        systemImage: localAI.ollamaAvailable ? "checkmark.circle.fill" : "circle.dashed"
+                    )
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(localAI.ollamaAvailable ? .green : .secondary)
+                    Spacer(minLength: 4)
+                    Button { Task { await localAI.refresh() } } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .disabled(localAI.isRefreshing || localAI.isWorking)
+                    .help("Refresh Ollama and its installed model list")
+                    if !localAI.ollamaAvailable && localAI.hasInstalledRuntime {
+                        Button("Start Ollama") { Task { await localAI.startInstalledRuntimeAndRefresh() } }
+                            .controlSize(.small)
+                            .disabled(localAI.isRefreshing || localAI.isWorking)
+                            .help("Start the Ollama app already installed on this Mac and check its existing models")
+                    }
+                }
 
-                if !localAI.compatibleModels.isEmpty {
+                if !localAI.selectableInstalledModels.isEmpty {
                     HStack(spacing: 8) {
                         Picker("Installed model", selection: $selectedInstalledModel) {
-                            ForEach(localAI.compatibleModels) { model in
+                            ForEach(localAI.selectableInstalledModels) { model in
                                 Text(modelLabel(model)).tag(model.name)
                             }
                         }
@@ -332,6 +347,24 @@ struct FirstRunSetupView: View {
                         }
                         .disabled(selectedInstalledModel.isEmpty || localAI.isWorking)
                     }
+                    if localAI.needsMemoryCaution(for: selectedInstalledModel) {
+                        Label("This model fits this Mac's memory tier, but available memory is low right now. Close demanding apps before requesting an edit.", systemImage: "memorychip")
+                            .font(.system(size: 9))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+
+                if !localAI.installedModelsOutsideHardwareTier.isEmpty {
+                    DisclosureGroup("Other installed models · outside this Mac's recommended memory tier") {
+                        ForEach(localAI.installedModelsOutsideHardwareTier) { model in
+                            Text("\(model.name) · not offered for \(localAI.hardware.physicalMemoryLabel) memory")
+                                .font(.system(size: 9, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    .font(.system(size: 9, weight: .medium))
                 }
 
                 if let recommendation = localAI.selectedRecommendation {
@@ -340,7 +373,7 @@ struct FirstRunSetupView: View {
                             .font(.system(size: 14))
                             .foregroundStyle(Color.accentColor)
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(localAI.models.isEmpty ? "Recommended for this Mac" : "Smaller model recommendation")
+                            Text(localAI.selectableInstalledModels.isEmpty ? "Recommended for this Mac" : "Optional download")
                                 .font(.system(size: 10, weight: .medium))
                                 .foregroundStyle(.secondary)
                             Text(recommendation.displayName)
@@ -371,7 +404,7 @@ struct FirstRunSetupView: View {
                         .font(.system(size: 10, weight: .medium))
                     }
 
-                    if !localAI.compatibleModels.isEmpty {
+                    if !localAI.selectableInstalledModels.isEmpty {
                         Text("Framewise can reuse an installed model. No download is required.")
                             .font(.system(size: 10))
                             .foregroundStyle(.secondary)
@@ -398,9 +431,9 @@ struct FirstRunSetupView: View {
                             ProgressView().controlSize(.small)
                         } else {
                             Label(
-                                localAI.compatibleModels.isEmpty
-                                    ? "Set Up Local AI · \(recommendation.downloadSizeLabel)"
-                                    : "Set Up Another Model",
+                                localAI.selectableInstalledModels.isEmpty
+                                    ? (localAI.ollamaAvailable ? "Download \(recommendation.displayName) · \(recommendation.downloadSizeLabel)" : "Set Up Local AI · \(recommendation.downloadSizeLabel)")
+                                    : "Download Another Model…",
                                 systemImage: "arrow.down.circle"
                             )
                         }
@@ -535,7 +568,7 @@ struct FirstRunSetupView: View {
                 savedModel = ""
             } else if !localAI.configuredModelName.isEmpty {
                 savedModel = localAI.configuredModelName
-            } else if localAI.compatibleModels.contains(where: { $0.name == selectedInstalledModel }) {
+            } else if localAI.selectableInstalledModels.contains(where: { $0.name == selectedInstalledModel }) {
                 savedModel = selectedInstalledModel
             } else {
                 savedModel = ""
@@ -548,7 +581,7 @@ struct FirstRunSetupView: View {
 
     private var hasUsableModelChoice: Bool {
         !localAI.configuredModelName.isEmpty
-            || localAI.compatibleModels.contains(where: { $0.name == selectedInstalledModel })
+            || localAI.selectableInstalledModels.contains(where: { $0.name == selectedInstalledModel })
     }
 
     private var setupHeight: CGFloat {

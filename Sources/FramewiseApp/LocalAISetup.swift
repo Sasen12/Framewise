@@ -24,10 +24,30 @@ final class LocalAISetupController {
 
     var hardware: LocalAIHardwareProfile { .current }
     var recommendations: [LocalAIModelRecommendation] { LocalAIModelMemoryPolicy.recommendations(for: hardware) }
-    var compatibleModels: [LocalAIModel] {
-        models.filter {
-            LocalAIModelMemoryPolicy.canLoadModel($0, on: hardware, contextTokens: 16_384)
+    var selectableInstalledModels: [LocalAIModel] {
+        LocalAIModelMemoryPolicy.installedModelsForSetup(from: models, hardware: hardware)
+    }
+    var installedModelsOutsideHardwareTier: [LocalAIModel] {
+        let selectable = Set(selectableInstalledModels.map(\.name))
+        return models.filter { !selectable.contains($0.name) }
+    }
+    func needsMemoryCaution(for modelName: String) -> Bool {
+        guard let selected = selectableInstalledModels.first(where: { $0.name == modelName }) else { return false }
+        return !LocalAIModelMemoryPolicy.canLoadModel(selected, on: hardware, contextTokens: 16_384)
+    }
+    var hasInstalledRuntime: Bool {
+        installer.hasInstalledRuntime
+    }
+    var runtimeAvailabilityDescription: String {
+        if !hasCheckedRuntime { return "Checking Ollama and installed models…" }
+        if ollamaAvailable {
+            return models.isEmpty
+                ? "Ollama is running, but no models are installed yet."
+                : "Ollama is connected · \(models.count) installed model\(models.count == 1 ? "" : "s")."
         }
+        return hasInstalledRuntime
+            ? "Ollama is installed but not running."
+            : "No Ollama runtime was found on this Mac."
     }
     var selectedRecommendation: LocalAIModelRecommendation? {
         recommendations.first(where: { $0.id == selectedRecommendationID }) ?? recommendations.first
@@ -58,13 +78,32 @@ final class LocalAISetupController {
             ollamaAvailable = true
             if !hasCheckedRuntime { runtimeWasRespondingAtInitialCheck = true }
             status = models.isEmpty
-                ? "Local AI is ready. Choose a recommended download or continue without it."
-                : "Found \(models.count) local AI option\(models.count == 1 ? "" : "s"); \(compatibleModels.count) fit this Mac's memory."
+                ? "Ollama is running, but it has no installed models. Refresh after adding one, or choose a download."
+                : "Found \(models.count) installed model\(models.count == 1 ? "" : "s"). Choose a model that fits this Mac's memory tier."
         } catch {
             ollamaAvailable = false
-            status = "Local AI is not running yet. You can set it up now or keep editing without it."
+            models = []
+            status = hasInstalledRuntime
+                ? "Ollama is installed but not responding. Start it and refresh, or keep editing without AI."
+                : "Ollama is not installed. You can set it up with permission or keep editing without AI."
         }
         hasCheckedRuntime = true
+    }
+
+    func startInstalledRuntimeAndRefresh() async {
+        guard !isWorking, !isRefreshing else { return }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            status = "Starting the installed Ollama runtime…"
+            try await installer.startInstalledRuntime()
+            await refresh()
+        } catch {
+            errorMessage = error.localizedDescription
+            status = "Ollama could not be started. You can retry or continue without AI."
+            hasCheckedRuntime = true
+        }
     }
 
     func setUp(_ recommendation: LocalAIModelRecommendation) async {
@@ -134,6 +173,10 @@ final class LocalAISetupController {
     }
 
     func reuseInstalledModel(_ name: String) {
+        guard selectableInstalledModels.contains(where: { $0.name == name }) else {
+            errorMessage = "That model is outside the recommended memory range for this Mac. Choose a smaller installed model or continue without AI."
+            return
+        }
         configuredModelName = name
         status = name.isEmpty ? "Local AI remains optional." : "\(name) is ready to use locally."
     }
@@ -159,6 +202,26 @@ private struct OllamaRuntimeInstaller {
     private let expectedTeamIdentifier = "3MU9H2V9Y9"
     private let downloadURL = URL(string: "https://ollama.com/download/Ollama.dmg")!
     private let tagsURL = URL(string: "http://127.0.0.1:11434/api/tags")!
+
+    var hasInstalledRuntime: Bool {
+        NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) != nil
+            || findOllamaExecutable() != nil
+    }
+
+    func startInstalledRuntime() async throws {
+        if await serviceResponds() { return }
+        if let application = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
+            try await open(application)
+            try await waitForService()
+            return
+        }
+        if let executable = findOllamaExecutable() {
+            try launchServer(executable)
+            try await waitForService()
+            return
+        }
+        throw LocalAISetupError.runtimeNotInstalled
+    }
 
     func ensureRunning(progress: @escaping @MainActor (String) -> Void) async throws {
         if await serviceResponds() { return }
@@ -302,6 +365,7 @@ private enum LocalAISetupError: Error, LocalizedError {
     case untrustedSignature
     case installCommandFailed(String)
     case runtimeDidNotStart
+    case runtimeNotInstalled
     case insufficientDiskSpace(String)
     case modelNotAvailableAfterDownload
 
@@ -314,6 +378,7 @@ private enum LocalAISetupError: Error, LocalizedError {
         case .untrustedSignature: "macOS could not verify the local AI app's publisher signature. The app was not opened."
         case .installCommandFailed(let command): "macOS could not complete setup: \(URL(fileURLWithPath: command).lastPathComponent)."
         case .runtimeDidNotStart: "The local AI app did not finish starting. You can retry setup or continue with manual editing."
+        case .runtimeNotInstalled: "Ollama is not installed. Setup can install it after you choose to continue."
         case .insufficientDiskSpace(let explanation): explanation
         case .modelNotAvailableAfterDownload: "The download finished, but the local AI model is not ready yet. Refresh available models or try setup again."
         }

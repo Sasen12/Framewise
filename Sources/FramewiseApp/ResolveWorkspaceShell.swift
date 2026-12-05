@@ -32,7 +32,7 @@ struct FramewiseStudioShell: View {
     private var missingMediaCount: Int {
         let referenced = Set(store.project.clips.map(\.assetID))
         return store.project.mediaAssets.filter {
-            referenced.contains($0.id) && !FileManager.default.fileExists(atPath: $0.path)
+            referenced.contains($0.id) && !store.mediaIsAvailable($0)
         }.count
     }
 
@@ -672,9 +672,9 @@ private struct ResolveMediaStoragePanel: View {
     @Bindable var store: EditorStore
     let onImport: () -> Void
 
-    private var folders: [(url: URL, count: Int)] {
+    private var folders: [(url: URL, count: Int, hasAuthorizedMedia: Bool)] {
         let grouped = Dictionary(grouping: store.project.mediaAssets, by: { URL(fileURLWithPath: $0.path).deletingLastPathComponent() })
-        return grouped.map { (url: $0.key, count: $0.value.count) }
+        return grouped.map { (url: $0.key, count: $0.value.count, hasAuthorizedMedia: $0.value.contains(where: store.mediaIsAvailable)) }
             .sorted { $0.url.lastPathComponent.localizedStandardCompare($1.url.lastPathComponent) == .orderedAscending }
     }
 
@@ -717,11 +717,11 @@ private struct ResolveMediaStoragePanel: View {
 
                         ForEach(folders, id: \.url.path) { folder in
                             Button {
-                                guard FileManager.default.fileExists(atPath: folder.url.path) else { return }
+                                guard folder.hasAuthorizedMedia else { return }
                                 NSWorkspace.shared.open(folder.url)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: FileManager.default.fileExists(atPath: folder.url.path) ? "folder" : "folder.badge.questionmark")
+                                    Image(systemName: folder.hasAuthorizedMedia ? "folder" : "folder.badge.questionmark")
                                         .foregroundStyle(.secondary)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text(folder.url.lastPathComponent)
@@ -743,7 +743,7 @@ private struct ResolveMediaStoragePanel: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .disabled(!FileManager.default.fileExists(atPath: folder.url.path))
+                            .disabled(!folder.hasAuthorizedMedia)
                             .help("Reveal this source folder in Finder")
                         }
                     }
@@ -825,7 +825,7 @@ private struct ResolveMediaMetadataPanel: View {
                             metadata("File size", ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
                         }
                         metadata("Location", asset.path)
-                        if !FileManager.default.fileExists(atPath: asset.path) {
+                        if !store.mediaIsAvailable(asset) {
                             Label("Media unavailable", systemImage: "exclamationmark.triangle.fill")
                                 .foregroundStyle(.orange)
                                 .font(.system(size: 10, weight: .medium))
@@ -837,7 +837,7 @@ private struct ResolveMediaMetadataPanel: View {
                                 .frame(maxWidth: .infinity)
                         }
                         .buttonStyle(.borderless)
-                        .disabled(!FileManager.default.fileExists(atPath: asset.path))
+                        .disabled(!store.mediaIsAvailable(asset))
                     }
                     .padding(11)
                 }
@@ -952,7 +952,8 @@ private struct ResolveColorFilmstrip: View {
                                         asset: item.1,
                                         sourceIn: item.0.sourceIn.seconds,
                                         duration: Double(item.0.durationFrames) / store.project.frameRate.framesPerSecond,
-                                        width: 140
+                                        width: 140,
+                                        canReadMedia: store.isMediaAuthorized(assetID: item.1.id)
                                     )
                                     .frame(width: 140, height: 54)
                                     Text(String(format: "%02d  %@", index + 1, item.1.name))
