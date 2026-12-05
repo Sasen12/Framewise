@@ -245,6 +245,15 @@ public struct ProjectVisualLuminanceStatistics: Sendable, Equatable {
     public let nearBlackThreshold: Double
     public let nearWhiteThreshold: Double
 
+    /// A conservative flag for a frame with essentially no visible picture.
+    /// The p95 guard prevents a predominantly dark but still informative frame
+    /// from being treated as absent imagery.
+    public var isVisuallyBlack: Bool {
+        mean <= 1.0 / 128.0
+            && ninetyFifthPercentile <= 2.0 / 64.0
+            && nearBlackPercent >= 0.98
+    }
+
     public var mentorDescription: String {
         "mean luma \(percent(mean)); p05 luma \(percent(fifthPercentile)); p95 luma \(percent(ninetyFifthPercentile)); near-black pixel share below approximately \(percent(nearBlackThreshold)) luma \(percent(nearBlackPercent)); near-white pixel share above approximately \(percent(nearWhiteThreshold)) luma \(percent(nearWhitePercent))"
     }
@@ -270,6 +279,20 @@ public struct ProjectVisualLuminanceStatistics: Sendable, Equatable {
 /// Detects requests where seeing both the unmodified source and the finished
 /// timeline image is materially more useful than another Program-only sample.
 public enum EditingMentorVisualRequest {
+    private static func containsCue(_ cue: String, in text: String) -> Bool {
+        var start = text.startIndex
+        while start < text.endIndex,
+              let range = text.range(of: cue, options: [], range: start..<text.endIndex) {
+            let leftIsBoundary = range.lowerBound == text.startIndex
+                || !text[text.index(before: range.lowerBound)].isLetter && !text[text.index(before: range.lowerBound)].isNumber
+            let rightIsBoundary = range.upperBound == text.endIndex
+                || !text[range.upperBound].isLetter && !text[range.upperBound].isNumber
+            if leftIsBoundary && rightIsBoundary { return true }
+            start = range.upperBound
+        }
+        return false
+    }
+
     /// These questions need stills on both sides of a nearby timeline edit,
     /// rather than representative frames from the middle of one clip.
     public static func needsCutBoundaryInspection(for question: String) -> Bool {
@@ -279,8 +302,8 @@ public enum EditingMentorVisualRequest {
             "audio at this cut", "sound at this cut", "dialogue at this cut", "music at this cut",
             "does this cut sound", "does the cut sound", "audio fade at the cut", "sound fade at the cut"
         ]
-        let visualEvidenceCues = ["shot", "video", "picture", "visual", "continuity", "image", "frame", "b-roll"]
-        if audioOnlyCues.contains(where: normalized.contains), !visualEvidenceCues.contains(where: normalized.contains) {
+        let visualEvidenceCues = ["shot", "shots", "video", "picture", "visual", "continuity", "image", "frame", "b-roll"]
+        if audioOnlyCues.contains(where: { containsCue($0, in: normalized) }), !visualEvidenceCues.contains(where: { containsCue($0, in: normalized) }) {
             return false
         }
         let cues = [
@@ -289,7 +312,7 @@ public enum EditingMentorVisualRequest {
             "does this flow", "do these shots flow", "how do these shots flow", "flow between",
             "between these shots", "shot change", "edit feel", "smoothly into", "jarring cut"
         ]
-        return cues.contains(where: normalized.contains)
+        return cues.contains(where: { containsCue($0, in: normalized) })
     }
 
     /// Identifies questions where the image itself should be the primary
@@ -297,18 +320,19 @@ public enum EditingMentorVisualRequest {
     /// the selected clip's potentially long transcript to the same prompt.
     public static func needsFrameGroundedContext(for question: String) -> Bool {
         if needsCutBoundaryInspection(for: question) { return true }
+        if asksAboutTextOverlays(for: question) { return true }
         let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
         let cues = [
-            "what is happening", "what's happening", "what do you see", "describe this", "describe the shot",
+            "what is happening", "what's happening", "what do you see", "what can you see", "describe this", "describe the shot",
             "compare", "before and after", "which version looks better", "did i improve", "has this improved",
             "how does this look", "what does this look", "what do you think of this clip", "what do you think of this shot",
             "is this shot", "interview shot", "framing", "composition",
             "lighting", "too dark", "too bright", "too warm", "too cool", "too contrasty", "colour", "color",
             "grade", "contrast", "saturation", "crop", "sharp", "focus", "background", "visual", "picture",
-            "image", "frame", "on screen", "visible", "caption", "subtitle", "title overlay", "text overlay",
+            "image", "frame", "on screen", "visible", "title overlay", "text overlay",
             "lower third", "improve the image", "improve the composition", "what could improve", "what could be improved", "what would you change"
         ]
-        return cues.contains(where: normalized.contains)
+        return cues.contains(where: { containsCue($0, in: normalized) })
     }
 
     /// Overlay wording is relevant only when the user asks about on-screen
@@ -316,8 +340,12 @@ public enum EditingMentorVisualRequest {
     /// not proof that a graphic is visible in the attached pixels.
     public static func asksAboutTextOverlays(for question: String) -> Bool {
         let normalized = question.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: .current)
-        let cues = ["caption", "subtitle", "title", "lower third", "text overlay", "on-screen text", "on screen text", "words on screen"]
-        return cues.contains(where: normalized.contains)
+        let cues = [
+            "caption appear", "captions appear", "caption visible", "captions visible", "caption placement", "caption position", "caption style",
+            "subtitle appear", "subtitles appear", "subtitle visible", "subtitles visible", "subtitle placement", "subtitle position",
+            "title overlay", "lower third", "text overlay", "on-screen text", "on screen text", "words on screen"
+        ]
+        return cues.contains(where: { containsCue($0, in: normalized) })
     }
 
     public static func needsSourceProgramComparison(for question: String) -> Bool {
@@ -327,7 +355,7 @@ public enum EditingMentorVisualRequest {
             "did i improve", "has this improved", "too warm", "too cool", "too dark", "too bright",
             "too contrasty", "color", "colour", "grade", "contrast", "saturation", "crop", "natural"
         ]
-        return cues.contains(where: normalized.contains)
+        return cues.contains(where: { containsCue($0, in: normalized) })
     }
 
     /// Frame-grounded questions need a selected video clip so the Mentor can
@@ -404,6 +432,99 @@ public enum ProjectVisualFrameStatisticsAnalyzer {
             nearBlackThreshold: Double(edgeBinCount) / Double(bins.count),
             nearWhiteThreshold: 1 - Double(edgeBinCount) / Double(bins.count)
         )
+    }
+}
+
+/// Labels the exact stills attached to a Mentor request and adds a conservative
+/// image-statistics warning when a sample contains no usable picture detail.
+public enum EditingMentorVisualEvidence {
+    public static func hasMeasuredBlackSample(_ samples: [ProjectVisualFrameSample]) -> Bool {
+        samples.contains {
+            ProjectVisualFrameStatisticsAnalyzer.luminance(for: $0)?.isVisuallyBlack == true
+        }
+    }
+
+    public static func frameNote(for samples: [ProjectVisualFrameSample], question: String) -> String {
+        guard !samples.isEmpty else {
+            return "Visual evidence: no frame images are attached. Visual inspection was unavailable; do not infer what is visible."
+        }
+        let isCutInspection = EditingMentorVisualRequest.needsCutBoundaryInspection(for: question)
+            && samples.count >= 2
+            && samples.allSatisfy { $0.origin == .programOutput }
+        let labels = samples.enumerated().map { index, sample -> String in
+            let timestamp = String(format: "%.2f s", sample.timestamp.seconds)
+            let location: String
+            if isCutInspection, samples.count == 2 {
+                location = index == 0 ? "before cut" : "after cut"
+            } else if isCutInspection, index == 0 {
+                location = "earlier cut sample"
+            } else if isCutInspection, index == samples.count - 1 {
+                location = "later cut sample"
+            } else if isCutInspection {
+                location = "middle cut sample"
+            } else {
+                location = sample.origin == .source ? "original source" : "rendered Program output"
+            }
+            let timebase = sample.origin == .source ? "source" : "timeline"
+            let image = "image \(index + 1) (\(location), \(timebase) time \(timestamp))"
+            guard let stats = ProjectVisualFrameStatisticsAnalyzer.luminance(for: sample) else {
+                return image + " · image measurement unavailable"
+            }
+            if stats.isVisuallyBlack {
+                return image + " · measured near-black; no reliable subject or action detail"
+            }
+            return image
+        }
+        return "Visual evidence for this message: \(labels.joined(separator: "; ")). Each attached image is one still at its own timestamp, not continuous footage. Do not infer motion, continuity, or sound between stills. A measured near-black still provides no reliable subject or action detail."
+    }
+
+    public static func deterministicCutReview(for samples: [ProjectVisualFrameSample], question: String) -> String? {
+        guard EditingMentorVisualRequest.needsCutBoundaryInspection(for: question),
+              samples.count >= 2,
+              samples.allSatisfy({ $0.origin == .programOutput }) else { return nil }
+        let measurements = samples.map { ProjectVisualFrameStatisticsAnalyzer.luminance(for: $0) }
+        guard measurements.contains(where: { $0?.isVisuallyBlack == true }) else { return nil }
+        let blackDescriptions = samples.enumerated().compactMap { index, sample -> String? in
+            guard measurements[index]?.isVisuallyBlack == true else { return nil }
+            let timestamp = String(format: "%.2f s", sample.timestamp.seconds)
+            let location: String
+            if samples.count == 2 {
+                location = index == 0 ? "before-cut still" : "after-cut still"
+            } else if index == 0 {
+                location = "earlier cut sample"
+            } else if index == samples.count - 1 {
+                location = "later cut sample"
+            } else {
+                location = "middle cut sample"
+            }
+            return "the \(location) at \(timestamp) is measured near-black"
+        }
+        return "\(blackDescriptions.joined(separator: "; ")). A near-black still has no reliable subject or action detail. These snapshots cannot establish motion, continuity, or sound. Play the Program viewer across the edit and listen to the audio before judging whether the cut flows."
+    }
+
+    /// Prevents a visual model from inventing content when the only supplied
+    /// picture is measured as black, regardless of whether the question is a
+    /// cut review or a single-frame inspection.
+    public static func deterministicBlackFrameAnswer(
+        for samples: [ProjectVisualFrameSample],
+        question: String
+    ) -> String? {
+        guard EditingMentorVisualRequest.needsFrameGroundedContext(for: question),
+              !samples.isEmpty else { return nil }
+        if let cutReview = deterministicCutReview(for: samples, question: question) {
+            return cutReview
+        }
+        let blackSamples = samples.enumerated().compactMap { index, sample -> (Int, ProjectVisualFrameSample)? in
+            guard ProjectVisualFrameStatisticsAnalyzer.luminance(for: sample)?.isVisuallyBlack == true else { return nil }
+            return (index, sample)
+        }
+        guard !blackSamples.isEmpty else { return nil }
+        let descriptions = blackSamples.map { index, sample in
+            let timestamp = String(format: "%.2f s", sample.timestamp.seconds)
+            let origin = sample.origin == .source ? "source" : "Program"
+            return "image \(index + 1) (\(origin) still at \(timestamp))"
+        }.joined(separator: "; ")
+        return "Framewise measured \(descriptions) as near-black. Those stills provide no reliable subject or action detail, and isolated frames cannot establish motion or continuity. Scrub or play a nearby section to inspect the picture; Ask did not change the timeline."
     }
 }
 

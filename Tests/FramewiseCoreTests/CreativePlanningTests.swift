@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 @testable import FramewiseCore
 import Testing
 
@@ -23,6 +24,11 @@ struct CreativePlanningTests {
         #expect(!EditingMentorVisualRequest.asksAboutTextOverlays(for: "What is happening in this shot?"))
         #expect(!EditingMentorVisualRequest.needsFrameGroundedContext(for: "How do I fade dialogue audio?"))
         #expect(!EditingMentorVisualRequest.needsFrameGroundedContext(for: "What does he say in this clip?"))
+        #expect(!EditingMentorVisualRequest.needsFrameGroundedContext(for: "Which exact Framewise keyboard shortcut splits a clip?"))
+        #expect(!EditingMentorVisualRequest.needsFrameGroundedContext(for: "What does this caption say?"))
+        #expect(!EditingMentorVisualRequest.asksAboutTextOverlays(for: "What does this caption say?"))
+        #expect(!EditingMentorVisualRequest.needsFrameGroundedContext(for: "Does the caption transcript match what was said?"))
+        #expect(EditingMentorVisualRequest.needsFrameGroundedContext(for: "Do my captions appear on screen?"))
     }
 
     @Test
@@ -430,6 +436,201 @@ struct CreativePlanningTests {
     }
 
     @Test
+    func compilerDistinguishesAbsoluteAudioGainFromRelativeAdjustment() throws {
+        var fixture = makeFixture()
+        let audioIndex = try #require(fixture.project.clips.firstIndex(where: { $0.id == fixture.audioID }))
+        fixture.project.clips[audioIndex].audioGain = pow(10, -6.0 / 20.0)
+        let original = fixture.project
+
+        let absolute = CreativeEditPlan(
+            intent: "Set the clip gain",
+            summary: "Set the selected audio to an absolute −3 dB.",
+            operations: [CreativeEditOperation(action: "setAudioGain", clipID: fixture.audioID, gainDB: -3)]
+        )
+        let absoluteResult = try CreativeEditPlanCompiler.compile(
+            absolute,
+            in: fixture.project,
+            permittedClipIDs: [fixture.audioID]
+        )
+        let absoluteGain = try #require(absoluteResult.clips.first(where: { $0.id == fixture.audioID })?.audioGain)
+        #expect(abs(20 * log10(absoluteGain) - (-3)) < 0.000_001)
+
+        let relative = CreativeEditPlan(
+            intent: "Lower the linked clip",
+            summary: "Reduce the existing linked audio gain by 3 dB.",
+            operations: [CreativeEditOperation(action: "adjustAudioGain", clipID: fixture.videoID, gainDB: -3)]
+        )
+        let relativeResult = try CreativeEditPlanCompiler.compile(
+            relative,
+            in: fixture.project,
+            permittedClipIDs: [fixture.videoID, fixture.audioID]
+        )
+        let relativeGain = try #require(relativeResult.clips.first(where: { $0.id == fixture.audioID })?.audioGain)
+        #expect(abs(20 * log10(relativeGain) - (-9)) < 0.000_001)
+        #expect(relativeResult.clips.first(where: { $0.id == fixture.videoID }) == fixture.project.clips.first(where: { $0.id == fixture.videoID }))
+        #expect(relativeResult.durationFrames == fixture.project.durationFrames)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        #expect(try encoder.encode(fixture.project) == encoder.encode(original))
+    }
+
+    @Test
+    func compilerRejectsRelativeAudioGainForMutedClipWithoutMutation() throws {
+        let fixture = makeFixture()
+        var project = fixture.project
+        let audioIndex = try #require(project.clips.firstIndex(where: { $0.id == fixture.audioID }))
+        project.clips[audioIndex].audioGain = 0
+        let original = project
+        let plan = CreativeEditPlan(
+            intent: "Reduce gain",
+            summary: "Lower the current clip gain by 3 dB.",
+            operations: [CreativeEditOperation(action: "adjustAudioGain", clipID: fixture.audioID, gainDB: -3)]
+        )
+
+        #expect(throws: CreativePlanValidationError.self) {
+            try CreativeEditPlanCompiler.compile(plan, in: project, permittedClipIDs: [fixture.audioID])
+        }
+        #expect(try JSONEncoder().encode(project) == JSONEncoder().encode(original))
+    }
+
+    @Test
+    func compilerRejectsGainPlanWithExtraneousTextWithoutMutation() throws {
+        let fixture = makeFixture()
+        let original = fixture.project
+        let plan = CreativeEditPlan(
+            intent: "Set clip gain",
+            summary: "Set the selected clip to −3 dB.",
+            operations: [CreativeEditOperation(
+                action: "setAudioGain",
+                clipID: fixture.audioID,
+                text: "Set audio gain to -3 dB",
+                gainDB: -3
+            )]
+        )
+
+        #expect(throws: CreativePlanValidationError.self) {
+            try CreativeEditPlanCompiler.compile(plan, in: fixture.project, permittedClipIDs: [fixture.audioID])
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        #expect(try encoder.encode(fixture.project) == encoder.encode(original))
+    }
+
+    @Test
+    func mentorProvidesVerifiedShortcutAndAudioFactsWithoutModelInference() async throws {
+        let provider = OllamaCreativePlanProvider()
+        let shortcut = try await provider.answerEditingMentorQuestion(
+            "Which exact Framewise keyboard shortcut splits the selected clip, and how do I undo?",
+            projectContext: "",
+            model: ""
+        )
+        #expect(shortcut.contains("Command+B"))
+        #expect(shortcut.contains("Command+Z"))
+
+        let audio = try await provider.answerEditingMentorQuestion(
+            "Can you hear workshop noise or clipping? Is dialogue peaking around -6 dBFS, and is compression needed?",
+            projectContext: "No live meter snapshot was captured.",
+            model: ""
+        )
+        #expect(audio.contains("can't hear"))
+        #expect(audio.contains("No live playback-meter snapshot"))
+        #expect(audio.contains("12 dB above"))
+        #expect(audio.contains("1:1 compressor ratio applies no gain reduction"))
+        #expect(audio.contains("Analyze & Normalize"))
+
+        let meters = try await provider.answerEditingMentorQuestion(
+            "Where is the Meters button?",
+            projectContext: "",
+            model: ""
+        )
+        #expect(meters.contains("Audio workspace"))
+        #expect(meters.contains("does not have a separate Meters button"))
+        #expect(!meters.contains("can't hear"))
+
+        let noImage = try await provider.answerEditingMentorQuestion(
+            "What can you see at this playhead?",
+            projectContext: "",
+            model: ""
+        )
+        #expect(noImage.contains("No frame image was attached"))
+        #expect(noImage.contains("did not change the timeline"))
+    }
+
+    @Test
+    @MainActor
+    func mentorCutEvidenceLabelsBeforeAndAfterAndStopsOnMeasuredBlack() throws {
+        let before = ProjectVisualFrameSample(
+            jpegData: makeJPEG(color: .systemBlue),
+            timelineTime: RationalTime(value: 248, timescale: 25)
+        )
+        let after = ProjectVisualFrameSample(
+            jpegData: makeJPEG(color: .black),
+            timelineTime: RationalTime(value: 249, timescale: 25)
+        )
+        let question = "Inspect this cut at the playhead. What visibly changes on either side?"
+
+        let beforeStats = try #require(ProjectVisualFrameStatisticsAnalyzer.luminance(for: before))
+        let afterStats = try #require(ProjectVisualFrameStatisticsAnalyzer.luminance(for: after))
+        #expect(!beforeStats.isVisuallyBlack)
+        #expect(afterStats.isVisuallyBlack)
+
+        let note = EditingMentorVisualEvidence.frameNote(for: [before, after], question: question)
+        #expect(note.contains("image 1 (before cut, timeline time 9.92 s)"))
+        #expect(note.contains("image 2 (after cut, timeline time 9.96 s)"))
+        #expect(note.contains("measured near-black"))
+        #expect(note.contains("Do not infer motion, continuity, or sound"))
+
+        let answer = try #require(EditingMentorVisualEvidence.deterministicCutReview(for: [before, after], question: question))
+        #expect(answer.contains("after-cut still at 9.96 s is measured near-black"))
+        #expect(answer.contains("cannot establish motion, continuity, or sound"))
+        #expect(!answer.localizedCaseInsensitiveContains("blue"))
+    }
+
+    @Test
+    @MainActor
+    func mentorLabelsThreeOrderedCutSamplesAndDoesNotInferMotionFromBlackFrame() throws {
+        let samples = [
+            ProjectVisualFrameSample(jpegData: makeJPEG(color: .systemBlue), timelineTime: RationalTime(value: 248, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: makeJPEG(color: .black), timelineTime: RationalTime(value: 249, timescale: 25)),
+            ProjectVisualFrameSample(jpegData: makeJPEG(color: .systemGreen), timelineTime: RationalTime(value: 250, timescale: 25))
+        ]
+        let note = EditingMentorVisualEvidence.frameNote(
+            for: samples,
+            question: "Inspect the transition between these shots."
+        )
+        #expect(note.contains("image 1 (earlier cut sample, timeline time 9.92 s)"))
+        #expect(note.contains("image 2 (middle cut sample, timeline time 9.96 s)"))
+        #expect(note.contains("image 3 (later cut sample, timeline time 10.00 s)"))
+
+        let answer = try #require(EditingMentorVisualEvidence.deterministicBlackFrameAnswer(
+            for: samples,
+            question: "Inspect the transition between these shots."
+        ))
+        #expect(answer.contains("middle cut sample at 9.96 s is measured near-black"))
+        #expect(answer.contains("cannot establish motion, continuity, or sound"))
+        #expect(!answer.localizedCaseInsensitiveContains("phone"))
+    }
+
+    @Test
+    @MainActor
+    func mentorSingleBlackFrameGetsDeterministicUnavailableContentAnswer() async throws {
+        let black = ProjectVisualFrameSample(
+            jpegData: makeJPEG(color: .black),
+            timelineTime: RationalTime(value: 75, timescale: 25)
+        )
+        let provider = OllamaCreativePlanProvider()
+        let answer = try await provider.answerEditingMentorQuestion(
+            "What can you see in this frame?",
+            projectContext: "",
+            model: "",
+            visualFrames: [black]
+        )
+        #expect(answer.contains("Program still at 3.00 s"))
+        #expect(answer.contains("no reliable subject or action detail"))
+        #expect(answer.contains("Ask did not change the timeline"))
+    }
+
+    @Test
     func compilerRejectsExistingClipOutsideSelectedContextWithoutMutatingSource() throws {
         var fixture = makeFixture()
         let otherVideoTrack = TimelineTrack(name: "V2", kind: .video)
@@ -566,6 +767,44 @@ struct CreativePlanningTests {
     }
 
     @Test
+    func ollamaConstrainsExplicitAudioGainRequestsToOneReviewedOperation() async throws {
+        let fixture = makeFixture()
+        let base = makeRequest(fixture: fixture)
+        var relativeRequest = base
+        relativeRequest.creativeBrief = "Prepare a reviewable edit for only the selected clip: reduce its linked audio gain by 3 dB, and leave picture, duration and other clips unchanged. Do not apply it automatically."
+        let directRequest = CreativePlanRequest(
+            creativeBrief: "Set the selected audio clip gain to -3 dB. No other edits.",
+            frameRate: base.frameRate,
+            projectDurationSeconds: base.projectDurationSeconds,
+            selectedClip: try #require(base.linkedClip),
+            linkedClip: base.selectedClip,
+            captions: base.captions
+        )
+
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [MockOllamaURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        let relative = try await provider.generatePlan(for: relativeRequest, model: "mock-small")
+        let direct = try await provider.generatePlan(for: directRequest, model: "mock-small")
+        #expect(relative.operations == [CreativeEditOperation(action: "adjustAudioGain", clipID: fixture.audioID, gainDB: -3)])
+        #expect(direct.operations == [CreativeEditOperation(action: "setAudioGain", clipID: fixture.audioID, gainDB: -3)])
+
+        let relativeProject = try CreativeEditPlanCompiler.compile(relative, in: fixture.project, permittedClipIDs: relativeRequest.permittedClipIDs)
+        let directProject = try CreativeEditPlanCompiler.compile(direct, in: fixture.project, permittedClipIDs: directRequest.permittedClipIDs)
+        let relativeGain = try #require(relativeProject.clips.first(where: { $0.id == fixture.audioID })?.audioGain)
+        let directGain = try #require(directProject.clips.first(where: { $0.id == fixture.audioID })?.audioGain)
+        #expect(abs(20 * log10(relativeGain) - (-3)) < 0.000_001)
+        #expect(abs(20 * log10(directGain) - (-3)) < 0.000_001)
+        #expect(relativeProject.clips.first(where: { $0.id == fixture.videoID }) == fixture.project.clips.first(where: { $0.id == fixture.videoID }))
+        #expect(directProject.clips.first(where: { $0.id == fixture.videoID }) == fixture.project.clips.first(where: { $0.id == fixture.videoID }))
+        #expect(relativeProject.durationFrames == fixture.project.durationFrames)
+        #expect(directProject.durationFrames == fixture.project.durationFrames)
+    }
+
+    @Test
     func mentorAnswerStreamsLocalChunksAndReturnsTheCompleteResponse() async throws {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.protocolClasses = [MockOllamaURLProtocol.self]
@@ -594,6 +833,19 @@ struct CreativePlanningTests {
 
         #expect(answer == "Use Command+B at the playhead.")
         #expect(await recorder.chunks == ["Use Command+B ", "at the playhead."])
+
+        let truncatedRecorder = MentorStreamChunkRecorder()
+        let truncated = try await provider.answerEditingMentorQuestion(
+            "Give me a brief comment on framing.",
+            projectContext: "A path-free project snapshot. Selected clip duration 1.40 seconds; available source range 0.00–1.40 seconds.",
+            model: "mock-small",
+            contextTokens: 4_096,
+            responseStyle: .professional,
+            visualFrames: frames,
+            onPartialResponse: { chunk in await truncatedRecorder.append(chunk) }
+        )
+        #expect(truncated.contains("reached its response limit"))
+        #expect(await truncatedRecorder.chunks.joined() == truncated)
     }
 
     @Test
@@ -655,8 +907,8 @@ struct CreativePlanningTests {
         #expect(!splitHelp.contains("Color workspace"))
 
         let audioHelp = EditingMentorKnowledge.verifiedHelp(for: "Can I trust the master audio meter?") ?? ""
-        #expect(audioHelp.contains("not a summed master-bus or true-peak reading"))
-        #expect(EditingMentorKnowledge.verifiedHelp(for: "How do I make dialogue louder?")?.contains("raise the selected clip's gain or its track fader") == true)
+        #expect(audioHelp.contains("not a summed master-bus or true-peak measurement"))
+        #expect(EditingMentorKnowledge.verifiedHelp(for: "How do I make dialogue louder?")?.contains("raise the selected audio clip's gain or its track fader") == true)
 
         let rippleHelp = EditingMentorKnowledge.verifiedHelp(for: "What is ripple trimming?") ?? ""
         #expect(rippleHelp.contains("does not currently provide a general-purpose ripple-trim tool"))
@@ -774,6 +1026,30 @@ struct CreativePlanningTests {
         return PlanFixture(project: project, assetID: asset.id, videoID: video.id, audioID: audio.id, captionID: caption.id)
     }
 
+    @MainActor
+    private func makeJPEG(color: NSColor) -> Data {
+        let bitmap = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 32,
+            pixelsHigh: 32,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        NSGraphicsContext.saveGraphicsState()
+        let context = NSGraphicsContext(bitmapImageRep: bitmap)!
+        NSGraphicsContext.current = context
+        color.setFill()
+        NSRect(x: 0, y: 0, width: 32, height: 32).fill()
+        context.flushGraphics()
+        NSGraphicsContext.restoreGraphicsState()
+        return bitmap.representation(using: .jpeg, properties: [.compressionFactor: 1])!
+    }
+
     private func makeRequest(fixture: PlanFixture) -> CreativePlanRequest {
         CreativePlanRequest(
             creativeBrief: "Give this interview a natural finish.",
@@ -888,23 +1164,27 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
                   let systemMessage = messages[0]["content"] as? String,
                   systemMessage.contains("Use standard post-production vocabulary"),
                   systemMessage.contains("Verified Framewise help"),
+                  systemMessage.contains("keep every suggested in/out point within that range"),
                   let userMessage = messages.last?["content"] as? String,
                   userMessage.contains("A path-free project snapshot."),
                   (!userMessage.contains("User's question:\nHow do I split a clip?")
                     || systemMessage.contains("Command+B splits the selected clip at the playhead")),
-                  (userMessage.contains("image 1: original source at source time 1.20 s")
-                    && userMessage.contains("image 3: original source at source time 3.60 s")
-                    || userMessage.contains("image 1: rendered Program output at timeline time 1.20 s")
-                    && userMessage.contains("image 3: rendered Program output at timeline time 3.60 s")
-                    || userMessage.contains("image 1: original source at source time 1.20 s; image 2: rendered Program output at timeline time 2.40 s")),
+                  (userMessage.contains("image 1 (original source, source time 1.20 s)")
+                    && userMessage.contains("image 3 (original source, source time 3.60 s)")
+                    || userMessage.contains("image 1 (rendered Program output, timeline time 1.20 s)")
+                    && userMessage.contains("image 3 (rendered Program output, timeline time 3.60 s)")
+                    || userMessage.contains("image 1 (original source, source time 1.20 s)")
+                    && userMessage.contains("image 2 (rendered Program output, timeline time 2.40 s)")),
                   let images = messages.last?["images"] as? [String],
-                  images.count == (userMessage.contains("image 1: original source at source time 1.20 s; image 2: rendered Program output at timeline time 2.40 s") ? 2 : 3),
+                  images.count == (userMessage.contains("image 1 (original source, source time 1.20 s)")
+                    && userMessage.contains("image 2 (rendered Program output, timeline time 2.40 s)") ? 2 : 3),
                   images[0] == Data([1, 2]).base64EncodedString(),
                   images[1] == Data([3, 4]).base64EncodedString(),
                   images.count == 2 || images[2] == Data([5, 6]).base64EncodedString() else {
                 throw MockOllamaError.invalidRequest("malformed local mentor request")
             }
-            if userMessage.contains("image 1: original source at source time 1.20 s; image 2: rendered Program output at timeline time 2.40 s") {
+            if userMessage.contains("image 1 (original source, source time 1.20 s)")
+                && userMessage.contains("image 2 (rendered Program output, timeline time 2.40 s)") {
                 guard messages.count == 2,
                       !messages.contains(where: { ($0["content"] as? String)?.contains("What did the original source look like?") == true }),
                       !messages.contains(where: { $0["role"] as? String == "assistant" }),
@@ -921,13 +1201,20 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
                     throw MockOllamaError.invalidRequest("prior conversation leaked into a frame-specific overlay question")
                 }
             }
+            if userMessage.contains("User's question:\nGive me a brief comment on framing.") {
+                return Data([
+                    #"{"message":{"role":"assistant","content":"The frame feels "},"done":false}"#,
+                    #"{"message":{"role":"assistant","content":"balanced but I would"},"done":true,"done_reason":"length"}"#
+                ].joined(separator: "\n").utf8)
+            }
             return Data([
                 #"{"message":{"role":"assistant","content":"Use Command+B "},"done":false}"#,
                 #"{"message":{"role":"assistant","content":"at the playhead."},"done":false}"#,
-                #"{"message":{"role":"assistant","content":""},"done":true}"#
+                #"{"message":{"role":"assistant","content":""},"done":true,"done_reason":"stop"}"#
             ].joined(separator: "\n").utf8)
         }
         guard body["stream"] as? Bool == false,
+              body["think"] as? Bool == false,
               body["keep_alive"] as? String == "2m",
               body["format"] is [String: Any] else {
             throw MockOllamaError.invalidRequest("missing constrained chat options")
@@ -939,18 +1226,64 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
               let contextStart = userMessage.firstIndex(of: "\n") else {
             throw MockOllamaError.invalidRequest("malformed messages")
         }
-        guard systemMessage.contains("Set every unused optional field to null") else {
-            throw MockOllamaError.invalidRequest("missing action-specific null-field guidance")
+        guard systemMessage.contains("Use only the fields allowed for an action") else {
+            throw MockOllamaError.invalidRequest("missing action-specific field guidance")
         }
         let contextJSON = String(userMessage[userMessage.index(after: contextStart)...])
         guard !contextJSON.contains("/private/source"),
               let contextData = contextJSON.data(using: .utf8),
               let context = try JSONSerialization.jsonObject(with: contextData) as? [String: Any],
               let selectedClip = context["selectedClip"] as? [String: Any],
-              let clipIDString = selectedClip["clipID"] as? String,
-              let clipID = UUID(uuidString: clipIDString) else {
+              let selectedClipIDString = selectedClip["clipID"] as? String,
+              let selectedClipID = UUID(uuidString: selectedClipIDString) else {
             throw MockOllamaError.invalidRequest("selected clip context is missing or includes a local path")
         }
+        if let brief = context["creativeBrief"] as? String,
+           brief.localizedCaseInsensitiveContains("gain") && brief.localizedCaseInsensitiveContains("dB") {
+            guard let format = body["format"] as? [String: Any],
+                  let properties = format["properties"] as? [String: Any],
+                  let operations = properties["operations"] as? [String: Any],
+                  (operations["minItems"] as? NSNumber)?.intValue == 1,
+                  (operations["maxItems"] as? NSNumber)?.intValue == 1,
+                  let item = operations["items"] as? [String: Any],
+                  item["additionalProperties"] as? Bool == false,
+                  let itemProperties = item["properties"] as? [String: Any],
+                  Set(itemProperties.keys) == Set(["action", "clipID", "gainDB"]),
+                  let actionSchema = itemProperties["action"] as? [String: Any],
+                  let actions = actionSchema["enum"] as? [String], actions.count == 1,
+                  let clipSchema = itemProperties["clipID"] as? [String: Any],
+                  let clipIDs = clipSchema["enum"] as? [String], clipIDs.count == 1,
+                  let gainSchema = itemProperties["gainDB"] as? [String: Any],
+                  let gains = gainSchema["enum"] as? [NSNumber], gains.count == 1,
+                  gains[0].doubleValue == -3 else {
+                throw MockOllamaError.invalidRequest("explicit gain request was not narrowed to its one action, clip, and value")
+            }
+            let isRelative = brief.localizedCaseInsensitiveContains("reduce its linked audio gain")
+            let expectedAction = isRelative ? "adjustAudioGain" : "setAudioGain"
+            let expectedClip = isRelative
+                ? (context["linkedClip"] as? [String: Any]).flatMap { $0["clipID"] as? String }
+                : selectedClipIDString
+            guard actions == [expectedAction], clipIDs == [expectedClip ?? ""] else {
+                throw MockOllamaError.invalidRequest("gain schema did not bind the requested action and audio clip")
+            }
+            let plan = CreativeEditPlan(
+                intent: expectedAction,
+                summary: "Set the requested clip gain to −3 dB.",
+                operations: [CreativeEditOperation(action: expectedAction, clipID: UUID(uuidString: clipIDs[0]), gainDB: -3)]
+            )
+            let planText = String(decoding: try JSONEncoder().encode(plan), as: UTF8.self)
+            return try JSONSerialization.data(withJSONObject: ["message": ["role": "assistant", "content": planText]])
+        }
+        guard let format = body["format"] as? [String: Any],
+              let properties = format["properties"] as? [String: Any],
+              let operations = properties["operations"] as? [String: Any],
+              let items = operations["items"] as? [String: Any],
+              items["additionalProperties"] as? Bool == false,
+              let operationProperties = items["properties"] as? [String: Any],
+              Set(operationProperties.keys) == Set(["action", "clipID", "edge", "durationSeconds", "startSeconds", "text", "exposureEV", "contrast", "saturation", "gainDB"]) else {
+            throw MockOllamaError.invalidRequest("operation schema must stay closed to unrecognized fields")
+        }
+        let clipID = selectedClipID
         let plan = CreativeEditPlan(
             intent: "A mock local color pass",
             summary: "Adjust the selected image gently.",

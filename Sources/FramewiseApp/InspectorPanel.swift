@@ -2695,9 +2695,9 @@ struct CreativeAssistantPanel: View {
             } catch {
                 session.messages.append(CreativeAssistantMessage(
                     role: .assistant,
-                    text: "I couldn't prepare a usable plan: \(error.localizedDescription)"
+                    text: "I couldn't prepare a safe, reviewable edit from that model response. No changes were made. You can adjust the selected clip in the Inspector or try a more specific request."
                 ))
-                session.status = "Plan could not be used: \(error.localizedDescription)"
+                session.status = "No changes made; the edit could not be safely prepared."
             }
         }
     }
