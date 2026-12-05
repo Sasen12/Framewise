@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "cramped-padding",
+        "value": "*",
+        "files": [
+          "landing-page/index.html"
+        ],
+        "createdAt": "2026-12-05T11:15:27.567Z",
+        "reason": "Codex triage: the video is inside a 22px-inset recording card and its unsupported-browser fallback link now has 12px margin plus 8px/12px padding; the two full-bleed sections place content in width-limited .section-wrap containers with desktop/mobile gutters, confirmed in rendered screenshots and 390px computed widths. Detector reports line 0 and cannot resolve these nested wrappers."
+      }
+    ]
+  }
+}

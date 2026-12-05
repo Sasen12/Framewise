@@ -148,6 +148,7 @@ h1 span { color: #58666e; }
 .app-video { display: grid; gap: 16px; margin-inline: 0; border-style: solid; }
 .app-video h3 { font-size: clamp(16px, 2.1vw, 24px); }
 .app-video video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; color: #ffffff; background: #121b21; border-radius: 5px; }
+.app-video video > a { display: inline-block; margin: 12px; padding: 8px 12px; color: #fff; background: #1d252c; border-radius: 3px; }
 /* Keep the unsupported-browser download link legible on the dark player fallback. */
 
 /* The illustrated editor uses readable labels while retaining its compact frame. */
