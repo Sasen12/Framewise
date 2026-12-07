@@ -24,7 +24,7 @@ jobs:
       - name: Build and verify QA package
         run: |
           set -euo pipefail
-          xcodebuild build -project Framewise.xcodeproj -scheme Framewise -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/framewise-release" CODE_SIGNING_ALLOWED=NO
+          xcodebuild build -project Framewise.xcodeproj -scheme Framewise -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/framewise-release" ARCHS=arm64 ONLY_ACTIVE_ARCH=YES CODE_SIGNING_ALLOWED=NO
           app="$RUNNER_TEMP/framewise-release/Build/Products/Release/Framewise.app"
           test "$(lipo -archs "$app/Contents/MacOS/Framewise")" = arm64
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.framewise.editor
