@@ -31,10 +31,18 @@ public enum MentorRequestRouting {
         guard !text.isEmpty else { return .advice(.project) }
 
         let lower = text.lowercased()
+        // Users often state scope before the command: "In this project,
+        // create a rough cut…". Recognize the command after that short scope
+        // preamble without changing the original text used for scope checks.
+        let commandText = lower.replacingOccurrences(
+            of: #"^(?:(?:in|for|within)\s+(?:(?:this|the|current)\s+)?project[,;:]\s*)+"#,
+            with: "",
+            options: .regularExpression
+        )
         let isDirectCommand = [
             #"^(?:please\s+)?"# + editVerbs + #"\b"#,
             #"^(?:can|could|would)\s+you\s+(?:please\s+)?"# + editVerbs + #"\b"#
-        ].contains { lower.range(of: $0, options: .regularExpression) != nil }
+        ].contains { commandText.range(of: $0, options: .regularExpression) != nil }
         let isQuestion = lower.hasSuffix("?") || lower.hasPrefix("what ") || lower.hasPrefix("why ")
             || lower.hasPrefix("how ") || lower.hasPrefix("should ") || lower.hasPrefix("does ")
             || lower.hasPrefix("is ") || lower.hasPrefix("can i ") || lower.hasPrefix("could i ")
@@ -63,4 +71,5 @@ public enum MentorRequestRouting {
         if hasSelectedClip { return .advice(.selectedClip) }
         return .advice(.project)
     }
+
 }

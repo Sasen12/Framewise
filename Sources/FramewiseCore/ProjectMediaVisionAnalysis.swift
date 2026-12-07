@@ -10,8 +10,9 @@ public enum ProjectVisualFrameOrigin: String, Hashable, Sendable {
     case programOutput
 }
 
-/// A transient local frame sample. JPEG bytes are passed only to the selected
-/// on-device vision provider and are never written to the visual-suggestion cache.
+/// A transient local frame sample. JPEG bytes stay on-device for Apple Vision
+/// classification and deterministic image measurements; they are never sent to
+/// an inference provider or written to an analysis cache.
 public struct ProjectVisualFrameSample: Hashable, Sendable {
     public var jpegData: Data
     public var timestamp: RationalTime
@@ -306,13 +307,17 @@ public enum EditingMentorVisualRequest {
         if audioOnlyCues.contains(where: { containsCue($0, in: normalized) }), !visualEvidenceCues.contains(where: { containsCue($0, in: normalized) }) {
             return false
         }
-        let cues = [
-            "transition", "continuity", "jump cut", "edit point", "this cut", "the cut", "at the cut",
-            "cut between", "cut from", "cut to", "these cuts", "jump cuts", "does this cut", "is this cut",
-            "does this flow", "do these shots flow", "how do these shots flow", "flow between",
-            "between these shots", "shot change", "edit feel", "smoothly into", "jarring cut"
+        // A bare mention of a cut or transition can be a metadata question
+        // (for example, asking for its time). Require an evaluation of visual
+        // continuity before asking for selected frames and a nearby playhead.
+        let boundaryCues = ["cut", "transition", "edit point", "shot change", "these shots"]
+        let evaluationCues = [
+            "continuity", "jump cut", "jarring", "abrupt", "smooth", "flow", "look", "feel",
+            "good", "bad", "works", "work", "visibly changes", "visible change", "changes on either side",
+            "match cut", "eyeline match", "match on action"
         ]
-        return cues.contains(where: { containsCue($0, in: normalized) })
+        return boundaryCues.contains(where: { containsCue($0, in: normalized) })
+            && evaluationCues.contains(where: { containsCue($0, in: normalized) })
     }
 
     /// Identifies questions where the image itself should be the primary
@@ -329,7 +334,8 @@ public enum EditingMentorVisualRequest {
             "is this shot", "interview shot", "framing", "composition",
             "lighting", "too dark", "too bright", "too warm", "too cool", "too contrasty", "colour", "color",
             "grade", "contrast", "saturation", "crop", "sharp", "focus", "background", "visual", "picture",
-            "image", "frame", "on screen", "visible", "title overlay", "text overlay",
+            "image", "on screen", "visible", "title overlay", "text overlay",
+            "what is in this frame", "what's in this frame", "describe this frame", "how does this frame look",
             "lower third", "improve the image", "improve the composition", "what could improve", "what could be improved", "what would you change"
         ]
         return cues.contains(where: { containsCue($0, in: normalized) })
@@ -435,8 +441,8 @@ public enum ProjectVisualFrameStatisticsAnalyzer {
     }
 }
 
-/// Labels the exact stills attached to a Mentor request and adds a conservative
-/// image-statistics warning when a sample contains no usable picture detail.
+/// Labels the local still samples used to prepare a Mentor request and reports
+/// when a sample contains no usable picture detail.
 public enum EditingMentorVisualEvidence {
     public static func hasMeasuredBlackSample(_ samples: [ProjectVisualFrameSample]) -> Bool {
         samples.contains {
@@ -444,9 +450,9 @@ public enum EditingMentorVisualEvidence {
         }
     }
 
-    public static func frameNote(for samples: [ProjectVisualFrameSample], question: String) -> String {
+    public static func frameNote(for samples: [ProjectVisualFrameSample], question: String) async -> String {
         guard !samples.isEmpty else {
-            return "Visual evidence: no frame images are attached. Visual inspection was unavailable; do not infer what is visible."
+            return "Visual evidence: Framewise did not obtain any sample frames. Visual inspection was unavailable; do not infer what is visible."
         }
         let isCutInspection = EditingMentorVisualRequest.needsCutBoundaryInspection(for: question)
             && samples.count >= 2
@@ -466,16 +472,17 @@ public enum EditingMentorVisualEvidence {
                 location = sample.origin == .source ? "original source" : "rendered Program output"
             }
             let timebase = sample.origin == .source ? "source" : "timeline"
-            let image = "image \(index + 1) (\(location), \(timebase) time \(timestamp))"
+            let image = "sample \(index + 1) (\(location), \(timebase) time \(timestamp))"
             guard let stats = ProjectVisualFrameStatisticsAnalyzer.luminance(for: sample) else {
-                return image + " · image measurement unavailable"
+                return image + " · local image measurement unavailable"
             }
             if stats.isVisuallyBlack {
                 return image + " · measured near-black; no reliable subject or action detail"
             }
             return image
         }
-        return "Visual evidence for this message: \(labels.joined(separator: "; ")). Each attached image is one still at its own timestamp, not continuous footage. Do not infer motion, continuity, or sound between stills. A measured near-black still provides no reliable subject or action detail."
+        let localClassifications = await ProjectMediaVisionAnalyzer.classifySampledFramesLocally(samples)
+        return "Visual evidence was analyzed on this Mac from isolated still samples: \(labels.joined(separator: "; ")). Apple Vision labels: \(localClassifications). The still pixels were not included in the local model request. Labels are coarse, unverified classifications of each sampled moment, not descriptions of every action in a clip. Do not infer motion, continuity, or sound between stills. A measured near-black still provides no reliable subject or action detail."
     }
 
     public static func deterministicCutReview(for samples: [ProjectVisualFrameSample], question: String) -> String? {
@@ -532,6 +539,42 @@ public enum EditingMentorVisualEvidence {
 /// Apple's on-device Vision model. It never uploads frames or reads source audio.
 public enum ProjectMediaVisionAnalyzer {
     private static let observationCache = ProjectMediaVisionObservationCache()
+
+    /// Converts transient sampled frames to small, timestamp-scoped Apple Vision
+    /// labels on-device. The returned text is suitable as bounded model context;
+    /// the image bytes themselves never leave this process.
+    public static func classifySampledFramesLocally(
+        _ samples: [ProjectVisualFrameSample],
+        maximumLabelsPerFrame: Int = 5
+    ) async -> String {
+        let boundedSamples = Array(samples.prefix(3))
+        guard !boundedSamples.isEmpty else { return "no frame samples" }
+        return await Task.detached(priority: .utility) {
+            boundedSamples.enumerated().map { index, sample in
+                let label = "sample \(index + 1) at \(String(format: "%.2f", sample.timestamp.seconds)) s"
+                if ProjectVisualFrameStatisticsAnalyzer.luminance(for: sample)?.isVisuallyBlack == true {
+                    return "\(label): measured near-black; no subject labels"
+                }
+                guard let source = CGImageSourceCreateWithData(sample.jpegData as CFData, nil),
+                      let image = CGImageSourceCreateImageAtIndex(source, 0, nil) else {
+                    return "\(label): local classification unavailable"
+                }
+                let request = VNClassifyImageRequest()
+                do {
+                    try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+                    let names = (request.results ?? [])
+                        .prefix(max(1, min(8, maximumLabelsPerFrame)))
+                        .filter { $0.confidence >= 0.10 }
+                        .map { "\($0.identifier) (\(Int(($0.confidence * 100).rounded()))%)" }
+                    return names.isEmpty
+                        ? "\(label): no confident Apple Vision labels"
+                        : "\(label): \(names.joined(separator: ", "))"
+                } catch {
+                    return "\(label): local classification unavailable"
+                }
+            }.joined(separator: "; ")
+        }.value
+    }
 
     /// Samples at most three small frames from the selected clip's original
     /// source range. The current playhead is included when it falls inside the
@@ -847,9 +890,8 @@ public enum ProjectMediaVisionAnalyzer {
     }
 
     /// Returns three bounded JPEG samples in source order for each shot, paired
-    /// with the actual decoded source timestamp. This gives a local model enough
-    /// temporal context for cautious motion and action suggestions without
-    /// sending whole clips or source audio.
+    /// with the decoded source timestamp. These stay in-process for Apple Vision
+    /// classification; only their short labels become model context.
     public static func keyframeSequencesJPEGs(
         for segments: [ProjectEditorialFootageSegment],
         assets: [UUID: MediaAsset],
@@ -900,47 +942,6 @@ public enum ProjectMediaVisionAnalyzer {
                     ))
                 }
                 if !frames.isEmpty { result[segment.id] = frames }
-            }
-            return result
-        }.value
-    }
-
-    /// Extracts bounded JPEG midpoint frames for optional local multimodal review.
-    /// The returned map is transient and keyed by request-scoped segment IDs.
-    public static func keyframeJPEGs(
-        for segments: [ProjectEditorialFootageSegment],
-        assets: [UUID: MediaAsset],
-        projectFrameRate: FrameRate,
-        maximumImages: Int = 10
-    ) async throws -> [String: Data] {
-        let bounded = Array(segments.prefix(max(0, min(12, maximumImages))))
-        let rate = projectFrameRate.framesPerSecond
-        guard rate > 0, !bounded.isEmpty else { return [:] }
-        return try await Task.detached(priority: .utility) {
-            var result: [String: Data] = [:]
-            for segment in bounded {
-                try Task.checkCancellation()
-                guard let asset = assets[segment.context.assetID],
-                      FileManager.default.isReadableFile(atPath: asset.path) else { continue }
-                let seconds = Double(segment.sourceStartFrame + segment.durationFrames / 2) / rate
-                let generator = AVAssetImageGenerator(asset: AVURLAsset(url: asset.url))
-                generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: 512, height: 512)
-                let safeSeconds = min(max(0, asset.duration.seconds - 0.04), max(0, seconds))
-                guard let frame = try? generator.copyCGImage(
-                    at: CMTime(seconds: safeSeconds, preferredTimescale: 600), actualTime: nil
-                ) else { continue }
-                let mutable = NSMutableData()
-                guard let destination = CGImageDestinationCreateWithData(
-                    mutable, UTType.jpeg.identifier as CFString, 1, nil
-                ) else { continue }
-                CGImageDestinationAddImage(
-                    destination,
-                    frame,
-                    [kCGImageDestinationLossyCompressionQuality: 0.58] as CFDictionary
-                )
-                guard CGImageDestinationFinalize(destination) else { continue }
-                result[segment.id] = mutable as Data
             }
             return result
         }.value

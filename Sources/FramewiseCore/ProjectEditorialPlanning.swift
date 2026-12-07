@@ -129,17 +129,6 @@ public struct ProjectVisualSuggestion: Codable, Hashable, Sendable {
     }
 }
 
-public protocol ProjectVisualAnalysisProvider: Sendable {
-    /// Analyses a short, chronological frame sequence from one already-bounded
-    /// segment. Implementations must not return or infer source timestamps.
-    func describeVisualSegment(
-        segmentID: String,
-        chronologicalFrames: [Data],
-        model: String,
-        unloadAfterRequest: Bool
-    ) async throws -> ProjectVisualSuggestion
-}
-
 public struct ProjectEditorialDurationTarget: Codable, Hashable, Sendable {
     public var minimumSeconds: Double
     public var maximumSeconds: Double
@@ -669,6 +658,114 @@ public enum ProjectEditorialRuntimeOptimizer {
         return result
     }
 
+    /// Only offer whole, non-overlapping passages whose exact frame count
+    /// already meets the target. The editor (not this search) chooses whether
+    /// a same-topic replacement is a good narrative fit.
+    static func repairOptions(orderedBeatIDs: [UUID], request: ProjectEditorialRequest) -> [[UUID]] {
+        guard let target = request.requestedDuration,
+              !orderedBeatIDs.isEmpty, orderedBeatIDs.count <= 48,
+              Set(orderedBeatIDs).count == orderedBeatIDs.count,
+              (try? ProjectEditorialPlanCompiler.validateRequestedDuration(beatIDs: orderedBeatIDs, request: request)) == nil
+        else { return [] }
+        let byID = Dictionary(uniqueKeysWithValues: request.beats.map { ($0.id, $0) })
+        let selected = orderedBeatIDs.compactMap { byID[$0] }
+        guard selected.count == orderedBeatIDs.count else { return [] }
+        let rate = request.frameRate.framesPerSecond
+        guard rate.isFinite, rate > 0, target.minimumSeconds.isFinite, target.maximumSeconds.isFinite,
+              target.minimumSeconds >= 0, target.maximumSeconds >= target.minimumSeconds,
+              target.maximumSeconds * rate < Double(Int32.max),
+              selected.allSatisfy({ $0.availableDurationSeconds.isFinite &&
+                  $0.availableDurationSeconds >= 0 && $0.availableDurationSeconds * rate < Double(Int32.max) })
+        else { return [] }
+        let lo = Int64(ceil(target.minimumSeconds * rate - 1e-9))
+        let hi = Int64(floor(target.maximumSeconds * rate + 1e-9))
+        guard lo <= hi else { return [] }
+        let durations = selected.map { frameDuration(for: $0, framesPerSecond: rate) }
+        let original = durations.reduce(0, +)
+        let available = request.beats.filter {
+            !orderedBeatIDs.contains($0.id) && !$0.isRepeatedStatement &&
+            !$0.mayBeIncompleteOpening && !$0.mayEndMidThought &&
+            $0.availableDurationSeconds.isFinite && $0.availableDurationSeconds > 0 &&
+            $0.availableDurationSeconds * rate < Double(Int32.max)
+        }
+        let ignored: Set<String> = ["about", "after", "also", "because", "been", "before", "could", "from", "have",
+            "just", "like", "more", "only", "really", "said", "some", "that", "their", "them", "then", "there",
+            "these", "they", "this", "those", "very", "want", "what", "when", "where", "which", "will", "with", "would", "your"]
+        func words(_ text: String) -> Set<String> {
+            Set(text.lowercased().split(whereSeparator: { !$0.isLetter }).filter { $0.count >= 4 }.map(String.init)).subtracting(ignored)
+        }
+        let selectedTerms = selected.map { words($0.transcript) }
+        let storyTerms = selectedTerms.reduce(words(request.creativeBrief)) { $0.union($1) }
+        let candidateTerms = Dictionary(uniqueKeysWithValues: available.map { ($0.id, words($0.transcript)) })
+        let positionOrder = selected.indices.sorted { a, b in
+            let aAnchor = a == 0 || a == selected.count - 1
+            let bAnchor = b == 0 || b == selected.count - 1
+            return aAnchor != bAnchor ? !aAnchor : a < b
+        }
+        var options: [[[UUID]]] = []
+        func overlap(_ a: ProjectEditorialBeatContext, _ b: ProjectEditorialBeatContext) -> Bool {
+            max(a.startSeconds, b.startSeconds) < min(a.endSeconds, b.endSeconds) - 0.05
+        }
+        for position in positionOrder {
+            let viable = available.compactMap { candidate -> (ProjectEditorialBeatContext, Double)? in
+                let frames = original - durations[position] + frameDuration(for: candidate, framesPerSecond: rate)
+                guard (lo...hi).contains(frames),
+                      !selected.enumerated().contains(where: { $0.offset != position && overlap($0.element, candidate) })
+                else { return nil }
+                let terms = candidateTerms[candidate.id] ?? []
+                let nearby = max(0, 1 - abs(candidate.startSeconds - selected[position].startSeconds) / 90)
+                let score = Double(terms.intersection(selectedTerms[position]).count) * 4
+                    + Double(terms.intersection(storyTerms).count) + nearby
+                return (candidate, score)
+            }.sorted { a, b in
+                if a.1 != b.1 { return a.1 > b.1 }
+                if a.0.startSeconds != b.0.startSeconds { return a.0.startSeconds < b.0.startSeconds }
+                return a.0.id.uuidString < b.0.id.uuidString
+            }
+            options.append(viable.prefix(2).map { candidate, _ in
+                var revised = orderedBeatIDs; revised[position] = candidate.id; return revised
+            })
+        }
+        if original < lo, orderedBeatIDs.count < 48 {
+            let insertions = available.filter { candidate in
+                let frames = original + frameDuration(for: candidate, framesPerSecond: rate)
+                return (lo...hi).contains(frames) && !selected.contains { overlap($0, candidate) }
+            }.sorted { a, b in
+                let aScore = (candidateTerms[a.id] ?? []).intersection(storyTerms).count
+                let bScore = (candidateTerms[b.id] ?? []).intersection(storyTerms).count
+                if aScore != bScore { return aScore > bScore }
+                if a.startSeconds != b.startSeconds { return a.startSeconds < b.startSeconds }
+                return a.id.uuidString < b.id.uuidString
+            }
+            options.insert(insertions.prefix(2).map { candidate in
+                var revised = orderedBeatIDs
+                revised.insert(candidate.id, at: max(1, revised.count - 1))
+                return revised
+            }, at: 0)
+        }
+        // Give different roles one option each before a second choice per role.
+        var suggestions: [[UUID]] = []
+        let anchors = Set([orderedBeatIDs.first, orderedBeatIDs.last].compactMap { $0 })
+        if let subset = try? select(orderedBeatIDs: orderedBeatIDs, requiredBeatIDs: anchors, request: request),
+           subset != orderedBeatIDs {
+            suggestions.append(subset)
+        }
+        for rank in 0..<2 {
+            for slot in options where slot.indices.contains(rank) {
+                if suggestions.count == 6 { return suggestions }
+                let option = slot[rank]
+                guard let first = option.first.flatMap({ byID[$0] }),
+                      ProjectEditorialReviewEvidence.requiresOpeningContext(selected[0])
+                        || !ProjectEditorialReviewEvidence.requiresOpeningContext(first)
+                else { continue }
+                if (try? ProjectEditorialPlanCompiler.validateRequestedDuration(beatIDs: option, request: request)) != nil {
+                    suggestions.append(option)
+                }
+            }
+        }
+        return suggestions
+    }
+
     private static func frameDuration(for beat: ProjectEditorialBeatContext, framesPerSecond: Double) -> Int64 {
         Int64((max(0, beat.availableDurationSeconds) * framesPerSecond).rounded(.toNearestOrAwayFromZero))
     }
@@ -787,6 +884,120 @@ public struct ProjectEditorialPlan: Codable, Hashable, Sendable {
             dialogueGainDB: finishing.dialogueGainDB, editorialReview: editorialReview,
             planningWarnings: planningWarnings
         )
+    }
+}
+
+/// Unverified cutaways are optional. Preview and Apply must use this same
+/// selection, and Apply cannot include a changed selection without approval.
+public struct ProjectEditorialCutawayReview: Equatable, Sendable {
+    public private(set) var selected: Set<String> = []
+    private var approved: Set<String> = []
+
+    public init() {}
+
+    public var canApply: Bool { selected.isEmpty || selected == approved }
+
+    public mutating func setIncluded(_ id: String, _ included: Bool, in plan: ProjectEditorialPlan) {
+        guard plan.brollPlacements.contains(where: { $0.id == id }),
+              selected.contains(id) != included else { return }
+        if included { selected.insert(id) } else { selected.remove(id) }
+        approved = []
+    }
+
+    @discardableResult
+    public mutating func approvePreview(selection: Set<String>) -> Bool {
+        guard !selection.isEmpty, selected == selection else { return false }
+        approved = selection
+        return true
+    }
+
+    public func previewPlan(from original: ProjectEditorialPlan) -> ProjectEditorialPlan {
+        var plan = original
+        plan.brollPlacements.removeAll { !selected.contains($0.id) }
+        if plan.brollPlacements != original.brollPlacements {
+            // Those advisory notes referred to a different cutaway set.
+            plan.editorialReview = nil
+        }
+        return plan
+    }
+
+    public func applyPlan(from original: ProjectEditorialPlan) -> ProjectEditorialPlan? {
+        canApply ? previewPlan(from: original) : nil
+    }
+}
+
+/// A review display sourced from selected transcript IDs, never the model's
+/// narrative summary. Flags distinguish source evidence from verified facts.
+public struct ProjectEditorialReviewEvidence: Sendable {
+    public struct Passage: Identifiable, Sendable {
+        public let id: UUID
+        public let transcript: String
+        public let seconds: Double
+        public let mayContainQuantities: Bool
+        public let hasUncertainSpeech: Bool
+        public let mayContainQualification: Bool
+        public let nearbyUnselectedQualification: String?
+    }
+
+    public let passages: [Passage]
+    public let needsOpeningContextCheck: Bool
+    public var needsQuantityCheck: Bool { passages.contains(where: \.mayContainQuantities) }
+    public var needsSpeechCheck: Bool { passages.contains(where: \.hasUncertainSpeech) }
+    public var needsQualificationCheck: Bool {
+        passages.contains { $0.mayContainQualification || $0.nearbyUnselectedQualification != nil }
+    }
+
+    public init(plan: ProjectEditorialPlan, request: ProjectEditorialRequest) {
+        let byID = Dictionary(request.beats.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let chosen = plan.orderedBeatIDs.compactMap { byID[$0] }
+        let selectedIDs = Set(plan.orderedBeatIDs)
+        let indexByID = Dictionary(request.beats.enumerated().map { ($0.element.id, $0.offset) }, uniquingKeysWith: { first, _ in first })
+        let videoClips = request.clips.filter { $0.isEnabled && $0.trackKind == TimelineTrack.Kind.video.rawValue }
+        passages = chosen.map { beat in
+            let text = beat.transcript
+            let quantified = text.range(
+                of: #"[\p{N}$€£%]|\b(?:dollars?|cents?|percent(?:age)?|thousand|million|billion)\b"#,
+                options: [.regularExpression, .caseInsensitive]
+            ) != nil
+            let confidence = beat.minimumWordTranscriptionConfidence ?? beat.transcriptionConfidence
+            let uncertain = confidence.map { $0.isFinite && $0 >= 0 && $0 < 0.25 } ?? false
+            let qualified = Self.containsQualification(text)
+            var omitted: String?
+            if let index = indexByID[beat.id] {
+                for neighborIndex in [index + 1, index - 1] where request.beats.indices.contains(neighborIndex) {
+                    let neighbor = request.beats[neighborIndex]
+                    guard !selectedIDs.contains(neighbor.id),
+                          Self.containsQualification(neighbor.transcript) else { continue }
+                    let first = min(beat.startSeconds, neighbor.startSeconds)
+                    let last = max(beat.endSeconds, neighbor.endSeconds)
+                    let gap = max(beat.startSeconds, neighbor.startSeconds) - min(beat.endSeconds, neighbor.endSeconds)
+                    guard gap >= 0, gap <= 3, videoClips.contains(where: {
+                        $0.startSeconds <= first + 0.001 && $0.startSeconds + $0.durationSeconds >= last - 0.001
+                    }) else { continue }
+                    omitted = String(neighbor.transcript.prefix(320))
+                    break
+                }
+            }
+            return Passage(id: beat.id, transcript: text, seconds: beat.availableDurationSeconds,
+                           mayContainQuantities: quantified, hasUncertainSpeech: uncertain, mayContainQualification: qualified,
+                           nearbyUnselectedQualification: omitted)
+        }
+        needsOpeningContextCheck = chosen.first.map(Self.requiresOpeningContext) ?? false
+    }
+
+    private static func containsQualification(_ text: String) -> Bool {
+        text.range(
+            of: #"\b(?:only if|only when|unless|provided that|not guaranteed|no guarantee|scratch that|i meant|let me correct|that was incorrect|to clarify)\b"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
+
+    static func requiresOpeningContext(_ beat: ProjectEditorialBeatContext) -> Bool {
+        let opening = beat.transcript.trimmingCharacters(in: .whitespacesAndNewlines)
+        return beat.mayBeIncompleteOpening || opening.range(
+            of: #"^[“"']?(?:(?:this|that) is (?:what|why|where)\b|(?:but|and|so)[, ]+it(?:['’](?:s|d|ll)\b|\s)|(?:but|and|so)[, ]+they\s)"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
     }
 }
 

@@ -1,0 +1,46 @@
+name: Framewise Apple Silicon validation
+
+on:
+  push:
+    branches: [codex/cloud-beta-validation, 'codex/cloud-beta-validation/**']
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: macos-26
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Verify runner and test
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          xcodebuild -version
+          xcodebuild test -project Framewise.xcodeproj -scheme Framewise -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/framewise-test" -resultBundlePath "$RUNNER_TEMP/FramewiseTests.xcresult" CODE_SIGNING_ALLOWED=NO
+      - name: Build and verify QA package
+        run: |
+          set -euo pipefail
+          xcodebuild build -project Framewise.xcodeproj -scheme Framewise -configuration Release -destination 'platform=macOS,arch=arm64' -derivedDataPath "$RUNNER_TEMP/framewise-release" CODE_SIGNING_ALLOWED=NO
+          app="$RUNNER_TEMP/framewise-release/Build/Products/Release/Framewise.app"
+          test "$(lipo -archs "$app/Contents/MacOS/Framewise")" = arm64
+          test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$app/Contents/Info.plist")" = com.framewise.editor
+          codesign --force --deep --sign - "$app"
+          codesign --verify --deep --strict "$app"
+          mkdir -p "$RUNNER_TEMP/dmg-root" "$RUNNER_TEMP/framewise-artifacts"
+          ditto "$app" "$RUNNER_TEMP/dmg-root/Framewise.app"
+          ln -s /Applications "$RUNNER_TEMP/dmg-root/Applications"
+          cd "$RUNNER_TEMP/framewise-artifacts"
+          hdiutil create -volname "Framewise QA" -srcfolder "$RUNNER_TEMP/dmg-root" -format UDZO Framewise-ARM64-QA-UNNOTARIZED.dmg
+          hdiutil verify Framewise-ARM64-QA-UNNOTARIZED.dmg
+          shasum -a 256 Framewise-ARM64-QA-UNNOTARIZED.dmg > SHA256SUMS
+          printf '%s\n' "$GITHUB_SHA" > SOURCE-COMMIT
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: framewise-apple-silicon-qa
+          path: ${{ runner.temp }}/framewise-artifacts/
+          if-no-files-found: error
+          retention-days: 7

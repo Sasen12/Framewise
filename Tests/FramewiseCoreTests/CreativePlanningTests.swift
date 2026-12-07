@@ -624,13 +624,13 @@ struct CreativePlanningTests {
             projectContext: "",
             model: ""
         )
-        #expect(noImage.contains("No frame image was attached"))
+        #expect(noImage.contains("did not obtain a sample frame"))
         #expect(noImage.contains("did not change the timeline"))
     }
 
     @Test
     @MainActor
-    func mentorCutEvidenceLabelsBeforeAndAfterAndStopsOnMeasuredBlack() throws {
+    func mentorCutEvidenceLabelsBeforeAndAfterAndStopsOnMeasuredBlack() async throws {
         let before = ProjectVisualFrameSample(
             jpegData: makeJPEG(color: .systemBlue),
             timelineTime: RationalTime(value: 248, timescale: 25)
@@ -646,9 +646,9 @@ struct CreativePlanningTests {
         #expect(!beforeStats.isVisuallyBlack)
         #expect(afterStats.isVisuallyBlack)
 
-        let note = EditingMentorVisualEvidence.frameNote(for: [before, after], question: question)
-        #expect(note.contains("image 1 (before cut, timeline time 9.92 s)"))
-        #expect(note.contains("image 2 (after cut, timeline time 9.96 s)"))
+        let note = await EditingMentorVisualEvidence.frameNote(for: [before, after], question: question)
+        #expect(note.contains("sample 1 (before cut, timeline time 9.92 s)"))
+        #expect(note.contains("sample 2 (after cut, timeline time 9.96 s)"))
         #expect(note.contains("measured near-black"))
         #expect(note.contains("Do not infer motion, continuity, or sound"))
 
@@ -660,23 +660,23 @@ struct CreativePlanningTests {
 
     @Test
     @MainActor
-    func mentorLabelsThreeOrderedCutSamplesAndDoesNotInferMotionFromBlackFrame() throws {
+    func mentorLabelsThreeOrderedCutSamplesAndDoesNotInferMotionFromBlackFrame() async throws {
         let samples = [
             ProjectVisualFrameSample(jpegData: makeJPEG(color: .systemBlue), timelineTime: RationalTime(value: 248, timescale: 25)),
             ProjectVisualFrameSample(jpegData: makeJPEG(color: .black), timelineTime: RationalTime(value: 249, timescale: 25)),
             ProjectVisualFrameSample(jpegData: makeJPEG(color: .systemGreen), timelineTime: RationalTime(value: 250, timescale: 25))
         ]
-        let note = EditingMentorVisualEvidence.frameNote(
+        let note = await EditingMentorVisualEvidence.frameNote(
             for: samples,
-            question: "Inspect the transition between these shots."
+            question: "How does the transition between these shots look?"
         )
-        #expect(note.contains("image 1 (earlier cut sample, timeline time 9.92 s)"))
-        #expect(note.contains("image 2 (middle cut sample, timeline time 9.96 s)"))
-        #expect(note.contains("image 3 (later cut sample, timeline time 10.00 s)"))
+        #expect(note.contains("sample 1 (earlier cut sample, timeline time 9.92 s)"))
+        #expect(note.contains("sample 2 (middle cut sample, timeline time 9.96 s)"))
+        #expect(note.contains("sample 3 (later cut sample, timeline time 10.00 s)"))
 
         let answer = try #require(EditingMentorVisualEvidence.deterministicBlackFrameAnswer(
             for: samples,
-            question: "Inspect the transition between these shots."
+            question: "How does the transition between these shots look?"
         ))
         #expect(answer.contains("middle cut sample at 9.96 s is measured near-black"))
         #expect(answer.contains("cannot establish motion, continuity, or sound"))
@@ -1080,7 +1080,7 @@ struct CreativePlanningTests {
         #expect(summary.contains("Opening thought"))
         #expect(summary.contains("Cached Apple Vision labels"))
         #expect(summary.contains("workshop (72%)"))
-        #expect(summary.contains("No frame images are attached"))
+        #expect(summary.contains("No local frame samples were analyzed"))
         #expect(summary.count <= 18_000)
         #expect(!summary.contains("/private/source/"))
     }
@@ -1241,27 +1241,22 @@ private final class MockOllamaURLProtocol: URLProtocol, @unchecked Sendable {
                   userMessage.contains("A path-free project snapshot."),
                   (!userMessage.contains("User's question:\nHow do I split a clip?")
                     || systemMessage.contains("Command+B splits the selected clip at the playhead")),
-                  (userMessage.contains("image 1 (original source, source time 1.20 s)")
-                    && userMessage.contains("image 3 (original source, source time 3.60 s)")
-                    || userMessage.contains("image 1 (rendered Program output, timeline time 1.20 s)")
-                    && userMessage.contains("image 3 (rendered Program output, timeline time 3.60 s)")
-                    || userMessage.contains("image 1 (original source, source time 1.20 s)")
-                    && userMessage.contains("image 2 (rendered Program output, timeline time 2.40 s)")),
-                  let images = messages.last?["images"] as? [String],
-                  images.count == (userMessage.contains("image 1 (original source, source time 1.20 s)")
-                    && userMessage.contains("image 2 (rendered Program output, timeline time 2.40 s)") ? 2 : 3),
-                  images[0] == Data([1, 2]).base64EncodedString(),
-                  images[1] == Data([3, 4]).base64EncodedString(),
-                  images.count == 2 || images[2] == Data([5, 6]).base64EncodedString() else {
+                  (userMessage.contains("sample 1 (original source, source time 1.20 s)")
+                    && userMessage.contains("sample 3 (original source, source time 3.60 s)")
+                    || userMessage.contains("sample 1 (rendered Program output, timeline time 1.20 s)")
+                    && userMessage.contains("sample 3 (rendered Program output, timeline time 3.60 s)")
+                    || userMessage.contains("sample 1 (original source, source time 1.20 s)")
+                    && userMessage.contains("sample 2 (rendered Program output, timeline time 2.40 s)")),
+                  messages.allSatisfy({ $0["images"] == nil }),
+                  systemMessage.contains("The image pixels were not included in your request.") else {
                 throw MockOllamaError.invalidRequest("malformed local mentor request")
             }
-            if userMessage.contains("image 1 (original source, source time 1.20 s)")
-                && userMessage.contains("image 2 (rendered Program output, timeline time 2.40 s)") {
+            if userMessage.contains("sample 1 (original source, source time 1.20 s)")
+                && userMessage.contains("sample 2 (rendered Program output, timeline time 2.40 s)") {
                 guard messages.count == 2,
                       !messages.contains(where: { ($0["content"] as? String)?.contains("What did the original source look like?") == true }),
                       !messages.contains(where: { $0["role"] as? String == "assistant" }),
-                      systemMessage.contains("do not repeat or rely on a prior assistant's frame description"),
-                      systemMessage.contains("Never report text as visible unless you can read it in the attached pixels."),
+                      systemMessage.contains("Do not claim that you personally viewed a frame"),
                       systemMessage.contains("Visual comparison measurement guidance"),
                       userMessage.contains("signed Program-minus-source mean delta +10 percentage points") else {
                     throw MockOllamaError.invalidRequest("stale visual assistant history was included with current Program frames")

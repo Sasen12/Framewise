@@ -5,6 +5,44 @@ import Testing
 @Suite("Project Editorial Agent", .serialized)
 struct ProjectEditorialAgentTests {
     @Test
+    func cutawaysDefaultOffAndApplyUsesOnlyTheExactConfirmedPreview() throws {
+        let beat = UUID()
+        let offered = ProjectEditorialPlan(
+            intent: "Short cut", summary: "Draft", primaryAssetID: nil, orderedBeatIDs: [beat],
+            brollPlacements: [
+                .init(segmentID: "phone", anchorBeatID: beat, rationale: "Potential shot."),
+                .init(segmentID: "desk", anchorBeatID: beat, rationale: "Unverified shot.")
+            ],
+            editorialReview: .init(risks: ["Check both shots."])
+        )
+        var review = ProjectEditorialCutawayReview()
+        #expect(review.canApply)
+        #expect(review.applyPlan(from: offered)?.brollPlacements.isEmpty == true)
+        #expect(review.previewPlan(from: offered).editorialReview == nil)
+        review.setIncluded("invented", true, in: offered)
+        #expect(review.selected.isEmpty)
+
+        review.setIncluded("phone", true, in: offered)
+        #expect(review.previewPlan(from: offered).brollPlacements.map(\.id) == ["phone"])
+        #expect(review.applyPlan(from: offered) == nil)
+        let wrongChoice = review.approvePreview(selection: ["desk"])
+        let approvedChoice = review.approvePreview(selection: ["phone"])
+        #expect(!wrongChoice)
+        #expect(approvedChoice)
+        #expect(review.applyPlan(from: offered) == review.previewPlan(from: offered))
+
+        review.setIncluded("desk", true, in: offered)
+        #expect(review.applyPlan(from: offered) == nil)
+        let oldChoice = review.approvePreview(selection: ["phone"])
+        #expect(!oldChoice)
+        review.setIncluded("desk", false, in: offered)
+        #expect(review.applyPlan(from: offered) == nil)
+        review.setIncluded("phone", false, in: offered)
+        #expect(review.applyPlan(from: offered)?.brollPlacements.isEmpty == true)
+        #expect(offered.brollPlacements.count == 2)
+    }
+
+    @Test
     func productionReviewAppliesOpeningCorrectionAndRequiresReinspection() async throws {
         var fixture = makeFixture()
         fixture.project.captions[1].text = "So replacing the part"
@@ -324,6 +362,25 @@ struct ProjectEditorialAgentTests {
     }
 
     @Test
+    func passageSearchNormalizesOnlyBoundedIntegerStrings() throws {
+        let source = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: source.project)
+        var numeric = ProjectEditorialAgentDraft(request: request, sourceProject: source.project)
+        var quoted = numeric
+        _ = numeric.execute(name: "inspect_project", arguments: try json([:]))
+        _ = quoted.execute(name: "inspect_project", arguments: try json([:]))
+        for malformed in ["9", "04", "4.0", "four"] {
+            let bad = try object(quoted.execute(name: "search_passages", arguments: json(["query": "outdoor", "limit": malformed])))
+            #expect(bad["ok"] as? Bool == false)
+        }
+        let standard = try object(numeric.execute(name: "search_passages", arguments: json(["query": "outdoor", "limit": 4])))
+        let normalized = try object(quoted.execute(name: "search_passages", arguments: json(["query": "outdoor", "limit": "4"])))
+        #expect(standard["ok"] as? Bool == true)
+        #expect(normalized["ok"] as? Bool == true)
+        #expect(NSDictionary(dictionary: standard) == NSDictionary(dictionary: normalized))
+    }
+
+    @Test
     func toolSurfaceNarrowsByStageAndRequiresReviewAfterTheLastEdit() throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)
@@ -337,7 +394,7 @@ struct ProjectEditorialAgentTests {
         for query in ["first outdoor", "second outdoor", "third outdoor"] {
             _ = draft.execute(name: "search_passages", arguments: try json(["query": query, "limit": 8]))
         }
-        #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)) == ["make_rough_cut"])
+        #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)) == ["make_rough_cut", "no_matching_dialogue"])
 
         _ = draft.execute(name: "make_rough_cut", arguments: try json([
             "passage_ids": ["B001", "B002", "B003"],
@@ -528,6 +585,132 @@ struct ProjectEditorialAgentTests {
     }
 
     @Test
+    func draftEvidenceUsesSelectedSourceWordsAndFlagsContextAndAmounts() throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)
+        request.beats[1].transcript = "This is what the repair cost us: $230."
+        request.beats[2].transcript = "We explained the options to the customer."
+        let selected = [request.beats[1].id, request.beats[2].id]
+        let plan = ProjectEditorialPlan(intent: "Use selected passages.", summary: "It cost $9,999.",
+                                        primaryAssetID: nil, orderedBeatIDs: selected)
+        let evidence = ProjectEditorialReviewEvidence(plan: plan, request: request)
+        #expect(evidence.passages.map(\.id) == selected)
+        #expect(evidence.passages[0].transcript == "This is what the repair cost us: $230.")
+        #expect(!evidence.passages.contains(where: { $0.transcript.contains("9,999") }))
+        #expect(evidence.needsOpeningContextCheck)
+        #expect(evidence.needsQuantityCheck)
+
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        _ = draft.execute(name: "inspect_project", arguments: try json([:]))
+        let result = try object(draft.execute(name: "make_rough_cut", arguments: json([
+            "passage_ids": ["B002", "B003"], "intent": "Discuss the repair.",
+            "summary": "Review the actual repair options.", "picture_asset_id": "A001"
+        ])))
+        #expect(result["ok"] as? Bool == true)
+        _ = draft.execute(name: "inspect_draft", arguments: try json([:]))
+        let review = try #require(draft.focusedOpeningReviewContext()?["openingReview"] as? [String: Any])
+        #expect(review["needsReferentCheck"] as? Bool == true)
+    }
+
+    @Test(arguments: [
+        ("But it ignores the input.", true),
+        ("And, it stores the result.", true),
+        ("So it’s still unresolved.", true),
+        ("But they cancelled the booking.", true),
+        ("So I built a counting table.", false),
+        ("And what happens next?", false),
+        ("But the model ignores its input.", false)
+    ])
+    func openingHeuristicDistinguishesDependentPronounsFromNamedSubjects(sample: (String, Bool)) throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)
+        request.beats[0].transcript = sample.0
+        let plan = ProjectEditorialPlan(intent: "Tell a story.", summary: "Model wording.",
+                                        primaryAssetID: nil, orderedBeatIDs: [request.beats[0].id])
+        #expect(ProjectEditorialReviewEvidence(plan: plan, request: request).needsOpeningContextCheck == sample.1)
+    }
+
+    @Test
+    func editorialEvidenceMarksOnlySelectedUncertainOrQualifiedSpeechWithoutRewritingIt() throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Tell a short story.", in: fixture.project)
+        request.beats[0].transcript = "The shuttle runs only if the bridge is open."
+        request.beats[0].transcriptionConfidence = 0.93
+        request.beats[0].minimumWordTranscriptionConfidence = 0.11
+        request.beats[1].transcript = "The shuttle uses the east entrance."
+        request.beats[2].transcript = "I meant the late shuttle."
+        let ids = request.beats.map(\.id)
+        let plan = ProjectEditorialPlan(intent: "Describe the shuttle.", summary: "The shuttle always runs.",
+                                        primaryAssetID: nil, orderedBeatIDs: [ids[0], ids[1]])
+        let review = ProjectEditorialReviewEvidence(plan: plan, request: request)
+        #expect(review.needsSpeechCheck && review.needsQualificationCheck)
+        #expect(review.passages.map(\.transcript) == [request.beats[0].transcript, request.beats[1].transcript])
+        #expect(review.passages.map(\.hasUncertainSpeech) == [true, false])
+        #expect(review.passages.map(\.mayContainQualification) == [true, false])
+    }
+
+    @Test
+    func omittedNearbyConditionIsShownOnlyWhenItSharesTheActualSourceClip() throws {
+        var fixture = makeFixture()
+        fixture.project.captions[0].text = "The depot offers a shuttle through the valley."
+        fixture.project.captions[1].text = "The shuttle runs only if the river bridge is open."
+        let sourceID = try #require(fixture.project.mediaAssets.first?.id)
+        let trackID = try #require(fixture.project.videoTrack?.id)
+        fixture.project.clips = [.init(assetID: sourceID, trackID: trackID, timelineStartFrame: 0, durationFrames: 100)]
+        let request = try ProjectEditorialContextBuilder.request(for: "Build a short shuttle draft.", in: fixture.project)
+        let plan = ProjectEditorialPlan(intent: "Describe the shuttle.", summary: "A shuttle runs.",
+                                        primaryAssetID: nil, orderedBeatIDs: [request.beats[0].id])
+        let evidence = ProjectEditorialReviewEvidence(plan: plan, request: request)
+        #expect(evidence.needsQualificationCheck)
+        #expect(evidence.passages[0].nearbyUnselectedQualification == fixture.project.captions[1].text)
+
+        fixture.project.clips = [
+            .init(assetID: sourceID, trackID: trackID, timelineStartFrame: 0, durationFrames: 45),
+            .init(assetID: sourceID, trackID: trackID, timelineStartFrame: 45, durationFrames: 55)
+        ]
+        let split = try ProjectEditorialContextBuilder.request(for: "Build a short shuttle draft.", in: fixture.project)
+        let separate = ProjectEditorialReviewEvidence(plan: plan, request: split)
+        #expect(!separate.needsQualificationCheck)
+        #expect(separate.passages[0].nearbyUnselectedQualification == nil)
+    }
+
+    @Test
+    func durationRepairOffersOnlyWholeInRangeNonOverlappingPassages() throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Build a 30-second opening about outdoor work.", in: fixture.project)
+        request.requestedDuration = ProjectEditorialDurationTarget(minimumSeconds: 27, maximumSeconds: 30)
+        for index in 0..<3 {
+            request.beats[index].startSeconds = Double(index * 20)
+            request.beats[index].endSeconds = Double(index * 20 + 12)
+            request.beats[index].editorialDurationSeconds = 12
+        }
+        let ordered = request.beats.map(\.id)
+        var shorter = request.beats[1]
+        shorter.id = UUID()
+        shorter.transcript = "Outdoor work starts with the right equipment."
+        shorter.startSeconds = 62
+        shorter.endSeconds = 68
+        shorter.editorialDurationSeconds = 6
+        var overlapping = shorter
+        overlapping.id = UUID()
+        overlapping.startSeconds = 5
+        overlapping.endSeconds = 11
+        var incomplete = shorter
+        incomplete.id = UUID()
+        incomplete.transcript = "But it would be"
+        request.beats += [shorter, overlapping, incomplete]
+        let expected = [ordered[0], shorter.id, ordered[2]]
+        let options = ProjectEditorialRuntimeOptimizer.repairOptions(orderedBeatIDs: ordered, request: request)
+        #expect(options.contains(expected))
+        for option in options {
+            try ProjectEditorialPlanCompiler.validateRequestedDuration(beatIDs: option, request: request)
+            #expect(!option.contains(incomplete.id))
+            if option.contains(overlapping.id) { #expect(!option.contains(ordered[0])) }
+        }
+        #expect(ProjectEditorialRuntimeOptimizer.repairOptions(orderedBeatIDs: expected, request: request).isEmpty)
+    }
+
+    @Test
     func overlappingPassagesDoNotDoubleCountTowardRequestedRuntime() throws {
         let fixture = makeFixture()
         var request = try ProjectEditorialContextBuilder.request(for: "Tell a coherent story.", in: fixture.project)
@@ -585,6 +768,121 @@ struct ProjectEditorialAgentTests {
     }
 
     @Test
+    func inspectionShowsOnlyBoundedTimingFitsWithoutBuildingOrChangingADraft() throws {
+        let fixture = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Make an exactly 2-second edit about outdoor work.", in: fixture.project)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        let inspection = try object(draft.execute(name: "inspect_project", arguments: json([:])))
+        let options = try #require(inspection["verifiedTimingOnlyOptions"] as? [[String: Any]])
+        #expect(!options.isEmpty && options.count <= 4)
+        for option in options {
+            let tokens = try #require(option["passageIDs"] as? [String])
+            #expect(tokens.count == 2 && Set(tokens).count == 2)
+            #expect(option["seconds"] as? Double == 2)
+            let beats = try tokens.map { token in
+                let index = try #require(Int(token.dropFirst())) - 1
+                return request.beats[index].id
+            }
+            try ProjectEditorialPlanCompiler.validateRequestedDuration(beatIDs: beats, request: request)
+        }
+        #expect(!draft.hasDraft)
+        let untimed = try ProjectEditorialContextBuilder.request(for: "Make an opening about outdoor work.", in: fixture.project)
+        var other = ProjectEditorialAgentDraft(request: untimed, sourceProject: fixture.project)
+        let result = try object(other.execute(name: "inspect_project", arguments: json([:])))
+        #expect(result["verifiedTimingOnlyOptions"] == nil)
+    }
+
+    @Test
+    func exactFirstDraftMayOmitOnlyAWholeNominatedOptionalMiddlePassage() async throws {
+        var fixture = makeFixture()
+        fixture.project.captions.append(.init(
+            trackID: fixture.project.captionTrack!.id, startFrame: 150, endFrame: 175,
+            text: "The work concludes after checking the equipment."
+        ))
+        let request = try ProjectEditorialContextBuilder.request(for: "Make an exactly 3-second edit about outdoor work.", in: fixture.project)
+        AgentURLProtocol.configure(responses: [
+            try chatResponse(tool: "inspect_project", arguments: [:]),
+            try chatResponse(tool: "make_rough_cut", arguments: [
+                "passage_ids": ["B001", "B002", "B003", "B004"],
+                "optional_passage_ids": ["B003"], "intent": "Show outdoor work.",
+                "summary": "The opening, essential explanation and conclusion.", "picture_asset_id": "A001"
+            ]),
+            try chatResponse(tool: "inspect_draft", arguments: [:]),
+            try chatResponse(tool: "review_decision", arguments: ["action": "retain"]),
+            try chatResponse(content: "The draft is ready for review.")
+        ])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AgentURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+        let result = try await provider.generateProjectPlanForEditing(
+            for: request, in: fixture.project, model: "local-test-model",
+            modelCapabilities: .init(supportsTools: true),
+            agentLimits: .init(maximumRequests: 8, maximumToolCalls: 8, contextTokens: 4_096, outputTokens: 512, unloadModelWhenFinished: false)
+        )
+        #expect(result.plan.orderedBeatIDs == [0, 1, 3].map { request.beats[$0].id })
+        #expect(result.compiledDraft.durationFrames == 75)
+        #expect(result.plan.planningWarnings == nil)
+        #expect(result.agentMetrics?.modelRequests == 5)
+        #expect(result.agentEvents.contains("first_pass_runtime: omitted nominated optional passages"))
+    }
+
+    @Test(arguments: [["B001"], ["B003"], ["B999"], ["B002", "B002"]])
+    func cannotNominateAnAnchorUnknownOrDuplicatePassageAsOptional(optional: [String]) throws {
+        let fixture = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Make a 2-second edit.", in: fixture.project)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        _ = draft.execute(name: "inspect_project", arguments: try json([:]))
+        let result = try object(draft.execute(name: "make_rough_cut", arguments: json([
+            "passage_ids": ["B001", "B002", "B003"], "optional_passage_ids": optional,
+            "intent": "Show outdoor work.", "summary": "Three thoughts.", "picture_asset_id": "A001"
+        ])))
+        #expect(result["ok"] as? Bool == false)
+        #expect(!draft.hasDraft)
+    }
+
+    @Test(arguments: ["R1", "retain", "R99"])
+    func oneRuntimeRepairUsesOnlyOfferedChoicesAndKeepsWarningOnFailure(choice: String) async throws {
+        let fixture = makeFixture()
+        var request = try ProjectEditorialContextBuilder.request(for: "Make a short story about outdoor work.", in: fixture.project)
+        request.requestedDuration = .init(minimumSeconds: 2, maximumSeconds: 2)
+        let decision = String(decoding: try json(["choice": choice, "summary": "Outdoor work, from opening to conclusion."]), as: UTF8.self)
+        AgentURLProtocol.configure(responses: [
+            try chatResponse(tool: "inspect_project", arguments: [:]),
+            try chatResponse(tool: "make_rough_cut", arguments: [
+                "passage_ids": ["B001", "B002", "B003"], "intent": "Show outdoor work.",
+                "summary": "Three complete outdoor work thoughts.", "picture_asset_id": "A001"
+            ]),
+            try chatResponse(tool: "inspect_draft", arguments: [:]),
+            try chatResponse(tool: "review_decision", arguments: ["action": "retain"]),
+            try chatResponse(content: "The draft is ready for review."),
+            try chatResponse(content: decision)
+        ])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AgentURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+        let result = try await provider.generateProjectPlanForEditing(
+            for: request, in: fixture.project, model: "local-test-model",
+            modelCapabilities: .init(supportsTools: true),
+            agentLimits: .init(maximumRequests: 6, maximumToolCalls: 8, contextTokens: 4_096, outputTokens: 512, unloadModelWhenFinished: false)
+        )
+        #expect(result.agentMetrics?.modelRequests == 6)
+        #expect(fixture.project.clips.isEmpty)
+        let expectedFrames = Int64((choice == "R1" ? 2.0 : 3.0) * fixture.project.frameRate.framesPerSecond)
+        #expect(result.compiledDraft.durationFrames == expectedFrames)
+        #expect(try ProjectEditorialPlanCompiler.compileForReview(result.plan, for: request, in: fixture.project).durationFrames == expectedFrames)
+        if choice == "R1" {
+            #expect(result.plan.orderedBeatIDs == [request.beats[0].id, request.beats[2].id])
+            #expect(result.agentEvents.contains("runtime_repair: validated in-range draft"))
+        } else {
+            #expect(result.plan.planningWarnings?.contains(where: { $0.hasPrefix("Requested runtime was not achievable") }) == true)
+        }
+    }
+
+    @Test
     func agentAutomaticallyDeliversFootageShortlistAndCompilesAcceptedSelection() async throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(
@@ -628,6 +926,136 @@ struct ProjectEditorialAgentTests {
         let body = try #require(try JSONSerialization.jsonObject(with: candidateRequest) as? [String: Any])
         let messages = try #require(body["messages"] as? [[String: Any]])
         #expect(messages.contains { ($0["role"] as? String) == "user" && ($0["content"] as? String)?.contains("S001") == true })
+    }
+
+    @Test
+    func noMatchingDialogueRequiresEvidenceAndIsUnavailableAfterDraftAttempt() throws {
+        let fixture = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Build a ferry timetable cut.", in: fixture.project)
+        var draft = ProjectEditorialAgentDraft(request: request, sourceProject: fixture.project)
+        let noMatch = "no_matching_dialogue"
+        let empty = try json([:])
+        #expect(try object(draft.execute(name: noMatch, arguments: empty))["ok"] as? Bool == false)
+        _ = draft.execute(name: "inspect_project", arguments: empty)
+        _ = draft.execute(name: "search_passages", arguments: try json(["query": " "]))
+        #expect(!toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains(noMatch))
+        _ = draft.execute(name: "search_passages", arguments: try json(["query": "ferry timetable"]))
+        #expect(toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains(noMatch))
+        #expect(try object(draft.execute(name: noMatch, arguments: json(["reason": "model prose"])))["ok"] as? Bool == false)
+        let result = try object(draft.execute(name: noMatch, arguments: empty))
+        #expect(result["outcome"] as? String == noMatch)
+        #expect(result["draftChanged"] as? Bool == false)
+        #expect(!draft.hasDraft)
+        _ = draft.execute(name: "make_rough_cut", arguments: try json([
+            "passage_ids": ["B999"], "intent": "unsupported", "summary": "bad passage"
+        ]))
+        #expect(!draft.hasDraft)
+        #expect(!toolNames(ProjectEditorialAgentTools.definitions(for: draft)).contains(noMatch))
+        #expect(try object(draft.execute(name: noMatch, arguments: empty))["ok"] as? Bool == false)
+    }
+
+    @Test(arguments: ["direct", "afterProse", "broken"])
+    func noMatchOnlyFollowsAnExplicitToolDecision(style: String) async throws {
+        let fixture = makeFixture()
+        let request = try ProjectEditorialContextBuilder.request(for: "Build a ferry timetable cut.", in: fixture.project)
+        let snapshot = try ProjectEditorialContextBuilder.snapshotToken(for: fixture.project)
+        var responses = [
+            try chatResponse(tool: "inspect_project", arguments: [:]),
+            try chatResponse(tool: "search_passages", arguments: ["query": "ferry timetable"])
+        ]
+        if style != "direct" { responses.append(try chatResponse(content: "I found no suitable dialogue.")) }
+        responses.append(try style == "broken" ? chatResponse(content: "") : chatResponse(tool: "no_matching_dialogue", arguments: [:]))
+        AgentURLProtocol.configure(responses: responses)
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AgentURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+
+        do {
+            _ = try await provider.generateProjectPlanForEditing(
+                for: request, in: fixture.project, model: "local-test-model",
+                modelCapabilities: .init(supportsTools: true),
+                agentLimits: .init(maximumRequests: 8, maximumToolCalls: 8, contextTokens: 4_096, outputTokens: 512, unloadModelWhenFinished: false)
+            )
+            Issue.record("Unsupported brief must not return a plan")
+        } catch {
+            if style == "broken" {
+                #expect(!(error is ProjectEditorialNoDraft))
+                #expect(error.localizedDescription.contains("without creating a compiled rough cut"))
+            } else {
+                #expect(error as? ProjectEditorialNoDraft == .noMatchingDialogue)
+                #expect(error.localizedDescription.contains("timeline is unchanged"))
+            }
+        }
+        #expect(AgentURLProtocol.capturedRequests().count == responses.count)
+        #expect(try ProjectEditorialContextBuilder.snapshotToken(for: fixture.project) == snapshot)
+    }
+
+    @Test
+    func scopedTopicRequiresSomeTextualEvidenceWithoutConstrainingGeneralOpenings() {
+        #expect(OllamaCreativePlanProvider.explicitTopicHasTextAnchor(
+            brief: "Build an opening from actual coverage of the backup ferry service timetable.",
+            dialogue: ["The community shuttle runs only if the river bridge reopens. Board beside the depot."]
+        ) == false)
+        #expect(OllamaCreativePlanProvider.explicitTopicHasTextAnchor(
+            brief: "Build an opening about ferry schedules.",
+            dialogue: ["The ferry schedule changes when the pier closes."]
+        ) == true)
+        #expect(OllamaCreativePlanProvider.explicitTopicHasTextAnchor(
+            brief: "Make an opening from the actual interview.",
+            dialogue: ["The community shuttle runs on Thursdays."]
+        ) == nil)
+        #expect(OllamaCreativePlanProvider.explicitTopicHasTextAnchor(
+            brief: "Build a short opening about the ferry timetable.",
+            dialogue: ["El ferry sale desde el puerto varias veces cada día. Los pasajeros compran el billete antes de embarcar."]
+        ) == nil)
+    }
+
+    @Test(arguments: ["supported", "unsupported", "uncertain", "bad-format"])
+    func independentBriefCheckCanStopAnOtherwiseValidButIrrelevantDraft(verdict: String) async throws {
+        let fixture = makeFixture()
+        let brief = verdict == "supported" ? "Tell a story about outdoor work." : "Build a short opening about outdoor ferry schedules."
+        let request = try ProjectEditorialContextBuilder.request(for: brief, in: fixture.project)
+        AgentURLProtocol.configure(responses: [
+            try chatResponse(tool: "inspect_project", arguments: [:]),
+            try chatResponse(tool: "make_rough_cut", arguments: [
+                "passage_ids": ["B001", "B002", "B003"], "intent": "Show outdoor work.",
+                "summary": "Actual outdoor work dialogue.", "picture_asset_id": "A001"
+            ]),
+            try chatResponse(tool: "inspect_draft", arguments: [:]),
+            try chatResponse(tool: "review_decision", arguments: ["action": "retain"]),
+            try chatResponse(content: "A compiled cut is ready."),
+            try chatResponse(content: "{\"verdict\":\"\(verdict)\"}")
+        ])
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [AgentURLProtocol.self]
+        let session = URLSession(configuration: configuration)
+        defer { session.invalidateAndCancel() }
+        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
+        do {
+            let result = try await provider.generateProjectPlanForEditing(
+                for: request, in: fixture.project, model: "local-test-model",
+                modelCapabilities: .init(supportsTools: true),
+                agentLimits: .init(maximumRequests: 8, maximumToolCalls: 8, contextTokens: 4_096, outputTokens: 512, unloadModelWhenFinished: false),
+                verifyBriefSupport: true
+            )
+            #expect(verdict != "unsupported")
+            let warning = result.plan.planningWarnings?.contains(where: { $0.contains("could not confirm") }) == true
+            #expect(warning == (verdict != "supported"))
+            #expect(result.agentMetrics?.modelRequests == 6)
+        } catch {
+            #expect(verdict == "unsupported")
+            #expect(error as? ProjectEditorialNoDraft == .noMatchingDialogue)
+        }
+        let sent = AgentURLProtocol.capturedRequests()
+        let reviewer = try #require(sent.last)
+        let json = try #require(try JSONSerialization.jsonObject(with: reviewer) as? [String: Any])
+        let messages = try #require(json["messages"] as? [[String: Any]])
+        #expect(messages.count == 2)
+        #expect((messages.last?["content"] as? String)?.contains(brief) == true)
+        #expect((messages.last?["content"] as? String)?.contains("Actual outdoor work dialogue.") == false)
+        #expect(fixture.project.clips.isEmpty)
     }
 
     @Test

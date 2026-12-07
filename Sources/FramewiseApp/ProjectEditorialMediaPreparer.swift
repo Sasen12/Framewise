@@ -134,9 +134,12 @@ actor ProjectEditorialMediaPreparer {
                     // Reserve the final few percent for assembling and validating the
                     // temporary timeline after source transcription has completed.
                     let nestedFraction = min(0.97, max(0, update.fractionCompleted))
+                    let stage = update.message.hasPrefix("Preparing audio")
+                        ? "Preparing audio for \(asset.name) locally"
+                        : "Transcribing \(asset.name) locally"
                     progress(.init(
                         fractionCompleted: (Double(index) + nestedFraction) / Double(candidateAssets.count),
-                        message: "\(asset.name) · \(update.message)"
+                        message: stage
                     ))
                 }
                 try Task.checkCancellation()

@@ -424,8 +424,7 @@ public protocol ProjectEditorialPlanningProvider: Sendable {
         for request: ProjectEditorialRequest,
         model: String,
         options: LocalAIPlanningOptions,
-        modelCapabilities: LocalAIModelCapabilities,
-        segmentImages: [String: Data]
+        modelCapabilities: LocalAIModelCapabilities
     ) async throws -> ProjectEditorialPlan
 }
 

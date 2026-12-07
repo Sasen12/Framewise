@@ -1849,76 +1849,6 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
-    func visionAnalysisUsesOrderedLocalFramesAndTargetsOnlyAnInvalidSegment() async throws {
-        let valid = #"{"confidence":0.7,"summary":"A person stands beside a parked vehicle.","subjects":["person","vehicle"],"actions":[],"shotComposition":"wide shot","cameraMovement":"uncertain","lighting":"daylight","technicalQuality":"stable image","backgroundActivity":[]}"#
-        ProjectEditorialURLProtocol.configure(contents: ["not-json", valid])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-        let frames = [Data([1, 2]), Data([3, 4]), Data([5, 6])]
-
-        let suggestion = try await provider.describeVisualSegment(
-            segmentID: "S014",
-            chronologicalFrames: frames,
-            model: "small-local-vision",
-            unloadAfterRequest: true
-        )
-
-        #expect(suggestion.segmentID == "S014")
-        #expect(suggestion.modelName == "small-local-vision")
-        #expect(suggestion.summary == "A person stands beside a parked vehicle.")
-        #expect(suggestion.actions.isEmpty)
-        let requests = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(requests.count == 2)
-        let first = try #require(try JSONSerialization.jsonObject(with: requests[0]) as? [String: Any])
-        let second = try #require(try JSONSerialization.jsonObject(with: requests[1]) as? [String: Any])
-        #expect(first["keep_alive"] as? String == "0")
-        #expect(second["keep_alive"] as? String == "0")
-        #expect(first["think"] as? Bool == false)
-        #expect(second["think"] as? Bool == false)
-        let secondMessages = try #require(second["messages"] as? [[String: Any]])
-        let userMessage = try #require(secondMessages.last)
-        let imagePayloads = try #require(userMessage["images"] as? [String])
-        #expect(imagePayloads == frames.map { $0.base64EncodedString() })
-        #expect((userMessage["content"] as? String ?? "").contains("Targeted correction for this visual segment only"))
-    }
-
-    @Test
-    func visionSuggestionRejectsPercentageConfidenceAfterOneTargetedRetry() async throws {
-        let invalidPercent = #"{"confidence":90,"summary":"A workshop with parked vehicles.","subjects":["vehicles"],"actions":[],"shotComposition":"wide shot","cameraMovement":"uncertain","lighting":"overhead","technicalQuality":"clear","backgroundActivity":[]}"#
-        let invalidRetry = #"{"confidence":95,"summary":"A workshop with parked vehicles.","subjects":["vehicles"],"actions":[],"shotComposition":"wide shot","cameraMovement":"uncertain","lighting":"overhead","technicalQuality":"clear","backgroundActivity":[]}"#
-        ProjectEditorialURLProtocol.configure(contents: [invalidPercent, invalidRetry])
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.protocolClasses = [ProjectEditorialURLProtocol.self]
-        let session = URLSession(configuration: configuration)
-        defer { session.invalidateAndCancel() }
-        let provider = OllamaCreativePlanProvider(baseURL: URL(string: "http://127.0.0.1:11434")!, session: session)
-
-        var rejected = false
-        do {
-            _ = try await provider.describeVisualSegment(
-                segmentID: "S002",
-                chronologicalFrames: [Data([1]), Data([2]), Data([3])],
-                model: "installed-local-vision-model",
-                unloadAfterRequest: true
-            )
-        } catch {
-            rejected = true
-        }
-
-        #expect(rejected)
-        let requests = ProjectEditorialURLProtocol.capturedRequests()
-        #expect(requests.count == 2)
-        let retry = try #require(try JSONSerialization.jsonObject(with: requests[1]) as? [String: Any])
-        let messages = try #require(retry["messages"] as? [[String: Any]])
-        let prompt = messages.last?["content"] as? String ?? ""
-        #expect(prompt.contains("decimal from 0.0 through 1.0"))
-        #expect(prompt.contains("never a percentage"))
-    }
-
-    @Test
     func wheelFootageCanSupportBroadVehicleDialogueButNotBrakePadClaims() {
         let wheelLabels = [
             ProjectVisualLabel(name: "wheel", confidence: 0.81),
@@ -3071,7 +3001,7 @@ struct ProjectEditorialPlanningTests {
     }
 
     @Test
-    func visionCapableModelReceivesOnlyMappedLocalMidpointImages() async throws {
+    func visionCapableModelDoesNotReceiveSampledFramePixels() async throws {
         let fixture = makeFixture()
         let request = try ProjectEditorialContextBuilder.request(
             for: "Make a short reflective documentary about the work.",
@@ -3087,7 +3017,7 @@ struct ProjectEditorialPlanningTests {
         ])
         let finishingJSON = try responseJSON([
             "brollPlacements": [[
-                "segmentID": "S001", "anchorBeatID": "B001", "rationale": "Use the supplied exterior image briefly."
+                "segmentID": "S001", "anchorBeatID": "B001", "rationale": "Use the supplied contextual shot briefly."
             ]],
             "openingTitleText": NSNull(),
             "dialogueGainDB": NSNull()
@@ -3101,20 +3031,20 @@ struct ProjectEditorialPlanningTests {
         _ = try await provider.generateProjectPlan(
             for: request,
             model: "vision-model-selected-by-user",
-            modelCapabilities: LocalAIModelCapabilities(supportsVision: true),
-            segmentImages: [fixture.brollSegment.id: Data([0xFF, 0xD8, 0xFF])]
+            modelCapabilities: LocalAIModelCapabilities(supportsVision: true)
         )
         let captured = ProjectEditorialURLProtocol.capturedRequests()
         #expect(captured.count == 2)
-        let outlineBody = try #require(try JSONSerialization.jsonObject(with: captured[0]) as? [String: Any])
-        let outlineMessages = try #require(outlineBody["messages"] as? [[String: Any]])
-        #expect((outlineMessages.last?["images"] as? [String]) == nil)
+        for requestData in captured {
+            let body = try #require(try JSONSerialization.jsonObject(with: requestData) as? [String: Any])
+            let messages = try #require(body["messages"] as? [[String: Any]])
+            #expect(messages.allSatisfy { $0["images"] == nil })
+        }
         let finishingBody = try #require(try JSONSerialization.jsonObject(with: captured[1]) as? [String: Any])
         let finishingMessages = try #require(finishingBody["messages"] as? [[String: Any]])
-        let userMessage = try #require(finishingMessages.last)
-        #expect((userMessage["images"] as? [String]) == ["/9j/"])
-        let content = try #require(userMessage["content"] as? String)
-        #expect(content.contains("\"imageNumber\":1"))
+        let content = try #require(finishingMessages.last?["content"] as? String)
+        #expect(content.contains("coarse, locally derived classifications"))
+        #expect(!content.contains("imageNumber"))
     }
 
     @Test

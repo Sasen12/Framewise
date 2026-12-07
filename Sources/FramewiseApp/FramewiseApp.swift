@@ -247,7 +247,6 @@ private struct FramewisePreferencesView: View {
     @AppStorage("Framewise.Timeline.pixelsPerSecond") private var pixelsPerSecond = 18.0
     @AppStorage("Framewise.Project.defaultFrameRate") private var defaultFrameRate = "25"
     @AppStorage("Framewise.AI.selectedModel") private var selectedModel = ""
-    @AppStorage("Framewise.AI.selectedVisionModel") private var selectedVisionModel = ""
     @AppStorage("Framewise.AI.mentorResponseStyle") private var mentorResponseStyle = EditingMentorResponseStyle.guided.rawValue
     @AppStorage("Framewise.AI.qualityPreset") private var qualityPreset = EditorialQualityPreset.balanced.rawValue
     @AppStorage("Framewise.AI.contextWindow") private var contextWindow = 0
@@ -485,16 +484,6 @@ private struct FramewisePreferencesView: View {
                                 .tag(model.name)
                         }
                     }
-                    Picker("Visual review model", selection: $selectedVisionModel) {
-                        Text("Use chat model if it supports vision").tag("")
-                        ForEach(LocalAIModelMemoryPolicy.visionModelsAvailableOnThisMac(
-                            from: installedLocalModels,
-                            hardware: .current,
-                            contextTokens: 4_096
-                        )) { model in
-                            Text(model.name).tag(model.name)
-                        }
-                    }
                 }
                 HStack {
                     Button(isRefreshingLocalModels ? "Checking…" : "Refresh Installed Models") {
@@ -566,9 +555,6 @@ private struct FramewisePreferencesView: View {
                     from: installedLocalModels,
                     hardware: .current
                 )?.name ?? installedLocalModels.first?.name ?? ""
-            }
-            if !installedLocalModels.contains(where: { $0.name == selectedVisionModel && $0.supportsVision }) {
-                selectedVisionModel = ""
             }
             localModelStatus = installedLocalModels.isEmpty
                 ? "Ollama is running, but no models are installed yet."

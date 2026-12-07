@@ -11,13 +11,15 @@ public enum ProjectEditorialAgentTools {
             tool("search_passages", "Find complete spoken passages by topic or wording. Returns stable B### IDs and measured duration.", [
                 "query": string("Words or topic to find", max: 120), "limit": integer("Results, 1 to 8", min: 1, max: 8)
             ], ["query"]),
+            tool("no_matching_dialogue", "Finish without a draft when the reviewed transcript does not contain enough dialogue to support the brief. Use only after inspecting and searching the project, never as an alternative to a supported cut.", [:], []),
             tool("search_footage", "Search cutaways for selected passage IDs. Results are grouped by passage and labeled direct, contextual, or illustrative. Specific factual claims still need matching visual evidence. IDs are stable S### values.", [
                 "query": string("Desired scene, activity, or visual tone", max: 100),
                 "passage_ids": arrayOfStrings("One to four selected B### passage IDs to search for", max: 4),
                 "limit": integer("Candidates per passage, 1 to 3", min: 1, max: 3)
             ], ["query", "passage_ids"]),
-            tool("make_rough_cut", "Provide a generous pool of useful complete passage IDs in story order. Framewise selects a runtime-fitting subset and preserves the first and last passages; never provide timestamps or durations.", [
-                "passage_ids": arrayOfStrings("Candidate passages in intended story order; the first and last are protected", max: 48),
+            tool("make_rough_cut", "Provide whole passage IDs in story order. For a timed brief, mark only genuinely optional middle passages as optional_passage_ids. Framewise may omit those to fit; the opening, ending and every other passage stay protected. Never provide timestamps or durations.", [
+                "passage_ids": arrayOfStrings("Complete passages in intended story order", max: 48),
+                "optional_passage_ids": arrayOfStrings("Selected middle IDs safe to omit without losing facts, qualifications or context. Omit this field if none.", max: 46),
                 "intent": string("One-sentence editorial direction", max: 300),
                 "summary": string("Brief description grounded in selected dialogue", max: 700),
                 "picture_asset_id": nullableString("A### video ID only when the project has no existing video timeline", max: 8)
@@ -49,7 +51,8 @@ public enum ProjectEditorialAgentTools {
                 return Set([
                     draft.hasInspectedProject ? nil : "inspect_project",
                     draft.canSearchPassages ? "search_passages" : nil,
-                    draft.canCreateDraft ? "make_rough_cut" : nil
+                    draft.canCreateDraft ? "make_rough_cut" : nil,
+                    draft.canReportNoMatchingDialogue ? "no_matching_dialogue" : nil
                 ].compactMap { $0 })
             }
             if draft.hasReviewDecision { return draft.hasInspectedDraft ? [] : ["inspect_draft"] }
@@ -157,6 +160,14 @@ public struct ProjectEditorialGenerationResult: Sendable {
     public var finalMessage: String
 }
 
+public enum ProjectEditorialNoDraft: Error, LocalizedError, Equatable, Sendable {
+    case noMatchingDialogue
+
+    public var errorDescription: String? {
+        "I couldn't find enough matching dialogue in the passages I reviewed. No draft was created and your timeline is unchanged. Add the relevant interview or try a different brief."
+    }
+}
+
 /// Deterministic local executor for the experimental agent's small tool set.
 /// It owns a draft copy and never commits changes to the caller's project.
 public struct ProjectEditorialAgentDraft: Sendable {
@@ -166,6 +177,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
         var passage_id: String?
         var segment_id: String?
         var passage_ids: [String]?
+        var optional_passage_ids: [String]?
         var intent: String?
         var summary: String?
         var picture_asset_id: String??
@@ -233,6 +245,9 @@ public struct ProjectEditorialAgentDraft: Sendable {
         !hasDraft && passageSearchCount < (runtimeSearchRecoveryUnlocked ? 5 : 3)
     }
     public var canCreateDraft: Bool { projectInspected && !hasDraft && roughCutAttemptCount < 3 }
+    var canReportNoMatchingDialogue: Bool {
+        projectInspected && passageSearchCount > 0 && roughCutAttemptCount == 0 && !hasDraft
+    }
     public var canSearchFootage: Bool { hasDraft && footageSearchCount < 1 }
     public var canReviseDraft: Bool { hasDraft && revisionCount < 1 }
     public var canInspectDraft: Bool { hasDraft && !draftInspected }
@@ -244,7 +259,7 @@ public struct ProjectEditorialAgentDraft: Sendable {
         guard draftInspected,
               let firstID = selectedBeatIDs.first,
               let first = request.beats.first(where: { $0.id == firstID }),
-              first.mayBeIncompleteOpening,
+              ProjectEditorialReviewEvidence.requiresOpeningContext(first),
               let opening = draftSummary(note: "")["openingReview"] as? [String: Any] else {
             return nil
         }
@@ -294,7 +309,8 @@ public struct ProjectEditorialAgentDraft: Sendable {
     /// Ollama; malformed or unsafe edits return an error without changing state.
     public mutating func execute(name: String, arguments data: Data) -> String {
         do {
-            let args = try JSONDecoder().decode(Arguments.self, from: data)
+            let normalizedArguments = try Self.normalizeSearchLimit(in: data, for: name)
+            let args = try JSONDecoder().decode(Arguments.self, from: normalizedArguments)
             let result: [String: Any]
             switch name {
             case "inspect_project":
@@ -308,6 +324,13 @@ public struct ProjectEditorialAgentDraft: Sendable {
                 let search = searchPassages(query: args.query ?? "", limit: args.limit ?? 8)
                 if search["ok"] as? Bool != false { passageSearchCount += 1 }
                 result = search
+            case "no_matching_dialogue":
+                guard canReportNoMatchingDialogue,
+                      let fields = try JSONSerialization.jsonObject(with: normalizedArguments) as? [String: Any],
+                      fields.isEmpty else {
+                    return encode(["ok": false, "error": "Report no match only after inspecting and searching, before attempting a cut, and without arguments."])
+                }
+                result = ["ok": true, "outcome": "no_matching_dialogue", "draftChanged": false]
             case "search_footage":
                 guard canSearchFootage else {
                     return encode(["ok": false, "error": "Search is available once, after a rough cut. Reuse the existing shortlist and review the draft."])
@@ -396,13 +419,30 @@ public struct ProjectEditorialAgentDraft: Sendable {
         return (plan, compiledDraft)
     }
 
+    /// Some local models quote a search result count despite the integer tool
+    /// schema. Normalize just the canonical, in-range representation; leave
+    /// malformed values to the decoder and all other tool arguments untouched.
+    private static func normalizeSearchLimit(in data: Data, for tool: String) throws -> Data {
+        let maximum: Int
+        switch tool {
+        case "search_passages": maximum = 8
+        case "search_footage": maximum = 3
+        default: return data
+        }
+        guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let text = object["limit"] as? String, text.utf8.count == 1,
+              let count = Int(text), (1...maximum).contains(count) else { return data }
+        object["limit"] = count
+        return try JSONSerialization.data(withJSONObject: object)
+    }
+
     private func inspectProject() -> [String: Any] {
         let target: Any = request.requestedDuration.map {
             ["minimum": $0.minimumSeconds, "maximum": $0.maximumSeconds] as [String: Any]
         } ?? NSNull()
         let candidatePool = runtimeCandidatePool()
         let candidatePoolSeconds = candidatePool.reduce(0) { $0 + $1.availableDurationSeconds }
-        return [
+        var result: [String: Any] = [
             "ok": true, "project": String(source.name.prefix(100)), "brief": String(request.creativeBrief.prefix(900)),
             "runtimeTargetSeconds": target, "frameRate": request.frameRate.framesPerSecond,
             "timelineExists": request.hasVideoTimeline, "assets": request.assets.prefix(16).map { asset in
@@ -415,6 +455,63 @@ public struct ProjectEditorialAgentDraft: Sendable {
             "runtimeCandidatePoolSufficient": request.requestedDuration.map { candidatePoolSeconds >= $0.minimumSeconds } ?? true,
             "currentTimelineClipCount": request.clips.count
         ]
+        let timingChoices = runtimeTimingChoices(from: candidatePool)
+        if !timingChoices.isEmpty { result["verifiedTimingOnlyOptions"] = timingChoices }
+        return result
+    }
+
+    /// A few premeasured options to keep the model from guessing passage sums.
+    /// These are timing evidence, not story recommendations or applied cuts.
+    private func runtimeTimingChoices(from pool: [ProjectEditorialBeatContext]) -> [[String: Any]] {
+        guard let target = request.requestedDuration, target.maximumSeconds <= 75 else { return [] }
+        var ranked: [(beat: ProjectEditorialBeatContext, rank: Int)] =
+            pool.prefix(14).enumerated().map { entry in (entry.element, entry.offset) }
+        ranked.sort { left, right in
+            if left.beat.startSeconds == right.beat.startSeconds { return left.rank < right.rank }
+            return left.beat.startSeconds < right.beat.startSeconds
+        }
+        let fps = request.frameRate.framesPerSecond
+        let lower = Int64(ceil(target.minimumSeconds * fps - 1e-9))
+        let upper = Int64(floor(target.maximumSeconds * fps + 1e-9))
+        guard lower <= upper else { return [] }
+        var viable: [(indices: [Int], frames: Int64, score: Int)] = []
+        func enumerate(_ start: Int, _ chosen: [Int], _ frames: Int64, _ score: Int) {
+            if !chosen.isEmpty, frames >= lower {
+                viable.append((chosen, frames, score))
+            }
+            guard chosen.count < 4 else { return }
+            for index in start..<ranked.count {
+                let item = ranked[index]
+                if chosen.isEmpty && ProjectEditorialReviewEvidence.requiresOpeningContext(item.beat) { continue }
+                if let last = chosen.last, Self.transcriptRangesOverlap(ranked[last].beat, item.beat) { continue }
+                let length = Int64((item.beat.availableDurationSeconds * fps).rounded())
+                guard length > 0, frames + length <= upper else { continue }
+                enumerate(index + 1, chosen + [index], frames + length, score + item.rank)
+            }
+        }
+        enumerate(0, [], 0, 0)
+        let center = (lower + upper) / 2
+        let sorted = viable.sorted { a, b in
+            let aAverage = a.score * b.indices.count
+            let bAverage = b.score * a.indices.count
+            if aAverage != bAverage { return aAverage < bAverage }
+            let aDistance = abs(a.frames - center)
+            let bDistance = abs(b.frames - center)
+            if aDistance != bDistance { return aDistance < bDistance }
+            return a.indices.lexicographicallyPrecedes(b.indices)
+        }
+        var openings = Set<Int>()
+        var choices: [[String: Any]] = []
+        for option in sorted {
+            guard let head = option.indices.first, openings.insert(head).inserted else { continue }
+            let beats: [ProjectEditorialBeatContext] = option.indices.map { ranked[$0].beat }
+            let ids = beats.map { $0.id }
+            guard (try? ProjectEditorialPlanCompiler.validateRequestedDuration(beatIDs: ids, request: request)) != nil else { continue }
+            choices.append(["passageIDs": beats.compactMap { tokenByBeatID[$0.id] },
+                            "seconds": rounded(Double(option.frames) / fps)])
+            if choices.count == 4 { break }
+        }
+        return choices
     }
 
     /// Selects a bounded, diverse pool before the model is asked to make a cut.
@@ -615,7 +712,23 @@ public struct ProjectEditorialAgentDraft: Sendable {
                 }
             }
         }
-        let selection = try reviewableSelection(preserving: beats.map(\.id))
+        let optional = args.optional_passage_ids ?? []
+        let middle = Set(tokens.dropFirst().dropLast())
+        guard Set(optional).count == optional.count, Set(optional).isSubset(of: middle) else {
+            throw ProjectEditorialPlanError.invalidPlan("optional passages must be unique IDs already selected in the middle of this draft")
+        }
+        let nominated = beats.map(\.id)
+        let initial = try reviewableSelection(preserving: nominated)
+        let optionalIDs = Set(optional.compactMap { beatByToken[$0]?.id })
+        let selection: ProjectEditorialRuntimeOptimizer.Selection
+        if initial.warning != nil, !optionalIDs.isEmpty,
+           let fitted = try? ProjectEditorialRuntimeOptimizer.select(
+                orderedBeatIDs: nominated, requiredBeatIDs: Set(nominated).subtracting(optionalIDs), request: request
+           ) {
+            selection = .init(beatIDs: fitted, warning: nil)
+        } else {
+            selection = initial
+        }
         let optimized = selection.beatIDs
         let old = (selectedBeatIDs, intent, summary, primaryAssetID, compiledDraft, draftWarnings)
         selectedBeatIDs = optimized; intent = proposedIntent; summary = proposedSummary
@@ -626,7 +739,12 @@ public struct ProjectEditorialAgentDraft: Sendable {
             primaryAssetID = old.3; compiledDraft = old.4; draftWarnings = old.5
             throw error
         }
-        return draftSummary(note: "Rough cut compiled. Exact timing, source ranges, linked dialogue audio, captions, and track placement were calculated by Framewise.")
+        var response = draftSummary(note: "Rough cut compiled. Exact timing, source ranges, linked dialogue audio, captions, and track placement were calculated by Framewise.")
+        if optimized != nominated {
+            let included = Set(optimized)
+            response["omittedOptionalPassageIDs"] = nominated.filter { !included.contains($0) }.compactMap { tokenByBeatID[$0] }
+        }
+        return response
     }
 
     private mutating func reviseRoughCut(_ args: Arguments) throws -> [String: Any] {
@@ -760,8 +878,9 @@ public struct ProjectEditorialAgentDraft: Sendable {
         if let target = request.requestedDuration, !target.contains(total) { warnings.append("Compiled passage duration is outside the requested range.") }
         let alternatives = runtimeCandidatePool(excluding: Set(selectedBeatIDs)).prefix(6).map(runtimePoolPassage)
         var openingReview: [String: Any] = [:]
-        if let first, first.mayBeIncompleteOpening {
+        if let first, ProjectEditorialReviewEvidence.requiresOpeningContext(first) {
             openingReview = passage(first)
+            openingReview["needsReferentCheck"] = true
             openingReview["alternatives"] = alternatives
             openingReview["actions"] = ["retain", "replace", "add preceding passage before opening"]
         }
@@ -799,9 +918,18 @@ public struct ProjectEditorialAgentDraft: Sendable {
             "confidence": beat.transcriptionConfidence.map { rounded($0) as Any } ?? NSNull()
         ]
         if let index = request.beats.firstIndex(where: { $0.id == beat.id }) {
-            if beat.mayBeIncompleteOpening, index > request.beats.startIndex {
+            if ProjectEditorialReviewEvidence.requiresOpeningContext(beat), index > request.beats.startIndex {
                 let previous = request.beats[index - 1]
+                let sameDialogueClip = source.videoTrack.map { track in
+                    let start = Int64((previous.startSeconds * request.frameRate.framesPerSecond).rounded())
+                    let end = Int64((beat.endSeconds * request.frameRate.framesPerSecond).rounded())
+                    return source.clips.contains { clip in
+                        clip.trackID == track.id && clip.enabled &&
+                            clip.timelineStartFrame <= start && clip.timelineEndFrame >= end
+                    }
+                } ?? false
                 if let pause = beat.speechPauseBeforeSeconds, pause <= 2.25,
+                   beat.mayBeIncompleteOpening || sameDialogueClip,
                    let previousToken = tokenByBeatID[previous.id] {
                     result["adjacentContext"] = [
                         "relation": "immediately follows",
